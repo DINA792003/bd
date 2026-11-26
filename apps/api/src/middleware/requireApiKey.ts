@@ -4,11 +4,11 @@ import { AuthRequest } from './auth';
 import { authenticate } from './auth';
 import {
   ApiKeyAuthError,
-  apiKeyErrorBody,
   attachApiKeyRequestLog,
   authenticatePresentedApiKey,
   presentedApiKey,
 } from '../services/apiKeys';
+import { sendApiError } from './errorResponse';
 
 function queryCarriesKey(req: AuthRequest) {
   const names = new Set(['apikey', 'api_key', 'key', 'token', 'access_token']);
@@ -27,10 +27,11 @@ function bodyCarriesKey(value: unknown): boolean {
 export function requireApiKey(req: AuthRequest, res: Response, next: NextFunction) {
   if (queryCarriesKey(req) || bodyCarriesKey(req.body)) {
     attachApiKeyRequestLog(req, res);
-    return res.status(401).json({
-      ok: false,
+    return sendApiError(req, res, {
+      status: 401,
       code: 'API_KEY_INVALID',
       message: 'API key is invalid.',
+      format: 'ok',
     });
   }
 
@@ -40,7 +41,12 @@ export function requireApiKey(req: AuthRequest, res: Response, next: NextFunctio
   } catch (error) {
     if (!(error instanceof ApiKeyAuthError)) return next(error);
     attachApiKeyRequestLog(req, res);
-    return res.status(error.status).json(apiKeyErrorBody(error));
+    return sendApiError(req, res, {
+      status: error.status,
+      code: error.code,
+      message: error.message,
+      format: 'ok',
+    });
   }
   if (presented) {
     return authenticatePresentedApiKey(req, res, presented.apiKey, presented.headerName)
@@ -58,10 +64,23 @@ export function requireApiKey(req: AuthRequest, res: Response, next: NextFunctio
         attachApiKeyRequestLog(req, res);
         if (error instanceof ApiKeyAuthError) {
           if (error.status === 429) res.setHeader('Retry-After', '60');
-          return res.status(error.status).json(apiKeyErrorBody(error));
+          return sendApiError(req, res, {
+            status: error.status,
+            code: error.code,
+            message: error.message,
+            format: 'ok',
+          });
         }
-        console.error('API key authentication error:', error);
-        return res.status(500).json({ ok: false, code: 'API_KEY_INVALID', message: 'API key is invalid.' });
+        console.error(
+          'API key authentication dependency failed:',
+          error instanceof Error ? error.name : 'unknown error',
+        );
+        return sendApiError(req, res, {
+          status: 503,
+          code: 'API_KEY_AUTH_SERVICE_UNAVAILABLE',
+          message: 'API key authentication service temporarily unavailable',
+          format: 'ok',
+        });
       });
   }
 
@@ -74,10 +93,11 @@ export function requireApiKey(req: AuthRequest, res: Response, next: NextFunctio
   if (hasBrowserSession) return authenticate(req, res, next);
 
   attachApiKeyRequestLog(req, res);
-  return res.status(401).json({
-    ok: false,
+  return sendApiError(req, res, {
+    status: 401,
     code: 'API_KEY_MISSING',
     message: 'An API key is required.',
+    format: 'ok',
   });
 }
 

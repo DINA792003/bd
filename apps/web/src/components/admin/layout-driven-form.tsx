@@ -690,7 +690,7 @@ export default function LayoutDrivenForm({
                             <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                           </Button>
                         )}
-                        {field.name === "owner" && onEditOwner && (
+                        {field.name === "owner" && onEditOwner && !section.readOnly?.[field.name] && (
                           <Button
                             type="button"
                             variant="ghost"

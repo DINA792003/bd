@@ -41,8 +41,8 @@ export function ChangeOwnerDialog({
 }: ChangeOwnerDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent overlayClassName="bg-black/50" className="crm-sky w-[calc(100vw-2rem)] max-w-[470px] gap-0 overflow-visible border-slate-200 bg-white p-0 [&_label]:font-semibold [&_label]:text-slate-700">
-        <DialogHeader className="border-b border-slate-200 px-6 py-4">
+      <DialogContent overlayClassName="bg-black/50" className="crm-sky crm-owner-dialog flex w-[calc(100vw-2rem)] max-w-[560px] flex-col gap-0 border-slate-200 bg-white p-0 [&_label]:font-semibold [&_label]:text-slate-700">
+        <DialogHeader className="shrink-0 border-b border-slate-200 px-6 py-4">
           <DialogTitle className="text-center text-lg font-semibold text-[#17365d]">
             {title}
           </DialogTitle>
@@ -50,19 +50,19 @@ export function ChangeOwnerDialog({
             Select a new owner and confirm the ownership change.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-3 px-6 py-4">
+        <div className="min-h-0 space-y-3 overflow-y-auto px-6 py-4">
           <div className="flex justify-end text-[11px] text-slate-600">
             <span><span className="text-destructive">*</span> = Required Information</span>
           </div>
           <div className="space-y-2">
-            <Label htmlFor={fieldId} className="text-xs">
+            <Label htmlFor={fieldId} className="text-sm">
               Select New Owner{" "}
               <span className="text-destructive">*</span>
             </Label>
             {children}
           </div>
         </div>
-        <DialogFooter className="border-t border-slate-200 px-6 py-3">
+        <DialogFooter className="shrink-0 border-t border-slate-200 px-6 py-3">
           <Button
             type="button"
             variant="outline"

@@ -69,10 +69,18 @@ type LeadCreateData = ReturnType<typeof leadCreateSchema.parse>;
 
 const DEFAULT_REENGAGEMENT_DAYS = 25;
 
+export function leadRequiresRoundRobin(input: Pick<LeadEnquiryInput, 'origin' | 'creatorIsAdmin' | 'importAssignment'>): boolean {
+  return input.origin === 'external' || Boolean(input.creatorIsAdmin) || Boolean(input.importAssignment);
+}
+
 export interface LeadEnquiryInput {
   tenantId: string;
   userId: string;
   salesUserId?: string;
+  /** 'external' = API key, webhook, portal, telephony or import; always Round Robin. */
+  origin?: 'user' | 'external';
+  /** Creator is an Admin / Super Admin; their leads always go through Round Robin. */
+  creatorIsAdmin?: boolean;
   profileName?: string | null;
   expectedLeadId?: string;
   importAssignment?: {
@@ -274,20 +282,22 @@ export async function processLeadEnquiry(
       }
     }
 
+    const roundRobinRequired = leadRequiresRoundRobin(input);
+    const salesUserId = roundRobinRequired ? undefined : input.salesUserId;
     const importOwnerId = input.importAssignment?.ownerId || input.importAssignment?.fallbackOwnerId;
     const selectedOwner = importOwnerId
       ? await tx.user.findFirst({
           where: { id: importOwnerId, tenantId: input.tenantId, isActive: true },
           select: { id: true, profile: { select: { name: true } } },
         })
-      : input.salesUserId
+      : salesUserId
       ? await tx.user.findFirst({
-          where: { id: input.salesUserId, tenantId: input.tenantId, isActive: true },
+          where: { id: salesUserId, tenantId: input.tenantId, isActive: true },
           select: { id: true, profile: { select: { name: true } } },
         })
       : null;
     if (input.importAssignment && !selectedOwner) throw new Error('IMPORT_OWNER_INVALID');
-    if (input.salesUserId && !/^sales(?:\b|$)/i.test(selectedOwner?.profile?.name || '')) {
+    if (salesUserId && !/^sales(?:\b|$)/i.test(selectedOwner?.profile?.name || '')) {
       throw new Error('SALES_USER_INVALID');
     }
     const ownerId = selectedOwner?.id || input.userId;
@@ -906,7 +916,7 @@ export async function processLeadEnquiry(
           }
         }
       }
-    } else if (!input.salesUserId && !isBookedStatus) {
+    } else if (roundRobinRequired && !isBookedStatus) {
       try {
         assignment = await assignLeadToProjectRoundRobinInTransaction(tx, {
           tenantId: input.tenantId,
@@ -921,6 +931,8 @@ export async function processLeadEnquiry(
           !(error instanceof Error) ||
           !(
             error.message === 'NO_ELIGIBLE_USER' ||
+            error.message === 'RR_PROJECT_REQUIRED' ||
+            error.message === 'RR_QUEUE_NOT_ACTIVE' ||
             error.message === 'RR_QUEUE_NOT_CONFIGURED:Pre Sales' ||
             error.message === 'NO_ELIGIBLE_RR_MEMBER:Pre Sales'
           )

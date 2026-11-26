@@ -5,6 +5,7 @@ import { requirePermission } from '../middleware/permissions';
 import { invalidateCache } from '../services/metadata';
 import { EffectivePermissionService } from '../services/effectivePermissions';
 import { denyUnlessUserObjectAdmin } from '../services/userObjectAccess';
+import { normalizeObjectPermission } from '../services/securityNormalization';
 
 const router = Router();
 router.use(authenticate);
@@ -22,13 +23,21 @@ function getPermissionValues(input: Record<string, unknown>, existing?: {
   viewAll: boolean;
   modifyAll: boolean;
 }) {
-  return {
+  const normalized = normalizeObjectPermission({
     canCreate: typeof input.canCreate === 'boolean' ? input.canCreate : existing?.canCreate ?? false,
     canRead: typeof input.canRead === 'boolean' ? input.canRead : existing?.canRead ?? false,
-    canUpdate: typeof input.canUpdate === 'boolean' ? input.canUpdate : existing?.canUpdate ?? false,
+    canEdit: typeof input.canUpdate === 'boolean' ? input.canUpdate : existing?.canUpdate ?? false,
     canDelete: typeof input.canDelete === 'boolean' ? input.canDelete : existing?.canDelete ?? false,
     viewAll: typeof input.viewAll === 'boolean' ? input.viewAll : existing?.viewAll ?? false,
     modifyAll: typeof input.modifyAll === 'boolean' ? input.modifyAll : existing?.modifyAll ?? false,
+  }).value;
+  return {
+    canCreate: normalized.canCreate,
+    canRead: normalized.canRead,
+    canUpdate: normalized.canEdit,
+    canDelete: normalized.canDelete,
+    viewAll: normalized.viewAll,
+    modifyAll: normalized.modifyAll,
   };
 }
 

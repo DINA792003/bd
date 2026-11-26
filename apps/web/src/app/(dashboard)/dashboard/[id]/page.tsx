@@ -1177,7 +1177,7 @@ export default function DashboardBuilderPage() {
     );
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-muted/20">
+    <div className={embedded ? "bg-muted/20" : "min-h-[calc(100vh-4rem)] bg-muted/20"}>
       {resetLayoutOpen && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-lg border bg-background p-6 shadow-xl">

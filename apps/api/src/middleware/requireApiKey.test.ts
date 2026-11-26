@@ -465,6 +465,28 @@ describe('mandatory company API keys', () => {
       expect(await response.json()).toMatchObject({ ok: false, code: 'API_KEY_INVALID' });
     }
   });
+
+  it('reports API-key storage failures as service unavailable, not invalid credentials', async () => {
+    const secret = generateApiKeySecret();
+    const app = express();
+    app.get('/api/leads', requireApiKey, (_req, res) => res.json({ ok: true }));
+    const port = listen(app);
+    database.apiKeyFindFirst.mockRejectedValueOnce(new Error('database connection details'));
+
+    const response = await fetch(`http://127.0.0.1:${port}/api/leads`, {
+      headers: { 'x-api-key': secret.apiKey },
+    });
+    const body = await response.json();
+
+    expect(response.status).toBe(503);
+    expect(body).toMatchObject({
+      ok: false,
+      statusCode: 503,
+      code: 'API_KEY_AUTH_SERVICE_UNAVAILABLE',
+      message: 'API key authentication service temporarily unavailable',
+    });
+    expect(JSON.stringify(body)).not.toContain('database connection details');
+  });
 });
 
 describe('key material', () => {

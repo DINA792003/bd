@@ -11,6 +11,7 @@ import {
   canViewEmbeddedDashboardReport,
   canAccessReportFolderForUser,
   buildRows,
+  ReportInputError,
 } from './report-engine';
 import { REPORT_OBJECTS } from './report-metadata';
 
@@ -79,7 +80,7 @@ describe('report validation', () => {
         { type: 'OR', conditions: [{ filterIndex: 1 }, { filterIndex: 2 }] },
       ],
     });
-    expect(() => parseFilterExpression('1 AND (2', 2)).toThrow(/parenthesis/i);
+    expect(() => parseFilterExpression('1 AND (2', 2)).toThrow(ReportInputError);
   });
 
   it('rejects invalid field and operator combinations', () => {

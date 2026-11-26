@@ -627,9 +627,12 @@ export default function NewReportPage() {
       .then(async (response) => {
         const body = await response.json();
         if (!response.ok || !body.success) throw new Error(body.error || "Unable to load folders");
-        setFolders(Array.isArray(body.data) ? body.data : []);
+        setFolders(Array.isArray(body.data) ? body.data.filter((folder: { accessLevel?: string }) => folder.accessLevel === "EDIT" || folder.accessLevel === "MANAGE") : []);
       })
-      .catch(() => setFolders([]));
+      .catch((requestError: unknown) => {
+        setFolders([]);
+        setError(requestError instanceof Error ? requestError.message : "Unable to load folders");
+      });
   }, [saveOpen]);
 
   React.useEffect(() => {

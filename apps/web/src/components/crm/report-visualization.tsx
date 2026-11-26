@@ -26,10 +26,12 @@ import {
   YAxis,
 } from "recharts";
 import {
+  cartesianChartLayout,
   categoryTickInterval,
   prepareWidgetChart,
   type PreparedChart,
   truncateLabel,
+  visibleValueLabelIndices,
 } from "@/lib/chart-axes";
 
 const COLORS = [
@@ -49,14 +51,19 @@ function CategoryTick({
   payload,
   rotation = 0,
   vertical = false,
+  maxChars,
 }: {
   x?: number;
   y?: number;
   payload?: { value?: unknown };
   rotation?: number;
   vertical?: boolean;
+  maxChars?: number;
 }) {
-  const text = truncateLabel(payload?.value, vertical ? 16 : rotation ? 20 : 14);
+  const text = truncateLabel(
+    payload?.value,
+    maxChars ?? (vertical ? 16 : rotation ? 20 : 14),
+  );
   const angle =
     rotation === 45 ? -45 : rotation === 90 ? -90 : rotation === -45 ? 45 : 0;
   return (
@@ -72,6 +79,7 @@ function CategoryTick({
       fontSize={11}
       transform={angle ? `rotate(${angle} ${x} ${y})` : undefined}
     >
+      <title>{String(payload?.value ?? "(Blank)")}</title>
       {text}
     </text>
   );
@@ -80,24 +88,40 @@ function CategoryTick({
 function ChartFrame({
   chart,
   children,
+  minWidth,
+  minHeight,
 }: {
   chart: PreparedChart;
   children: React.ReactNode;
+  minWidth?: number;
+  minHeight?: number;
 }) {
   return (
-    <div className="flex h-full min-h-[200px] w-full min-w-0 flex-col">
+    <div className="flex h-full min-h-[140px] w-full min-w-0 flex-col">
       <div className="flex min-h-0 flex-1">
         {chart.showYAxis && chart.yTitle ? (
-          <div className="flex w-6 shrink-0 items-center justify-center">
-            <span className="max-w-[180px] -rotate-90 truncate whitespace-nowrap text-[11px] font-medium text-slate-700">
+          <div className="flex w-7 shrink-0 items-center justify-center">
+            <span
+              className="whitespace-nowrap text-[11px] font-medium text-slate-700"
+              style={{ writingMode: "vertical-rl", transform: "rotate(180deg)" }}
+            >
               {chart.yTitle}
             </span>
           </div>
         ) : null}
-        <div className="min-h-0 min-w-0 flex-1">{children}</div>
+        <div
+          className="min-h-0 min-w-0 flex-1 overflow-auto"
+          role={minWidth || minHeight ? "region" : undefined}
+          aria-label={minWidth || minHeight ? "Scrollable chart" : undefined}
+          tabIndex={minWidth || minHeight ? 0 : undefined}
+        >
+          <div className="h-full w-full" style={{ minWidth, minHeight }}>
+            {children}
+          </div>
+        </div>
       </div>
       {chart.showXAxis && chart.xTitle ? (
-        <div className="truncate px-2 pt-1 text-center text-[11px] font-medium text-slate-700">
+        <div className="px-2 pt-1 text-center text-[11px] font-medium text-slate-700">
           {chart.xTitle}
         </div>
       ) : null}
@@ -105,9 +129,37 @@ function ChartFrame({
   );
 }
 
-function AxisPair({ chart }: { chart: PreparedChart }) {
-  const interval = categoryTickInterval(chart.data.length, chart.labelRotation);
-  const axisHeight = chart.labelRotation === 90 ? 72 : chart.labelRotation === 0 ? 28 : 58;
+function AxisPair({
+  chart,
+  width,
+  height,
+  numericAxisWidth = 64,
+}: {
+  chart: PreparedChart;
+  width: number;
+  height: number;
+  numericAxisWidth?: number;
+}) {
+  const categories = chart.data.map((row) => row.category);
+  const horizontalPadding = Math.min(36, Math.max(0, (width - 80) / 3));
+  const interval = categoryTickInterval(
+    chart.data.length,
+    chart.labelRotation,
+    chart.categoryAxis === "y" ? Math.max(1, height - 50) : Math.max(1, width - 80 - horizontalPadding * 2),
+    categories,
+    chart.categoryAxis === "y" ? "y" : "x",
+  );
+  const categoryLength = categories.reduce<number>(
+    (max, category) => Math.max(max, truncateLabel(category, chart.labelRotation ? 20 : 14).length),
+    6,
+  );
+  const axisHeight = chart.labelRotation === 90
+    ? categoryLength * 7 + 12
+    : chart.labelRotation === 0
+      ? 28
+      : Math.ceil(categoryLength * 5) + 18;
+  const categoryAxisWidth = Math.min(112, Math.max(78, Math.floor(width * 0.3)));
+  const categoryTickMaxChars = Math.max(6, Math.floor((categoryAxisWidth - 12) / 6));
   if (chart.mode === "scatter") {
     return (
       <>
@@ -120,6 +172,7 @@ function AxisPair({ chart }: { chart: PreparedChart }) {
           ticks={chart.xTicks}
           tick={chart.showXLabels ? { fontSize: 11, fill: "#334155" } : false}
           tickFormatter={(value) => chart.format(Number(value))}
+          minTickGap={8}
         />
         <YAxis
           type="number"
@@ -127,7 +180,7 @@ function AxisPair({ chart }: { chart: PreparedChart }) {
           hide={!chart.showYAxis}
           domain={chart.yDomain}
           ticks={chart.yTicks}
-          width={64}
+          width={numericAxisWidth}
           tick={chart.showYLabels ? { fontSize: 11, fill: "#334155" } : false}
           tickFormatter={(value) => chart.format(Number(value))}
         />
@@ -144,18 +197,24 @@ function AxisPair({ chart }: { chart: PreparedChart }) {
           hide={!chart.showXAxis}
           domain={chart.xDomain}
           ticks={chart.xTicks}
+          padding={{ left: numericAxisWidth / 2, right: numericAxisWidth / 2 }}
           tick={chart.showXLabels ? { fontSize: 11, fill: "#334155" } : false}
           tickFormatter={(value) => chart.format(Number(value))}
+          minTickGap={8}
         />
         <YAxis
           dataKey="category"
           type="category"
           hide={!chart.showYAxis}
-          width={112}
-          interval={0}
+          width={categoryAxisWidth}
+          interval={interval}
           tick={
             chart.showYLabels ? (
-              <CategoryTick vertical rotation={chart.labelRotation} />
+              <CategoryTick
+                vertical
+                rotation={chart.labelRotation}
+                maxChars={categoryTickMaxChars}
+              />
             ) : (
               false
             )
@@ -177,6 +236,7 @@ function AxisPair({ chart }: { chart: PreparedChart }) {
         hide={!chart.showXAxis}
         interval={interval}
         height={axisHeight}
+        padding={{ left: horizontalPadding, right: horizontalPadding }}
         tick={
           chart.showXLabels ? (
             <CategoryTick rotation={chart.labelRotation} />
@@ -190,7 +250,7 @@ function AxisPair({ chart }: { chart: PreparedChart }) {
         hide={!chart.showYAxis}
         domain={chart.yDomain}
         ticks={chart.yTicks}
-        width={64}
+        width={numericAxisWidth}
         tick={chart.showYLabels ? { fontSize: 11, fill: "#334155" } : false}
         tickFormatter={(value) => chart.format(Number(value))}
       />
@@ -216,7 +276,16 @@ export function ReportVisualization({
   preAggregated?: boolean;
 }) {
   const [hoveredCategory, setHoveredCategory] = React.useState<string | null>(null);
+  const [chartSize, setChartSize] = React.useState({ width: 0, height: 0 });
   const prepared = prepareWidgetChart({ rows, chartType, config, preAggregated });
+  const handleChartResize = React.useCallback((width: number, height: number) => {
+    const nextSize = { width: Math.round(width), height: Math.round(height) };
+    setChartSize((current) =>
+      current.width === nextSize.width && current.height === nextSize.height
+        ? current
+        : nextSize,
+    );
+  }, []);
   const pointClick = (entry?: Record<string, any>) => {
     const row = entry?.payload || entry;
     const value = row?.category;
@@ -260,7 +329,7 @@ export function ReportVisualization({
     const span = prepared.gauge.max - prepared.gauge.min || 1;
     const ratio = Math.min(1, Math.max(0, (prepared.gauge.value - prepared.gauge.min) / span));
     return (
-      <div className="relative h-full min-h-[200px] w-full">
+      <div className="relative h-full min-h-[140px] w-full">
         <ResponsiveContainer width="100%" height="100%">
           <RadialBarChart
             innerRadius="62%"
@@ -288,13 +357,14 @@ export function ReportVisualization({
     );
   }
   if (chartType === "pie" || chartType === "donut") {
+    const compactLabels = chartSize.width < 340 || chartSize.height < 180 || chartData.length > 8;
     return (
       <div className="relative h-full min-h-0 w-full overflow-hidden">
         <div className="pointer-events-none absolute inset-x-0 top-1 z-10 text-center text-xs font-medium text-foreground">
           {prepared.yTitle || "Record Count"}
         </div>
         <div className="absolute inset-x-0 bottom-0 top-6">
-          <ResponsiveContainer width="100%" height="100%">
+          <ResponsiveContainer width="100%" height="100%" onResize={handleChartResize}>
             <PieChart margin={{ top: 4, right: 0, bottom: 4, left: 0 }}>
               <Tooltip formatter={(value) => prepared.format(Number(value))} />
               <Pie
@@ -307,7 +377,7 @@ export function ReportVisualization({
                 outerRadius="68%"
                 minAngle={4}
                 paddingAngle={1}
-                label={({ value }) =>
+                label={compactLabels ? false : ({ value }) =>
                   config?.showPercentages
                     ? `${total ? ((Number(value) / total) * 100).toFixed(Number.isFinite(decimals) ? decimals : 0) : 0}%`
                     : config?.showValues === false
@@ -342,6 +412,13 @@ export function ReportVisualization({
                   style={{ backgroundColor: COLORS[index % COLORS.length] }}
                 />
                 <span className="truncate">{String(row.category)}</span>
+                {compactLabels && (config?.showPercentages || config?.showValues !== false) && (
+                  <span className="ml-auto shrink-0">
+                    {config?.showPercentages
+                      ? `${total ? ((Number(row.value) / total) * 100).toFixed(Number.isFinite(decimals) ? decimals : 0) : 0}%`
+                      : prepared.format(Number(row.value) || 0)}
+                  </span>
+                )}
               </span>
             ))}
           </div>
@@ -357,15 +434,32 @@ export function ReportVisualization({
     );
   }
   if (chartType === "funnel") {
+    const labelWidth = Math.min(120, Math.max(45, Math.floor(chartSize.width * 0.3)));
+    const visibleLabels = visibleValueLabelIndices(
+      chartData.map((row) => Number(row.value)),
+      Math.max(1, chartSize.height - 16),
+      18,
+    );
+    const funnelData = chartData.map((row, index) => ({
+      ...row,
+      displayCategory: visibleLabels.has(index)
+        ? truncateLabel(row.category, Math.max(5, Math.floor((labelWidth - 8) / 7)))
+        : "",
+    }));
     return (
-      <ResponsiveContainer width="100%" height="100%">
-        <FunnelChart>
-          <Tooltip formatter={(value) => prepared.format(Number(value))} />
-          <Funnel dataKey="value" data={chartData} isAnimationActive onClick={(entry) => pointClick(entry as Record<string, any>)}>
+      <ResponsiveContainer width="100%" height="100%" onResize={handleChartResize}>
+        <FunnelChart margin={{ top: 8, right: labelWidth, bottom: 8, left: 8 }}>
+          <Tooltip
+            formatter={(value, _name, entry) => [
+              prepared.format(Number(value)),
+              String(entry.payload?.category ?? "Category"),
+            ]}
+          />
+          <Funnel dataKey="value" data={funnelData} isAnimationActive onClick={(entry) => pointClick(entry as Record<string, any>)}>
             {chartData.map((row, index) => (
               <Cell key={`${String(row.category)}-${index}`} fill={COLORS[index % COLORS.length]} />
             ))}
-            <LabelList position="right" fill="#111827" stroke="none" dataKey="category" />
+            <LabelList position="right" fill="#111827" stroke="none" dataKey="displayCategory" fontSize={11} />
           </Funnel>
         </FunnelChart>
       </ResponsiveContainer>
@@ -381,20 +475,37 @@ export function ReportVisualization({
         strokeDasharray="4 4"
       />
     ) : null;
+  const values = chartData.map((row) => Number(row.value));
+  const layout = cartesianChartLayout(prepared, Boolean(config?.showValues));
+  const valueLabelWidth = values.reduce(
+    (max, value) => Math.max(max, prepared.format(value).length * 7 + 8),
+    18,
+  );
+  const valueLabelIndices = visibleValueLabelIndices(
+    values,
+    prepared.categoryAxis === "y"
+      ? Math.max(1, chartSize.height - 50)
+      : Math.max(1, chartSize.width - 80 - Math.min(72, Math.max(0, (chartSize.width - 80) * 2 / 3))),
+    prepared.categoryAxis === "y" ? 18 : valueLabelWidth,
+  );
+  const barData = chartData.map((row, index) => ({
+    ...row,
+    displayValue: valueLabelIndices.has(index) ? prepared.format(Number(row.value)) : "",
+  }));
   const valueLabels = config?.showValues ? (
     <LabelList
-      dataKey="value"
+      dataKey="displayValue"
       position={prepared.categoryAxis === "y" ? "right" : "top"}
       fill="#111827"
-      formatter={(value: unknown) => prepared.format(Number(value) || 0)}
+      fontSize={11}
     />
   ) : null;
   if (chartType === "scatter") {
     return (
       <ChartFrame chart={prepared}>
-        <ResponsiveContainer width="100%" height="100%">
+        <ResponsiveContainer width="100%" height="100%" onResize={handleChartResize}>
           <ScatterChart margin={prepared.margin}>
-            <AxisPair chart={prepared} />
+            <AxisPair chart={prepared} width={chartSize.width} height={chartSize.height} />
             <Scatter data={prepared.data} fill={COLORS[0]} onClick={(entry) => pointClick(entry as Record<string, any>)} />
           </ScatterChart>
         </ResponsiveContainer>
@@ -403,10 +514,10 @@ export function ReportVisualization({
   }
   if (chartType === "line") {
     return (
-      <ChartFrame chart={prepared}>
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={chartData} margin={prepared.margin}>
-            <AxisPair chart={prepared} />
+      <ChartFrame chart={prepared} minWidth={layout.minWidth} minHeight={layout.minHeight}>
+        <ResponsiveContainer width="100%" height="100%" onResize={handleChartResize}>
+          <LineChart data={chartData} margin={layout.margin}>
+            <AxisPair chart={prepared} width={chartSize.width} height={chartSize.height} numericAxisWidth={layout.numericAxisWidth} />
             {reference}
             <Line type="monotone" dataKey="value" name={prepared.yTitle || "Value"} stroke={COLORS[0]} dot={chartData.length < 24} onClick={(entry: any) => pointClick(entry?.payload)} />
           </LineChart>
@@ -416,10 +527,10 @@ export function ReportVisualization({
   }
   if (chartType === "area") {
     return (
-      <ChartFrame chart={prepared}>
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={chartData} margin={prepared.margin}>
-            <AxisPair chart={prepared} />
+      <ChartFrame chart={prepared} minWidth={layout.minWidth} minHeight={layout.minHeight}>
+        <ResponsiveContainer width="100%" height="100%" onResize={handleChartResize}>
+          <AreaChart data={chartData} margin={layout.margin}>
+            <AxisPair chart={prepared} width={chartSize.width} height={chartSize.height} numericAxisWidth={layout.numericAxisWidth} />
             {reference}
             <Area type="monotone" dataKey="value" name={prepared.yTitle || "Value"} stroke={COLORS[0]} fill={COLORS[0]} fillOpacity={0.25} onClick={(entry: any) => pointClick(entry?.payload)} />
           </AreaChart>
@@ -428,17 +539,17 @@ export function ReportVisualization({
     );
   }
   return (
-    <ChartFrame chart={prepared}>
-      <ResponsiveContainer width="100%" height="100%">
+    <ChartFrame chart={prepared} minWidth={layout.minWidth} minHeight={layout.minHeight}>
+      <ResponsiveContainer width="100%" height="100%" onResize={handleChartResize}>
         <BarChart
-          data={chartData}
-          margin={prepared.margin}
+          data={barData}
+          margin={layout.margin}
           layout={prepared.categoryAxis === "y" ? "vertical" : "horizontal"}
           onClick={(state: any) => pointClick(state?.activePayload?.[0]?.payload)}
         >
-          <AxisPair chart={prepared} />
+          <AxisPair chart={prepared} width={chartSize.width} height={chartSize.height} numericAxisWidth={layout.numericAxisWidth} />
           {reference}
-          <Bar dataKey="value" name={prepared.categoryAxis === "y" ? prepared.xTitle || "Value" : prepared.yTitle || "Value"} fill={COLORS[0]} maxBarSize={48}>
+          <Bar dataKey="value" name={prepared.categoryAxis === "y" ? prepared.xTitle || "Value" : prepared.yTitle || "Value"} fill={COLORS[0]} maxBarSize={48} isAnimationActive={false}>
             {valueLabels}
           </Bar>
         </BarChart>

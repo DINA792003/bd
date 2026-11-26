@@ -10,6 +10,7 @@ import {
   getSessionLastActivity,
   getSessionToken,
   getSessionTokenExpiry,
+  SESSION_ACTIVITY_STORAGE_PREFIX,
   impersonationApi,
   impersonationMeta,
   recordSessionActivity,
@@ -190,7 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     let idleTimer: ReturnType<typeof setTimeout>;
     const endSessionIfIdle = () => {
-      const remaining = sessionIdleTimeoutMs - (Date.now() - getSessionLastActivity());
+      const remaining = sessionIdleTimeoutMs - (Date.now() - getSessionLastActivity(user.id));
       if (remaining <= 0) {
         const finish = () => {
           redirectToLoginAfterSessionExpiry();
@@ -205,12 +206,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       idleTimer = setTimeout(endSessionIfIdle, remaining);
     };
 
+    let lastActivitySyncAt = 0;
     const handleActivity = () => {
-      if (Date.now() - getSessionLastActivity() >= 250) {
-        recordSessionActivity();
+      const now = Date.now();
+      if (now - lastActivitySyncAt >= 1_000) {
+        recordSessionActivity(user.id, now);
+        lastActivitySyncAt = now;
       }
       clearTimeout(idleTimer);
       idleTimer = setTimeout(endSessionIfIdle, sessionIdleTimeoutMs);
+    };
+
+    const handleCrossTabActivity = (event: StorageEvent) => {
+      if (event.key !== `${SESSION_ACTIVITY_STORAGE_PREFIX}${user.id}` || !event.newValue) return;
+      const timestamp = Number(event.newValue);
+      if (!Number.isFinite(timestamp)) return;
+      recordSessionActivity(user.id, timestamp, false);
+      clearTimeout(idleTimer);
+      endSessionIfIdle();
     };
 
     const handleVisibilityChange = () => {
@@ -227,6 +240,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("touchstart", handleActivity, { passive: true });
     window.addEventListener("wheel", handleActivity, { passive: true });
     window.addEventListener("scroll", handleActivity, { passive: true });
+    window.addEventListener("storage", handleCrossTabActivity);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     let heartbeatTimer: number | undefined;
@@ -287,6 +301,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener("touchstart", handleActivity);
       window.removeEventListener("wheel", handleActivity);
       window.removeEventListener("scroll", handleActivity);
+      window.removeEventListener("storage", handleCrossTabActivity);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       document.removeEventListener("visibilitychange", pauseHeartbeat);
@@ -336,7 +351,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }, undefined);
 
       if (objPerms) {
-        if (objPerms.modifyAll) return true;
+        if (objPerms.modifyAll && normalizedPermission !== "delete") return true;
         if (normalizedPermission === "read" && objPerms.viewAll) return true;
         return !!objPerms[normalizedPermission];
       }
@@ -344,7 +359,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const moduleName = objectName.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase();
       const permissionName = `${moduleName}_${normalizedPermission.toUpperCase()}`;
       if (normalizedPermission === "read" && hasEffectivePermission(`${moduleName}_VIEW_ALL`)) return true;
-      if (normalizedPermission === "delete" && hasEffectivePermission(`${moduleName}_MODIFY_ALL`)) return true;
       if (normalizedPermission === "update" && hasEffectivePermission(`${moduleName}_MODIFY_ALL`)) return true;
       return hasEffectivePermission(permissionName);
     },

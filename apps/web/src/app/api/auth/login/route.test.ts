@@ -63,4 +63,26 @@ describe('login proxy', () => {
       error: 'Authentication service timed out',
     });
   });
+
+  it('reports an upstream rate limit instead of a connection error', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response('Too many requests, please try again later.', {
+        status: 429,
+        headers: { 'Retry-After': '60' },
+      }),
+    ));
+    const request = new NextRequest('https://crm.example.test/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'user@example.test', password: 'password' }),
+    });
+
+    const response = await POST(request);
+    expect(response.status).toBe(429);
+    expect(response.headers.get('retry-after')).toBe('60');
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'Too many requests. Please try again later.',
+    });
+  });
 });

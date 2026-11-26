@@ -1927,6 +1927,9 @@ model ReportFolder {
   id          String           @id @default(cuid())
   tenantId    String
   tenant      Tenant           @relation(fields: [tenantId], references: [id])
+  parentId    String?
+  parent      ReportFolder?    @relation("ReportFolderHierarchy", fields: [parentId], references: [id], onDelete: Restrict)
+  children    ReportFolder[]   @relation("ReportFolderHierarchy")
   name        String
   description String?
   visibility  ReportVisibility @default(PRIVATE)
@@ -1943,6 +1946,7 @@ model ReportFolder {
 
   @@unique([tenantId, name])
   @@index([tenantId])
+  @@index([tenantId, parentId])
 }
 
 model Report {
@@ -2013,11 +2017,14 @@ model ReportFolderShare {
   folder      ReportFolder @relation(fields: [folderId], references: [id], onDelete: Cascade)
   userId      String?
   roleId      String?
-  accessLevel String       @default("VIEWER")
+  principalType String
+  principalId String
+  accessLevel String       @default("VIEW")
   createdBy   String
   createdAt   DateTime     @default(now())
 
   @@index([tenantId, folderId])
+  @@unique([folderId, principalType, principalId])
   @@index([userId])
   @@index([roleId])
 }

@@ -139,7 +139,7 @@ async function checkObjectPermission(req: AuthRequest, objectName: string, actio
     case 'create': return { allowed: permissions.canCreate || permissions.modifyAll, permissions };
     case 'read': return { allowed: permissions.canRead || permissions.viewAll, permissions };
     case 'update': return { allowed: permissions.canUpdate || permissions.modifyAll, permissions };
-    case 'delete': return { allowed: permissions.canDelete || permissions.modifyAll, permissions };
+    case 'delete': return { allowed: permissions.canDelete, permissions };
     default: return { allowed: false, permissions };
   }
 }

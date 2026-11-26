@@ -2839,16 +2839,20 @@ export default function LeadDetailPage() {
                     const baseName = entry.user
                       ? `${entry.user.firstName} ${entry.user.lastName}`
                       : "System";
-                    const userName = entry.impersonatedByName
-                      ? `${baseName} (via Superadmin: ${entry.impersonatedByName})`
-                      : baseName;
+                    const performedBy = entry.impersonatedByName || baseName;
                     return (
                       <div key={entry.id} className="p-3 rounded-md bg-muted/50 space-y-2">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div className="flex items-center gap-2">
                             <Badge variant="outline">{entry.action}</Badge>
-                            <span className="text-sm font-medium">{userName}</span>
+                            <span className="text-sm font-medium">Performed By: {performedBy}</span>
                           </div>
+                          {entry.impersonatedById && (
+                            <div className="space-y-1 text-xs text-muted-foreground">
+                              <p>Acting As: {baseName}</p>
+                              <p>Created By: {performedBy}</p>
+                            </div>
+                          )}
                           <span className="text-xs text-muted-foreground">
                             {formatDateTime(entry.createdAt)}
                           </span>
@@ -2938,6 +2942,7 @@ export default function LeadDetailPage() {
             emptyMessage="No eligible users match. Only active users with Lead read access can be assigned."
             localSearch
             compact
+            inline
             showDetails={false}
             openOnFocus={false}
           />

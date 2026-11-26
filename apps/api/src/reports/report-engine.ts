@@ -104,14 +104,14 @@ export function validateFilterTree(filterTree: any, depth = 0): void {
   }
 
   if (depth > MAX_FILTER_DEPTH) {
-    throw new Error(`Filter depth exceeded: max ${MAX_FILTER_DEPTH}`);
+    throw new ReportInputError(`Filter depth exceeded: max ${MAX_FILTER_DEPTH}`);
   }
 
   if (typeof filterTree === "object" && (filterTree.type === "AND" || filterTree.type === "OR")) {
     const conditions = Array.isArray(filterTree.conditions) ? filterTree.conditions : [];
 
     if (conditions.length > MAX_FILTER_CONDITIONS) {
-      throw new Error(`Filter condition limit exceeded: max ${MAX_FILTER_CONDITIONS}`);
+      throw new ReportInputError(`Filter condition limit exceeded: max ${MAX_FILTER_CONDITIONS}`);
     }
 
     for (const condition of conditions) {
@@ -124,11 +124,11 @@ export function validateFilterTree(filterTree: any, depth = 0): void {
     const fieldName = String(filterTree.field);
     const field = REPORT_OBJECTS[filterTree.objectName || "Lead"]?.fields[fieldName];
     if (!field) {
-      throw new Error(`Unknown report field: ${fieldName}`);
+      throw new ReportInputError(`Unknown report field: ${fieldName}`);
     }
 
     if (!getAllowedOperators(field).has(String(filterTree.operator))) {
-      throw new Error(`Invalid operator "${filterTree.operator}" for field "${fieldName}"`);
+      throw new ReportInputError(`Invalid operator "${filterTree.operator}" for field "${fieldName}"`);
     }
 
     if (field.type === "date" && String(filterTree.operator) === "customRange") {
@@ -138,11 +138,11 @@ export function validateFilterTree(filterTree: any, depth = 0): void {
       const end = parseDateValue(range?.end);
 
       if (!start || !end) {
-        throw new Error("Custom date range requires valid start and end values");
+        throw new ReportInputError("Custom date range requires valid start and end values");
       }
 
       if (start.getTime() > end.getTime()) {
-        throw new Error("Custom date range start must be before end");
+        throw new ReportInputError("Custom date range start must be before end");
       }
     }
   }
@@ -153,26 +153,26 @@ export function validateReportRequest(
   objectConfigOverride?: ReportObjectConfig,
 ): void {
   if (!input.objectName) {
-    throw new Error("Report object name is required");
+    throw new ReportInputError("Report object name is required");
   }
 
   if (!input.columns?.length) {
-    throw new Error("At least one report column is required");
+    throw new ReportInputError("At least one report column is required");
   }
 
   const rowGroups = input.rowGroups || (input.groupBy ? [input.groupBy] : []);
   const columnGroups = input.columnGroups || (input.groupColumn ? [input.groupColumn] : []);
   if (rowGroups.length > 2) {
-    throw new Error("You can add up to 2 row groupings.");
+    throw new ReportInputError("You can add up to 2 row groupings.");
   }
   if (columnGroups.length > 2) {
-    throw new Error("You can add up to 2 column groupings.");
+    throw new ReportInputError("You can add up to 2 column groupings.");
   }
   if (new Set(rowGroups).size !== rowGroups.length || new Set(columnGroups).size !== columnGroups.length) {
-    throw new Error("A field cannot be grouped more than once.");
+    throw new ReportInputError("A field cannot be grouped more than once.");
   }
   if (rowGroups.some((field) => columnGroups.includes(field))) {
-    throw new Error("A field cannot be grouped in both rows and columns.");
+    throw new ReportInputError("A field cannot be grouped in both rows and columns.");
   }
 
   const objectConfig = objectConfigOverride || REPORT_OBJECTS[input.objectName];
@@ -184,28 +184,28 @@ export function validateReportRequest(
     if (isVirtualReportColumn(column)) continue;
     const field = objectConfig.fields[column];
     if (!field) {
-      throw new Error(`Unknown report column: ${column}`);
+      throw new ReportInputError(`Unknown report column: ${column}`);
     }
   }
 
   for (const group of [...rowGroups, ...columnGroups]) {
     if (!objectConfig.fields[group]) {
-      throw new Error(`Unknown group field: ${group}`);
+      throw new ReportInputError(`Unknown group field: ${group}`);
     }
   }
 
   for (const filter of input.filters || []) {
     if (!filter || typeof filter !== "object") {
-      throw new Error("Invalid report filter payload");
+      throw new ReportInputError("Invalid report filter payload");
     }
 
     const field = objectConfig.fields[filter.field];
     if (!field) {
-      throw new Error(`Unknown report field: ${filter.field}`);
+      throw new ReportInputError(`Unknown report field: ${filter.field}`);
     }
 
     if (!getAllowedOperators(field).has(String(filter.operator))) {
-      throw new Error(`Invalid operator "${filter.operator}" for field "${filter.field}"`);
+      throw new ReportInputError(`Invalid operator "${filter.operator}" for field "${filter.field}"`);
     }
 
     if (field.type === "date" && String(filter.operator) === "customRange") {
@@ -214,11 +214,11 @@ export function validateReportRequest(
       const end = parseDateValue(range?.end);
 
       if (!start || !end) {
-        throw new Error("Custom date range requires valid start and end values");
+        throw new ReportInputError("Custom date range requires valid start and end values");
       }
 
       if (start.getTime() > end.getTime()) {
-        throw new Error("Custom date range start must be before end");
+        throw new ReportInputError("Custom date range start must be before end");
       }
     }
   }
@@ -260,6 +260,13 @@ export type FilterTree =
   | { type: "AND" | "OR"; conditions: FilterTree[] }
   | { filterIndex: number };
 
+export class ReportInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReportInputError";
+  }
+}
+
 export function parseFilterExpression(expression: string, filterCount: number): FilterTree | undefined {
   const tokens = expression.match(/\(|\)|AND|OR|\d+/gi) || [];
   let position = 0;
@@ -267,11 +274,11 @@ export function parseFilterExpression(expression: string, filterCount: number): 
     const token = tokens[position++];
     if (token === "(") {
       const node = parseOr();
-      if (tokens[position++] !== ")") throw new Error("Filter expression has an unmatched parenthesis");
+      if (tokens[position++] !== ")") throw new ReportInputError("Filter expression has an unmatched parenthesis");
       return node;
     }
     const index = Number(token);
-    if (!Number.isInteger(index) || index < 1 || index > filterCount) throw new Error(`Filter expression references invalid filter ${token}`);
+    if (!Number.isInteger(index) || index < 1 || index > filterCount) throw new ReportInputError(`Filter expression references invalid filter ${token}`);
     return { filterIndex: index - 1 };
   };
   const parseAnd = (): FilterTree => {
@@ -294,7 +301,7 @@ export function parseFilterExpression(expression: string, filterCount: number): 
   };
   if (!expression.trim()) return undefined;
   const tree = parseOr();
-  if (position !== tokens.length) throw new Error("Filter expression contains unexpected text");
+  if (position !== tokens.length) throw new ReportInputError("Filter expression contains unexpected text");
   return tree;
 }
 
@@ -565,11 +572,11 @@ export function createCondition(
     let end = parseDateValue(range?.end, timeZone);
 
     if (!start || !end) {
-      throw new Error("Custom date range requires valid start and end values");
+      throw new ReportInputError("Custom date range requires valid start and end values");
     }
 
     if (start.getTime() > end.getTime()) {
-      throw new Error("Custom date range start must be before end");
+      throw new ReportInputError("Custom date range start must be before end");
     }
     if (typeof range?.end === "string" && /^\d{4}-\d{2}-\d{2}$/.test(range.end)) {
       const nextDate = new Date(`${range.end}T00:00:00.000Z`);
@@ -659,7 +666,7 @@ export function createCondition(
       return { notIn: Array.isArray(value) ? value.map((item) => convertValue(item, field)) : String(value).split(",").map((item) => convertValue(item.trim(), field)) };
 
     default:
-      throw new Error(`Unsupported operator: ${operator}`);
+      throw new ReportInputError(`Unsupported operator: ${operator}`);
   }
 }
 
@@ -689,7 +696,7 @@ function buildWhere(
   const validFilters = filters.filter((filter) => {
     const field = objectConfig.fields[filter.field];
     if (!field) {
-      throw new Error(`Unknown report field: ${filter.field}`);
+      throw new ReportInputError(`Unknown report field: ${filter.field}`);
     }
 
     const valueOptional = ['isBlank', 'isNotBlank', 'customRange', ...relativeDateOperators];
@@ -718,7 +725,7 @@ function buildWhere(
 
   const buildFilterWhere = (filter: ReportFilter, field: ReportField): Record<string, unknown> => {
     if (field.path === 'bookingSource' || field.path === 'villaPrice') {
-      throw new Error(`${field.label} is calculated and cannot be filtered`);
+      throw new ReportInputError(`${field.label} is calculated and cannot be filtered`);
     }
     if (field.path === 'Area__c' || field.path.startsWith('customFields.')) {
       const condition = createCondition(field, filter.operator, filter.value, timeZone);
@@ -770,9 +777,9 @@ function buildWhere(
   const buildTreeWhere = (node: FilterTree): Record<string, unknown> => {
     if ("filterIndex" in node) {
       const filter = filters[node.filterIndex];
-      if (!filter) throw new Error(`Filter expression references invalid filter ${node.filterIndex + 1}`);
+      if (!filter) throw new ReportInputError(`Filter expression references invalid filter ${node.filterIndex + 1}`);
       const field = objectConfig.fields[filter.field];
-      if (!field) throw new Error(`Unknown report field: ${filter.field}`);
+      if (!field) throw new ReportInputError(`Unknown report field: ${filter.field}`);
       return buildFilterWhere(filter, field);
     }
     const conditions = node.conditions.map(buildTreeWhere);
@@ -787,7 +794,7 @@ function buildWhere(
     const field = objectConfig.fields[filter.field];
 
     if (!field) {
-      throw new Error(`Unknown report field: ${filter.field}`);
+      throw new ReportInputError(`Unknown report field: ${filter.field}`);
     }
 
     return buildFilterWhere(filter, field);
@@ -849,7 +856,7 @@ function applyCrossFilter(
   const relation = relationMap[objectName]?.[crossFilter.objectName];
 
   if (!relation) {
-    throw new Error(
+    throw new ReportInputError(
       `Unsupported cross filter: ${objectName} ${crossFilter.mode} ${crossFilter.objectName}`,
     );
   }
@@ -895,7 +902,7 @@ function matchesFilter(
     const end = parseDateValue(range?.end);
 
     if (!start || !end) {
-      throw new Error("Custom date range requires valid start and end values");
+      throw new ReportInputError("Custom date range requires valid start and end values");
     }
 
     return timestamp >= start.getTime() && timestamp <= end.getTime();
@@ -959,7 +966,7 @@ function matchesFilter(
     }
 
     default:
-      throw new Error(`Unsupported operator: ${operator}`);
+      throw new ReportInputError(`Unsupported operator: ${operator}`);
   }
 }
 
@@ -968,7 +975,7 @@ function matchesFilterTree(record: unknown, tree: FilterTree, filters: ReportFil
     const filter = filters[tree.filterIndex];
     if (!filter) return false;
     const field = objectConfig.fields[filter.field];
-    if (!field) throw new Error(`Unknown report field: ${filter.field}`);
+    if (!field) throw new ReportInputError(`Unknown report field: ${filter.field}`);
     return matchesFilter(record, field, filter.operator, filter.value);
   }
   const matches = tree.conditions.map((condition) => matchesFilterTree(record, condition, filters, objectConfig));
@@ -998,11 +1005,11 @@ function calculateAggregate(
   const field = objectConfig.fields[aggregate.field];
 
   if (!field) {
-    throw new Error(`Unknown aggregate field: ${aggregate.field}`);
+    throw new ReportInputError(`Unknown aggregate field: ${aggregate.field}`);
   }
 
   if (field.type !== "number") {
-    throw new Error(
+    throw new ReportInputError(
       `Aggregate field must be numeric: ${aggregate.field}`,
     );
   }
@@ -1095,7 +1102,7 @@ export function buildRows(
       const field = objectConfig.fields[column];
 
       if (!field) {
-        throw new Error(`Unknown report column: ${column}`);
+        throw new ReportInputError(`Unknown report column: ${column}`);
       }
 
       row[column] = readFieldValue(record, field);
@@ -1118,7 +1125,7 @@ function groupValue(
     const field = objectConfig.fields[fieldName];
 
     if (!field) {
-      throw new Error(`Unknown group field: ${fieldName}`);
+      throw new ReportInputError(`Unknown group field: ${fieldName}`);
     }
 
     const raw = readFieldValue(record, field);
@@ -1302,7 +1309,7 @@ export async function runReport(input: RunReportInput) {
   const groupOptions = input.groupOptions || {};
   for (const field of [...rowGroups, ...columnGroups]) {
     const bucket = groupOptions[field]?.dateBucket;
-    if (bucket && !dateGroupBuckets.has(bucket)) throw new Error(`Invalid date grouping bucket: ${bucket}`);
+    if (bucket && !dateGroupBuckets.has(bucket)) throw new ReportInputError(`Invalid date grouping bucket: ${bucket}`);
   }
 
   const configuredObject = Object.entries(REPORT_OBJECTS).find(
@@ -1344,7 +1351,7 @@ export async function runReport(input: RunReportInput) {
     });
 
     if (!definition) {
-      throw new Error(
+      throw new ReportInputError(
         `Unsupported report object: ${input.objectName}`,
       );
     }
@@ -1438,7 +1445,7 @@ export async function runReport(input: RunReportInput) {
   }
 
   if (!input.columns?.length) {
-    throw new Error("At least one report column is required");
+    throw new ReportInputError("At least one report column is required");
   }
 
   const select: Record<string, any> = { id: true };
@@ -1447,7 +1454,7 @@ export async function runReport(input: RunReportInput) {
     if (isVirtualReportColumn(column)) continue;
     const field = objectConfig.fields[column];
     if (!field) {
-      throw new Error(`Unknown report column: ${column}`);
+      throw new ReportInputError(`Unknown report column: ${column}`);
     }
     addFieldSelect(select, field);
   }
@@ -1455,7 +1462,7 @@ export async function runReport(input: RunReportInput) {
   for (const fieldName of rowGroups) {
     const field = objectConfig.fields[fieldName];
     if (!field) {
-      throw new Error(`Unknown row group field: ${fieldName}`);
+      throw new ReportInputError(`Unknown row group field: ${fieldName}`);
     }
     addFieldSelect(select, field);
   }
@@ -1463,7 +1470,7 @@ export async function runReport(input: RunReportInput) {
   for (const fieldName of columnGroups) {
     const field = objectConfig.fields[fieldName];
     if (!field) {
-      throw new Error(`Unknown column group field: ${fieldName}`);
+      throw new ReportInputError(`Unknown column group field: ${fieldName}`);
     }
     addFieldSelect(select, field);
   }
@@ -1471,7 +1478,7 @@ export async function runReport(input: RunReportInput) {
   if (input.sortBy) {
     const sortField = objectConfig.fields[input.sortBy];
     if (!sortField) {
-      throw new Error(`Unknown sort field: ${input.sortBy}`);
+      throw new ReportInputError(`Unknown sort field: ${input.sortBy}`);
     }
     addFieldSelect(select, sortField);
   }
@@ -1488,7 +1495,7 @@ export async function runReport(input: RunReportInput) {
 
     const aggregateField = objectConfig.fields[aggregate.field];
     if (!aggregateField) {
-      throw new Error(
+      throw new ReportInputError(
         `Unknown aggregate field: ${aggregate.field}`,
       );
     }
@@ -1561,7 +1568,7 @@ export async function runReport(input: RunReportInput) {
           const field = objectConfig.fields[filter.field];
 
           if (!field) {
-            throw new Error(`Unknown report field: ${filter.field}`);
+            throw new ReportInputError(`Unknown report field: ${filter.field}`);
           }
 
           return matchesFilter(
@@ -1582,7 +1589,7 @@ export async function runReport(input: RunReportInput) {
     ? input.sortRules
     : input.sortBy ? [{ field: input.sortBy, order: input.sortOrder || "desc" }] : [];
   for (const rule of sortRules) {
-    if (!objectConfig.fields[rule.field]) throw new Error(`Unknown sort field: ${rule.field}`);
+    if (!objectConfig.fields[rule.field]) throw new ReportInputError(`Unknown sort field: ${rule.field}`);
   }
   if (sortRules.length) {
     workingRecords.sort((a: any, b: any) => {

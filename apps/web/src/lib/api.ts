@@ -3,6 +3,7 @@
 const API_BASE_URL = '/api/proxy';
 const SESSION_TOKEN_KEY = 'crm-session-token';
 const SESSION_LAST_ACTIVITY_KEY = 'crm-session-last-activity';
+export const SESSION_ACTIVITY_STORAGE_PREFIX = `${SESSION_LAST_ACTIVITY_KEY}:`;
 export const SUPERADMIN_SESSION_KEY = 'crm-superadmin-session';
 export const IMPERSONATION_META_KEY = 'crm-impersonation-meta';
 export const SESSION_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
@@ -87,15 +88,36 @@ export function clearSessionToken(): void {
   window.sessionStorage.removeItem(IMPERSONATION_META_KEY);
 }
 
-export function getSessionLastActivity(): number {
+export function getSessionLastActivity(userId?: string): number {
   if (typeof window === 'undefined') return 0;
-  const lastActivity = Number(window.sessionStorage.getItem(SESSION_LAST_ACTIVITY_KEY));
-  return Number.isFinite(lastActivity) ? lastActivity : 0;
+  const sessionActivity = Number(window.sessionStorage.getItem(SESSION_LAST_ACTIVITY_KEY));
+  let sharedActivity = 0;
+  if (userId) {
+    try {
+      sharedActivity = Number(window.localStorage.getItem(`${SESSION_ACTIVITY_STORAGE_PREFIX}${userId}`));
+    } catch {
+      sharedActivity = 0;
+    }
+  }
+  return Math.max(
+    Number.isFinite(sessionActivity) ? sessionActivity : 0,
+    Number.isFinite(sharedActivity) ? sharedActivity : 0,
+  );
 }
 
-export function recordSessionActivity(): void {
+export function recordSessionActivity(userId?: string, timestamp = Date.now(), syncAcrossTabs = true): void {
   if (getSessionToken()) {
-    window.sessionStorage.setItem(SESSION_LAST_ACTIVITY_KEY, String(Date.now()));
+    const currentActivity = Number(window.sessionStorage.getItem(SESSION_LAST_ACTIVITY_KEY));
+    if (!Number.isFinite(currentActivity) || timestamp >= currentActivity) {
+      window.sessionStorage.setItem(SESSION_LAST_ACTIVITY_KEY, String(timestamp));
+    }
+    if (userId && syncAcrossTabs) {
+      try {
+        window.localStorage.setItem(`${SESSION_ACTIVITY_STORAGE_PREFIX}${userId}`, String(timestamp));
+      } catch {
+        // The current tab still tracks activity when shared storage is unavailable.
+      }
+    }
   }
 }
 

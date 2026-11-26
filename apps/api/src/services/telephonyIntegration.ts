@@ -97,19 +97,12 @@ export async function revokeTelephonyIntegration(tenantId: string, integrationId
 }
 
 async function placementFor(db: Prisma.TransactionClient | typeof prisma, tenantId: string) {
-  const users = await db.user.findMany({
-    where: { tenantId, isActive: true },
-    select: { id: true, profile: { select: { name: true } } },
-    take: 50,
-  });
-  const salesUserId = users.find((user) => /^sales(?:\b|$)/i.test(user.profile?.name || ''))?.id;
-  if (salesUserId) return { salesUserId, projectId: undefined as string | undefined };
   const project = await db.project.findFirst({
     where: { tenantId },
     select: { id: true },
     orderBy: { createdAt: 'asc' },
   });
-  return { salesUserId: undefined, projectId: project?.id };
+  return { projectId: project?.id };
 }
 
 function asLeadError(error: unknown): never {
@@ -163,7 +156,7 @@ function storeFor(tx: Prisma.TransactionClient): TelephonyStore {
       const result = await processLeadEnquiry({
         tenantId: input.tenantId,
         userId: input.userId,
-        salesUserId: placement.salesUserId,
+        origin: 'external',
         lead: data,
         enquiry: {
           source: 'OTHER',
@@ -270,7 +263,7 @@ export async function createSandboxLead(tenantId: string, userId: string) {
     result = await processLeadEnquiry({
       tenantId,
       userId,
-      salesUserId: placement.salesUserId,
+      origin: 'external',
       lead: data,
       enquiry: {
         source: 'OTHER',

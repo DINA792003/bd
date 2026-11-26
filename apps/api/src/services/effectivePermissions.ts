@@ -26,6 +26,7 @@ export interface PermissionCheckResult {
 }
 
 const FULL_SYSTEM_ACCESS = 'FULL_SYSTEM_ACCESS';
+const EFFECTIVE_PERMISSION_FIELDS = { name: true, module: true, action: true } as const;
 
 type PermissionCacheBag = Map<string, { revision: number; permissions: Promise<EffectivePermission[]> }>;
 type GlobalPermissionCacheEntry = {
@@ -149,7 +150,7 @@ export class EffectivePermissionService {
       this.getPermissionSetPermissions(userId, user.tenantId),
       this.getPermissionSetGroupPermissions(userId, user.tenantId),
       this.getDirectPermissions(userId),
-      this.getRolePermissions(userId, user.tenantId),
+      this.getRolePermissions(userId, user.tenantId, user.profileId),
     ]);
 
     const allPerms = [...profilePerms, ...permSetPerms, ...groupPerms, ...directPerms, ...rolePerms];
@@ -365,7 +366,7 @@ export class EffectivePermissionService {
           permission: { isActive: true },
           ...(tenantId ? { profile: { is: { OR: [{ tenantId }, { isGlobal: true }] } } } : {}),
         },
-        include: { permission: true },
+        include: { permission: { select: EFFECTIVE_PERMISSION_FIELDS } },
       }),
       prisma.profileObjectPermission.findMany({
         where: { profileId, ...(tenantId ? { tenantId, object: { isActive: true } } : {}) },
@@ -385,16 +386,35 @@ export class EffectivePermissionService {
         },
         include: {
           permissionSet: {
-            include: {
-              items: { where: { permission: { isActive: true } }, include: { permission: true } },
-              objectPermissions: { include: { object: { select: { name: true, isActive: true } } } },
+            select: {
+              name: true,
+              expiresAt: true,
+              items: {
+                where: { permission: { isActive: true } },
+                select: { permission: { select: EFFECTIVE_PERMISSION_FIELDS } },
+              },
+              objectPermissions: {
+                select: {
+                  canCreate: true,
+                  canRead: true,
+                  canUpdate: true,
+                  canDelete: true,
+                  viewAll: true,
+                  modifyAll: true,
+                  object: { select: { name: true, isActive: true } },
+                },
+              },
             },
           },
         },
       }),
     ]);
 
-    const namedPermissions = profilePerms.map((pp) => ({
+    // The profile object setting supersedes duplicate legacy grants from that same profile.
+    const leadObjectPermission = objectPerms.find((permission) => permission.object.name.toLowerCase() === 'lead');
+    const namedPermissions = profilePerms.filter((pp) =>
+      !leadObjectPermission || normalizePermissionName(pp.permission.name) !== 'LEAD_DELETE',
+    ).map((pp) => ({
       name: pp.permission.name,
       module: pp.permission.module,
       action: pp.permission.action,
@@ -414,7 +434,7 @@ export class EffectivePermissionService {
         viewAll: 'VIEW_ALL',
         modifyAll: 'MODIFY_ALL',
       })
-        .filter(([key]) => flags[key])
+        .filter(([key]) => flags[key] && !(leadObjectPermission && module === 'LEAD' && key === 'delete'))
         .map(([, action]) => ({
           name: `${module}_${action}`,
           module,
@@ -457,14 +477,26 @@ export class EffectivePermissionService {
           ...(tenantId ? { tenantId } : {}),
         },
       },
-      include: {
+      select: {
         permissionSet: {
-          include: {
+          select: {
+            name: true,
+            expiresAt: true,
             items: {
               where: { permission: { isActive: true } },
-              include: { permission: true },
+              select: { permission: { select: EFFECTIVE_PERMISSION_FIELDS } },
             },
-            objectPermissions: { include: { object: { select: { name: true, isActive: true } } } },
+            objectPermissions: {
+              select: {
+                canCreate: true,
+                canRead: true,
+                canUpdate: true,
+                canDelete: true,
+                viewAll: true,
+                modifyAll: true,
+                object: { select: { name: true, isActive: true } },
+              },
+            },
           },
         },
       },
@@ -497,18 +529,33 @@ export class EffectivePermissionService {
   static async getPermissionSetGroupPermissions(userId: string, tenantId?: string): Promise<EffectivePermission[]> {
     const assignments = await prisma.userPermissionSetGroup.findMany({
       where: { userId, group: { isActive: true, ...(tenantId ? { tenantId } : {}) } },
-      include: {
+      select: {
         group: {
-          include: {
+          select: {
+            name: true,
             assignments: {
-              include: {
+              select: {
                 permissionSet: {
-                  include: {
+                  select: {
+                    tenantId: true,
+                    name: true,
+                    isActive: true,
+                    expiresAt: true,
                     items: {
                       where: { permission: { isActive: true } },
-                      include: { permission: true },
+                      select: { permission: { select: EFFECTIVE_PERMISSION_FIELDS } },
                     },
-                    objectPermissions: { include: { object: { select: { name: true, isActive: true } } } },
+                    objectPermissions: {
+                      select: {
+                        canCreate: true,
+                        canRead: true,
+                        canUpdate: true,
+                        canDelete: true,
+                        viewAll: true,
+                        modifyAll: true,
+                        object: { select: { name: true, isActive: true } },
+                      },
+                    },
                   },
                 },
               },
@@ -582,17 +629,25 @@ export class EffectivePermissionService {
     });
   }
 
-  static async getRolePermissions(userId: string, tenantId?: string): Promise<EffectivePermission[]> {
-    const userRoles = await prisma.userRole.findMany({
-      where: { userId, ...(tenantId ? { role: { tenantId } } : {}) },
-      include: {
-        role: {
-          include: {
-            permissionSets: { include: { permissionSet: true } },
+  static async getRolePermissions(userId: string, tenantId?: string, profileId?: string | null): Promise<EffectivePermission[]> {
+    const [userRoles, leadObjectPermission] = await Promise.all([
+      prisma.userRole.findMany({
+        where: { userId, ...(tenantId ? { role: { tenantId } } : {}) },
+        include: {
+          role: {
+            include: {
+              permissionSets: { include: { permissionSet: true } },
+            },
           },
         },
-      },
-    });
+      }),
+      profileId && tenantId
+        ? prisma.profileObjectPermission.findFirst({
+          where: { profileId, tenantId, object: { name: { equals: 'Lead', mode: 'insensitive' }, isActive: true } },
+          select: { id: true },
+        })
+        : Promise.resolve(null),
+    ]);
 
     const actionMap = [
       ['create', 'CREATE'],
@@ -611,6 +666,7 @@ export class EffectivePermissionService {
         const flags = (set.permissions ?? {}) as Record<string, boolean>;
         const module = set.objectName === 'AuditLog' ? 'AUDIT' : set.objectName.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
         for (const [key, action] of actionMap) {
+          if (leadObjectPermission && set.profileId === profileId && module === 'LEAD' && key === 'delete') continue;
           if (flags[key]) {
             perms.push({ name: `${module}_${action}`, module, action, source: 'ROLE', sourceName: userRole.role.name });
           }
@@ -623,7 +679,7 @@ export class EffectivePermissionService {
   static async getDirectPermissions(userId: string): Promise<EffectivePermission[]> {
     const directPerms = await prisma.userDirectPermission.findMany({
       where: { userId, permission: { isActive: true } },
-      include: { permission: true },
+      include: { permission: { select: EFFECTIVE_PERMISSION_FIELDS } },
     });
 
     return directPerms.map((dp) => ({
@@ -650,7 +706,10 @@ export class EffectivePermissionService {
   }
 
   static async getAllSystemPermissions(): Promise<EffectivePermission[]> {
-    const allPerms = await prisma.permission.findMany({ where: { isActive: true } });
+    const allPerms = await prisma.permission.findMany({
+      where: { isActive: true },
+      select: EFFECTIVE_PERMISSION_FIELDS,
+    });
     return allPerms.map((p) => ({
       name: p.name,
       module: p.module,

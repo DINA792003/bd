@@ -1,6 +1,7 @@
-import { Router, Response } from 'express';
+import { Router, Response, NextFunction } from 'express';
 import { randomUUID } from 'crypto';
 import { prisma } from '@dct-crm/db';
+import { hasFolderAccess, loadFolderAccess } from '../reports/folder-access';
 import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { authorize } from '../middleware/authorization';
@@ -19,6 +20,7 @@ import { followUpReportShowMe } from '../services/followUpAccess';
 import { EffectivePermissionService } from '../services/effectivePermissions';
 import { getLeadStatusSettings } from '../services/leadStatusSettings';
 import { leadStatusIdFromValue } from '@dct-crm/shared';
+import { sendApiError } from '../middleware/errorResponse';
 
 const router = Router();
 
@@ -84,7 +86,7 @@ router.get('/folders', authorize('Dashboard', 'read'), async (req: AuthRequest, 
   }
 });
 
-router.put('/folders/:id', authorize('Dashboard', 'edit'), async (req: AuthRequest, res: Response) => {
+router.put('/folders/:id', authorize('Dashboard', 'edit'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const name = z.string().min(1).parse(req.body?.name).trim();
     const folder = await prisma.dashboardFolder.updateMany({
@@ -98,12 +100,24 @@ router.put('/folders/:id', authorize('Dashboard', 'edit'), async (req: AuthReque
         where: { id: req.params.id },
       }),
     });
-  } catch (error: any) {
-    const message =
-      error?.code === 'P2002'
-        ? 'A dashboard folder with this name already exists'
-        : 'Failed to rename dashboard folder';
-    res.status(error?.code === 'P2002' ? 409 : 400).json({ success: false, error: message });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return sendApiError(req, res, {
+        status: 400,
+        code: 'INVALID_DASHBOARD_FOLDER',
+        message: 'A valid dashboard folder name is required',
+      });
+    }
+
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+      return sendApiError(req, res, {
+        status: 409,
+        code: 'DUPLICATE_RESOURCE',
+        message: 'A dashboard folder with this name already exists',
+      });
+    }
+
+    return next(error);
   }
 });
 
@@ -332,7 +346,7 @@ async function getDashboardForRequest(id: string, req: AuthRequest) {
 }
 
 async function canAccessDashboardReport(
-  report: { id: string; createdBy?: string | null; isShared?: boolean | null; tenantId?: string | null },
+  report: { id: string; folderId?: string | null; createdBy?: string | null; isShared?: boolean | null; tenantId?: string | null },
   dashboard: { tenantId: string; layout: unknown },
   req: AuthRequest,
 ) {
@@ -351,6 +365,7 @@ async function canAccessDashboardReport(
     return false;
   }
 
+  if (report.folderId && hasFolderAccess((await loadFolderAccess(req)).get(report.folderId), 'VIEW')) return true;
   const roleIds = await getRoleIds(req.user!.id);
   const share = await prisma.reportShare.findFirst({
     where: {

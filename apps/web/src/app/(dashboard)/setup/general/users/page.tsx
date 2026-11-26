@@ -2636,7 +2636,7 @@ export default function UsersPage() {
 
           ) : (
 
-            <ScrollArea className="flex-1 pr-4">
+            <div className="min-h-0 flex-1 overflow-y-auto pr-4">
 
               {/* ==========================================
                   ACCESS
@@ -3300,7 +3300,7 @@ export default function UsersPage() {
                 </div>
               )}
 
-            </ScrollArea>
+            </div>
           )}
 
           <DialogFooter>

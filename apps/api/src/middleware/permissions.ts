@@ -1,12 +1,17 @@
 import { Response, NextFunction } from 'express';
 import { AuthRequest } from './auth';
 import { EffectivePermissionService } from '../services/effectivePermissions';
+import { sendApiError } from './errorResponse';
 
 export const requirePermission = (permissionName: string) => {
   return async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       if (!req.user) {
-        return res.status(401).json({ success: false, error: 'Authentication required' });
+        return sendApiError(req, res, {
+          status: 401,
+          code: 'AUTHENTICATION_REQUIRED',
+          message: 'Authentication required',
+        });
       }
 
       if (req.user.isSuperAdmin) {
@@ -17,13 +22,16 @@ export const requirePermission = (permissionName: string) => {
       const allowed = EffectivePermissionService.hasPermissionIn(perms, permissionName);
 
       if (!allowed) {
-        return res.status(403).json({ success: false, error: `Permission denied: ${permissionName} required` });
+        return sendApiError(req, res, {
+          status: 403,
+          code: 'INSUFFICIENT_PERMISSIONS',
+          message: `Permission denied: ${permissionName} required`,
+        });
       }
 
       next();
     } catch (error) {
-      console.error('Permission check error:', error);
-      return res.status(500).json({ success: false, error: 'Permission check failed' });
+      return next(error);
     }
   };
 };
@@ -32,7 +40,11 @@ export const requireAnyPermission = (permissionNames: string[]) => {
   return async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       if (!req.user) {
-        return res.status(401).json({ success: false, error: 'Authentication required' });
+        return sendApiError(req, res, {
+          status: 401,
+          code: 'AUTHENTICATION_REQUIRED',
+          message: 'Authentication required',
+        });
       }
 
       if (req.user.isSuperAdmin) {
@@ -45,16 +57,16 @@ export const requireAnyPermission = (permissionNames: string[]) => {
         permissionNames.some((name) => perms.some((p) => p.name === name));
 
       if (!has) {
-        return res.status(403).json({
-          success: false,
-          error: `Permission denied: one of [${permissionNames.join(', ')}] required`,
+        return sendApiError(req, res, {
+          status: 403,
+          code: 'INSUFFICIENT_PERMISSIONS',
+          message: `Permission denied: one of [${permissionNames.join(', ')}] required`,
         });
       }
 
       next();
     } catch (error) {
-      console.error('Permission check error:', error);
-      return res.status(500).json({ success: false, error: 'Permission check failed' });
+      return next(error);
     }
   };
 };

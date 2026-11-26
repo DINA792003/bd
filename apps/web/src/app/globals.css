@@ -225,6 +225,10 @@ canvas {
   overflow-y: auto;
 }
 
+.crm-owner-dialog {
+  overflow: visible;
+}
+
 .crm-list-view-dialog {
   display: flex;
   flex-direction: column;

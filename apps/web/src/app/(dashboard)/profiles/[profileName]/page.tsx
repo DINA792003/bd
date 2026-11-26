@@ -568,24 +568,40 @@ export default function ProfileLandingPage() {
             width: "100%",
             minWidth: "100%",
             gridTemplateColumns: "repeat(12, minmax(0, 1fr))",
-            gridAutoRows: 116,
+            gridAutoRows: "minmax(116px, auto)",
           }}
         >
-          {selectedComponents.map((id, index) => {
-            const layout = savedLayouts[id];
-            const columnSpan = layout
-              ? Math.max(1, Math.min(12, Math.round((layout.width + 8) / 93)))
-              : 3;
-            const rowSpan = layout
-              ? Math.max(1, Math.round((layout.height + 8) / 124))
-              : 2;
-            const column = layout
-              ? Math.min(12 - columnSpan, Math.max(0, Math.round((layout.x - 8) / 93)))
-              : (index * 3) % 12;
-            const row = layout
-              ? Math.max(0, Math.round((layout.y - 8) / 124))
-              : Math.floor(index / 4) * 2;
-            return (
+          {(() => {
+            const placements = selectedComponents.map((id, index) => {
+              const layout = savedLayouts[id];
+              const columnSpan = layout
+                ? Math.max(1, Math.min(12, Math.round((layout.width + 8) / 93)))
+                : 3;
+              const rowSpan = id.startsWith("dashboard-")
+                ? 1
+                : layout
+                ? Math.max(1, Math.round((layout.height + 8) / 124))
+                : 2;
+              const column = layout
+                ? Math.min(12 - columnSpan, Math.max(0, Math.round((layout.x - 8) / 93)))
+                : (index * 3) % 12;
+              const row = layout
+                ? Math.max(0, Math.round((layout.y - 8) / 124))
+                : Math.floor(index / 4) * 2;
+              return { id, layout, columnSpan, rowSpan, column, row };
+            });
+            // Collapse grid rows not covered by any widget so saved canvas
+            // offsets do not leave blank, scrollable space on the page.
+            const occupied = new Set<number>();
+            placements.forEach((p) => {
+              for (let r = p.row; r < p.row + p.rowSpan; r += 1) occupied.add(r);
+            });
+            const compactRow = new Map<number, number>();
+            let next = 0;
+            Array.from(occupied)
+              .sort((a, b) => a - b)
+              .forEach((r) => compactRow.set(r, next++));
+            return placements.map(({ id, layout, columnSpan, rowSpan, column, row }) => (
               <div
                 key={id}
                 data-widget-id={id}
@@ -593,14 +609,14 @@ export default function ProfileLandingPage() {
                 data-layout-y={layout?.y}
                 style={{
                   gridColumn: `${column + 1} / span ${columnSpan}`,
-                  gridRow: `${row + 1} / span ${rowSpan}`,
+                  gridRow: `${(compactRow.get(row) ?? 0) + 1} / span ${rowSpan}`,
                   minWidth: 0,
                 }}
               >
                 {getEditableWidgetContent(id)}
               </div>
-            );
-          })}
+            ));
+          })()}
         </div>
       </div>
       )}

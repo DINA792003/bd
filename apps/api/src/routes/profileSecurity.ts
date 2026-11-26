@@ -208,7 +208,11 @@ router.get('/:profileId/security', requirePermission('PROFILE_READ'), async (req
     res.json({ success: true, data: {
       profile,
       objects,
-      objectPermissions: sanitizedObjectPermissions,
+      objectPermissions: sanitizedObjectPermissions.map((permission) =>
+        objectNameMap[permission.objectId]?.toLowerCase() === 'lead'
+          ? objectPermissions.find((item) => item.objectId === permission.objectId) ?? permission
+          : permission,
+      ),
       fieldPermissions,
       permissions: permissions.map((item) => item.permission),
       permissionSets,
@@ -351,12 +355,15 @@ router.put('/:profileId/security', requirePermission('PROFILE_PERMISSION_MANAGE'
       }
     });
 
-    if (permissionSetIds) {
+    if (data.objectPermissions || data.permissionIds || permissionSetIds) {
       const assignedUsers = await prisma.user.findMany({
         where: { profileId: profile.id, tenantId },
         select: { id: true },
       });
       EffectivePermissionService.invalidateUserPermissionsCache(assignedUsers.map((user) => user.id));
+    }
+
+    if (permissionSetIds) {
       await prisma.auditLog.create({
         data: {
           tenantId,

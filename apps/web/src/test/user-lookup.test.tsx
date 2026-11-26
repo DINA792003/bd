@@ -15,6 +15,7 @@ vi.mock("@/components/crm/logged-in-badge", () => ({
 }));
 
 import { UserLookup } from "@/components/crm/user-lookup";
+import { ChangeOwnerDialog } from "@/components/crm/change-owner-dialog";
 
 describe("UserLookup", () => {
   it("shows user options as an overlay and closes after selection", () => {
@@ -128,6 +129,65 @@ describe("UserLookup", () => {
     expect(screen.getByRole("option", { name: /Ada Lovelace/ })).toBeInTheDocument();
     expect(screen.queryByText("Sales")).not.toBeInTheDocument();
     expect(screen.queryByText("Recent Items")).not.toBeInTheDocument();
+  });
+
+  it("keeps a scrollable compact owner list inside its modal and selects later results", () => {
+    const onChange = vi.fn();
+    const users = Array.from({ length: 12 }, (_, index) => ({
+      id: `user-${index}`,
+      firstName: "Sales",
+      lastName: `User${index}`,
+      email: `sales${index}@example.com`,
+      isActive: true,
+    }));
+    render(
+      <ChangeOwnerDialog
+        open
+        onOpenChange={vi.fn()}
+        title="Change Lead Owner"
+        fieldId="lead-owner"
+        onCancel={vi.fn()}
+        onConfirm={vi.fn()}
+      >
+        <UserLookup id="lead-owner" ariaLabel="New Owner" users={users} value="" onChange={onChange} localSearch compact openOnFocus={false} />
+      </ChangeOwnerDialog>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Search New Owner" }));
+    const listbox = screen.getByRole("listbox");
+    expect(screen.getByRole("dialog")).toContainElement(listbox);
+    expect(listbox).toHaveClass("overflow-y-auto");
+    expect(listbox).toHaveAttribute("tabindex", "0");
+    expect(screen.getByText("Scroll to see all users.")).toBeInTheDocument();
+    expect(screen.getAllByRole("option")).toHaveLength(12);
+    fireEvent.click(screen.getByRole("option", { name: "Sales User11" }));
+    expect(onChange).toHaveBeenCalledWith("user-11");
+  });
+
+  it("keeps a long owner search scrollable without extra scroll controls", () => {
+    const onChange = vi.fn();
+    const users = Array.from({ length: 12 }, (_, index) => ({
+      id: `user-${index}`,
+      firstName: "Sales",
+      lastName: `User${index}`,
+      email: `sales${index}@example.com`,
+    }));
+    render(
+      <ChangeOwnerDialog open onOpenChange={vi.fn()} title="Change Lead Owner" fieldId="inline-owner" onCancel={vi.fn()} onConfirm={vi.fn()}>
+        <UserLookup id="inline-owner" ariaLabel="New Owner" users={users} value="" onChange={onChange} localSearch compact inline openOnFocus={false} />
+      </ChangeOwnerDialog>,
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "New Owner" }), { target: { value: "sales" } });
+    const listbox = screen.getByRole("listbox");
+    expect(listbox).toHaveClass("overflow-y-auto");
+    expect(listbox).toHaveAttribute("tabindex", "0");
+    expect(screen.queryByText("Scroll to see all users")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Scroll down users" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Change Lead Owner" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Change Owner" })).toBeVisible();
+    fireEvent.click(screen.getByRole("option", { name: "Sales User11" }));
+    expect(onChange).toHaveBeenCalledWith("user-11");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
   it("shows email and profile details in the full owner picker", () => {

@@ -111,7 +111,18 @@ router.get('/:id', requirePermission('PROFILE_READ'), async (req: AuthRequest, r
         permissionSets: { where: { tenantId: getRequestedTenantId(req) } },
         users: {
           where: { tenantId: getRequestedTenantId(req) },
-          select: { id: true, firstName: true, lastName: true, email: true },
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            isActive: true,
+            roles: {
+              include: {
+                role: { select: { name: true } },
+              },
+            },
+          },
         },
         _count: { select: { users: { where: { tenantId: getRequestedTenantId(req) } } } },
       },

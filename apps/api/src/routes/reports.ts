@@ -1,4 +1,4 @@
-import { Router, Response } from 'express';
+import { Router, Response, NextFunction } from 'express';
 import { randomUUID } from 'crypto';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
@@ -14,9 +14,10 @@ import {
   runReport,
   parseFilterExpression,
   canAccessReportForUser,
-  canAccessReportFolderForUser,
   canViewEmbeddedDashboardReport,
+  ReportInputError,
 } from '../reports/report-engine';
+import { sendApiError } from '../middleware/errorResponse';
 import { followUpReportShowMe } from '../services/followUpAccess';
 import { createReportCsv, reportCsvFilename } from '../reports/report-csv-export';
 import {
@@ -25,6 +26,7 @@ import {
   resolveReportShowMe,
 } from '../services/recordAccess';
 import { getRoleHierarchyUserIds } from '../services/metadata';
+import { hasFolderAccess, loadFolderAccess } from '../reports/folder-access';
 
 const router = Router();
 export const reportFolderRouter = Router();
@@ -164,7 +166,7 @@ reportMetadataRouter.get('/:object', authorize('Report', 'read'), async (req: Au
   }
 });
 
-router.post('/run', authorize('Report', 'read'), async (req: AuthRequest, res: Response) => {
+router.post('/run', authorize('Report', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { objectName, columns, filters, filterExpression, crossFilter, filterLogic, showMe, aggregates, groupBy, groupColumn, rowGroups, columnGroups, groupOptions, sortBy, sortOrder, sortRules, limit } = req.body;
     if (!objectName || !Array.isArray(columns) || columns.length === 0) {
@@ -174,9 +176,15 @@ router.post('/run', authorize('Report', 'read'), async (req: AuthRequest, res: R
     const forcedShowMe = followUpReportShowMe(objectName, req.user!, await resolveReportShowMe(req.user!, showMe));
     const data = await runReport({ tenantId: req.tenantId!, userId: req.user!.id, user: req.user!, objectName, columns, filters, filterTree, showMe: forcedShowMe, crossFilter, filterLogic, aggregates, groupBy, groupColumn, rowGroups, columnGroups, groupOptions, sortBy, sortOrder, sortRules, limit });
     res.json({ success: true, data });
-  } catch (error: any) {
-    console.error('Run report error:', error);
-    res.status(400).json({ success: false, error: error.message || 'Failed to run report' });
+  } catch (error) {
+    if (error instanceof ReportInputError) {
+      return sendApiError(req, res, {
+        status: 400,
+        code: 'INVALID_REPORT_REQUEST',
+        message: error.message,
+      });
+    }
+    return next(error);
   }
 });
 
@@ -193,14 +201,25 @@ function ensureReportAccess(report: { createdBy?: string | null; isShared?: bool
   }, permissions);
 }
 
-async function getReportShare(reportId: string, req: AuthRequest) {
-  const roleIds = await prisma.userRole.findMany({ where: { userId: req.user!.id }, select: { roleId: true } });
-  return prisma.reportShare.findFirst({ where: { reportId, tenantId: req.tenantId!, OR: [{ userId: req.user!.id }, ...(roleIds.length ? [{ roleId: { in: roleIds.map((role) => role.roleId) } }] : [])] } });
+async function getUserRoleIds(req: AuthRequest) {
+  const [assignments, user] = await Promise.all([
+    prisma.userRole.findMany({ where: { userId: req.user!.id, role: { tenantId: req.tenantId! } }, select: { roleId: true } }),
+    prisma.user.findFirst({ where: { id: req.user!.id, tenantId: req.tenantId! }, select: { role: { select: { id: true, tenantId: true } } } }),
+  ]);
+  const primaryRole = user?.role;
+  return [...new Set([...assignments.map((role) => role.roleId), ...(primaryRole && primaryRole.tenantId === req.tenantId ? [primaryRole.id] : [])])];
 }
 
-async function ensureReportAccessWithShare(report: { id: string; createdBy?: string | null; isShared?: boolean | null; tenantId?: string | null } | null, req: AuthRequest) {
+async function getReportShare(reportId: string, req: AuthRequest, accessLevel?: string) {
+  const roleIds = await getUserRoleIds(req);
+  return prisma.reportShare.findFirst({ where: { reportId, tenantId: req.tenantId!, ...(accessLevel ? { accessLevel } : {}), OR: [{ userId: req.user!.id }, ...(roleIds.length ? [{ roleId: { in: roleIds } }] : [])] } });
+}
+
+async function ensureReportAccessWithShare(report: { id: string; folderId?: string | null; createdBy?: string | null; isShared?: boolean | null; tenantId?: string | null } | null, req: AuthRequest) {
   if (ensureReportAccess(report, req)) return true;
-  return Boolean(report && await getReportShare(report.id, req));
+  if (!report || report.tenantId !== req.tenantId) return false;
+  if (await getReportShare(report.id, req)) return true;
+  return Boolean(report.folderId && hasFolderAccess((await loadFolderAccess(req)).get(report.folderId), 'VIEW'));
 }
 
 async function ensureReportAccessFromDashboard(
@@ -295,24 +314,20 @@ async function ensureReportAccessFromDashboard(
   );
 }
 
-async function ensureReportEditAccess(report: { id: string; createdBy?: string | null; isShared?: boolean | null; tenantId?: string | null } | null, req: AuthRequest) {
+async function ensureReportEditAccess(report: { id: string; folderId?: string | null; createdBy?: string | null; isShared?: boolean | null; tenantId?: string | null } | null, req: AuthRequest) {
   if (!report) return false;
   if (report.createdBy === req.user!.id || req.user?.isSuperAdmin) return true;
-  const share = await getReportShare(report.id, req);
-  return share?.accessLevel === 'EDITOR';
+  if (await getReportShare(report.id, req, 'EDITOR')) return true;
+  return Boolean(report.folderId && hasFolderAccess((await loadFolderAccess(req)).get(report.folderId), 'EDIT'));
 }
 
-function ensureReportFolderAccess(folder: { createdBy?: string | null; isShared?: boolean | null; tenantId?: string | null } | null, req: AuthRequest) {
-  if (!folder) {
-    return false;
-  }
+async function ensureReportFolderEditAccess(folder: { id: string; createdBy: string; tenantId: string }, req: AuthRequest) {
+  if (folder.tenantId !== req.tenantId) return false;
+  return hasFolderAccess((await loadFolderAccess(req)).get(folder.id), 'EDIT');
+}
 
-  const permissions = req.effectivePermissions?.map((perm) => perm.name) || [];
-  return canAccessReportFolderForUser(folder, {
-    id: req.user!.id,
-    tenantId: req.tenantId!,
-    isSuperAdmin: req.user!.isSuperAdmin,
-  }, permissions);
+async function ensureReportFolderAccess(folder: { id: string; tenantId: string } | null, req: AuthRequest) {
+  return Boolean(folder && folder.tenantId === req.tenantId && hasFolderAccess((await loadFolderAccess(req)).get(folder.id), 'VIEW'));
 }
 
 const nullableString = z.string().nullable().optional();
@@ -354,8 +369,15 @@ router.get('/', authorize('Report', 'read'), async (req: AuthRequest, res: Respo
     const matchingUserIds = search
       ? (await prisma.user.findMany({ where: { tenantId, OR: [{ firstName: { contains: search as string, mode: 'insensitive' } }, { lastName: { contains: search as string, mode: 'insensitive' } }, { email: { contains: search as string, mode: 'insensitive' } }] }, select: { id: true } })).map((user) => user.id)
       : [];
-    const userRoleIds = (await prisma.userRole.findMany({ where: { userId }, select: { roleId: true } })).map((role) => role.roleId);
+    const userRoleIds = await getUserRoleIds(req);
     const sharedReportIds = await prisma.reportShare.findMany({ where: { tenantId, OR: [{ userId }, ...(userRoleIds.length ? [{ roleId: { in: userRoleIds } }] : [])] }, select: { reportId: true } });
+    const accessibleFolderIds = allCompanies ? [] : [...(await loadFolderAccess(req)).keys()];
+    const accessibleReports = [
+      { createdBy: userId },
+      { isShared: true },
+      { id: { in: sharedReportIds.map((share) => share.reportId) } },
+      { folderId: { in: accessibleFolderIds } },
+    ];
     const searchClause = search ? {
       OR: [
         { name: { contains: search as string, mode: 'insensitive' } },
@@ -369,7 +391,7 @@ router.get('/', authorize('Report', 'read'), async (req: AuthRequest, res: Respo
     if (allCompanies || viewingCompanyAsSuperAdmin) {
       // The company setup-home builder needs the selected company's own reports.
     } else if (view === 'private') {
-      where.OR = [{ createdBy: userId }, { id: { in: sharedReportIds.map((share) => share.reportId) } }];
+      where.OR = [{ createdBy: userId }, { id: { in: sharedReportIds.map((share) => share.reportId) } }, { folderId: { in: accessibleFolderIds } }];
       where.isShared = false;
     } else if (view === 'public') {
       where.isShared = true;
@@ -377,14 +399,11 @@ router.get('/', authorize('Report', 'read'), async (req: AuthRequest, res: Respo
       where.createdBy = userId;
     } else if (view === 'favorites') {
       where.favorites = { some: { userId } };
+      where.OR = accessibleReports;
     } else if (view === 'sharedWithMe') {
-      where.id = { in: sharedReportIds.map((share) => share.reportId) };
+      where.OR = [{ id: { in: sharedReportIds.map((share) => share.reportId) } }, { folderId: { in: accessibleFolderIds } }];
     } else {
-      where.OR = [
-        { createdBy: userId },
-        { isShared: true },
-        { id: { in: sharedReportIds.map((share) => share.reportId) } },
-      ];
+      where.OR = accessibleReports;
     }
 
     if (type) where.type = type;
@@ -529,6 +548,12 @@ router.post('/', authorize('Report', 'create'), async (req: AuthRequest, res: Re
     const { id: userId } = req.user!;
     const data = reportSchema.parse(req.body);
 
+    if (data.folderId) {
+      const folder = await prisma.reportFolder.findFirst({ where: { id: data.folderId, tenantId, deletedAt: null } });
+      if (!folder) return res.status(404).json({ success: false, error: 'Folder not found' });
+      if (!(await ensureReportFolderEditAccess(folder, req))) return res.status(403).json({ success: false, error: 'You do not have permission to add reports to this folder' });
+    }
+
     const report = await prisma.report.create({
       data: {
         tenantId,
@@ -562,16 +587,25 @@ router.post('/', authorize('Report', 'create'), async (req: AuthRequest, res: Re
 router.patch('/:id/move', authorize('Report', 'edit'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = req.tenantId!;
+    if (req.body.folderId !== null && typeof req.body.folderId !== 'string') {
+      return res.status(400).json({ success: false, error: 'folderId must be a string or null' });
+    }
     const folderId = req.body.folderId || null;
-    const report = await prisma.report.findFirst({ where: { id: req.params.id, tenantId } });
+    const report = await prisma.report.findFirst({ where: { id: req.params.id, tenantId, deletedAt: null } });
     if (!report) return res.status(404).json({ success: false, error: 'Report not found' });
+    if (!(await ensureReportEditAccess(report, req))) {
+      return res.status(403).json({ success: false, error: 'You do not have permission to edit this report' });
+    }
     if (folderId) {
-      const folder = await prisma.reportFolder.findFirst({ where: { id: folderId, tenantId } });
+      const folder = await prisma.reportFolder.findFirst({ where: { id: folderId, tenantId, deletedAt: null } });
       if (!folder) return res.status(404).json({ success: false, error: 'Folder not found' });
+      if (!(await ensureReportFolderEditAccess(folder, req))) {
+        return res.status(403).json({ success: false, error: 'You do not have permission to add reports to this folder' });
+      }
     }
     const updated = await prisma.report.update({ where: { id: report.id }, data: { folderId } });
-    res.json({ success: true, data: updated });
     await auditLog(tenantId, req.user!.id, 'MOVE', 'Report', report.id, { folderId: report.folderId }, { folderId });
+    res.json({ success: true, data: updated });
   } catch (error) {
     console.error('Move report error:', error);
     res.status(500).json({ success: false, error: 'Failed to move report' });
@@ -682,24 +716,19 @@ reportFolderRouter.get('/', authorize('Report', 'read'), async (req: AuthRequest
     const { id: userId } = req.user!;
     const view = String(req.query.view || 'all');
     const search = String(req.query.search || '').trim();
-    const roleIdsForAccess = (await prisma.userRole.findMany({ where: { userId }, select: { roleId: true } })).map((role) => role.roleId);
-    const directlySharedFolderIds = (await prisma.reportFolderShare.findMany({ where: { tenantId, OR: [{ userId }, ...(roleIdsForAccess.length ? [{ roleId: { in: roleIdsForAccess } }] : [])] }, select: { folderId: true } })).map((share) => share.folderId);
+    const access = allCompanies ? null : await loadFolderAccess(req);
     const where: any = { ...(tenantId ? { tenantId } : {}), deletedAt: null };
     if (allCompanies) {
       // Super admins manage folders across tenants from the platform-wide view.
-    } else if (view === 'favorites') {
-      where.favorites = { some: { userId } };
-    } else if (view === 'all') {
-      where.OR = [{ createdBy: userId }, { visibility: 'PUBLIC' }, { isShared: true }, { id: { in: directlySharedFolderIds } }];
-    } else if (view === 'createdByMe') {
-      where.createdBy = userId;
-    } else if (view === 'sharedWithMe') {
-      where.OR = [{ visibility: 'PUBLIC' }, { id: { in: directlySharedFolderIds } }];
-      where.NOT = { createdBy: userId };
+    } else {
+      where.id = { in: [...access!.keys()] };
+      if (view === 'favorites') where.favorites = { some: { userId } };
+      if (view === 'createdByMe') where.createdBy = userId;
+      if (view === 'sharedWithMe') where.NOT = { createdBy: userId };
     }
     if (search) {
       const matchingUsers = await prisma.user.findMany({ where: { tenantId, OR: [{ firstName: { contains: search, mode: 'insensitive' } }, { lastName: { contains: search, mode: 'insensitive' } }, { email: { contains: search, mode: 'insensitive' } }] }, select: { id: true } });
-      where.OR = [{ name: { contains: search, mode: 'insensitive' } }, { description: { contains: search, mode: 'insensitive' } }, { createdBy: { in: matchingUsers.map((user) => user.id) } }, { modifiedBy: { in: matchingUsers.map((user) => user.id) } }];
+      where.AND = [{ OR: [{ name: { contains: search, mode: 'insensitive' } }, { description: { contains: search, mode: 'insensitive' } }, { createdBy: { in: matchingUsers.map((user) => user.id) } }, { modifiedBy: { in: matchingUsers.map((user) => user.id) } }] }];
     }
     const folders = await prisma.reportFolder.findMany({
       where,
@@ -711,11 +740,7 @@ reportFolderRouter.get('/', authorize('Report', 'read'), async (req: AuthRequest
       orderBy: { name: 'asc' },
     });
 
-    const sharedFolderIdSet = new Set(directlySharedFolderIds);
-    const accessibleFolders = folders.filter((folder) => {
-      if (folder.createdBy === userId || req.user?.isSuperAdmin) return true;
-      return folder.visibility === 'PUBLIC' || folder.isShared || sharedFolderIdSet.has(folder.id);
-    });
+    const accessibleFolders = folders;
     const userIds = [...new Set(accessibleFolders.flatMap((folder) => [folder.createdBy, folder.modifiedBy]).filter((id): id is string => Boolean(id)))];
     const users = userIds.length
       ? await prisma.user.findMany({
@@ -730,6 +755,7 @@ reportFolderRouter.get('/', authorize('Report', 'read'), async (req: AuthRequest
       success: true,
       data: accessibleFolders.map((folder) => ({
         ...folder,
+        accessLevel: allCompanies ? 'MANAGE' : access?.get(folder.id),
         isFavorite: folder.favorites.length > 0,
         isDeleted: Boolean(folder.deletedAt),
         owner: folder.createdBy,
@@ -750,7 +776,7 @@ reportFolderRouter.post('/:id/favorite', authorize('Report', 'read'), async (req
     const tenantId = req.tenantId!;
     const { id: userId } = req.user!;
     const folder = await prisma.reportFolder.findFirst({ where: { id: req.params.id, tenantId, deletedAt: null } });
-    if (!ensureReportFolderAccess(folder, req)) return res.status(403).json({ success: false, error: 'Access denied' });
+    if (!(await ensureReportFolderAccess(folder, req))) return res.status(403).json({ success: false, error: 'Access denied' });
     const favorite = await prisma.reportFolderFavorite.upsert({ where: { folderId_userId: { folderId: req.params.id, userId } }, create: { id: randomUUID(), tenantId, folderId: req.params.id, userId }, update: {} });
     res.json({ success: true, data: { isFavorite: true, favorite } });
   } catch (error) { console.error('Favorite folder error:', error); res.status(500).json({ success: false, error: 'Failed to favorite folder' }); }
@@ -763,33 +789,6 @@ reportFolderRouter.delete('/:id/favorite', authorize('Report', 'read'), async (r
   } catch (error) { console.error('Unfavorite folder error:', error); res.status(500).json({ success: false, error: 'Failed to remove folder favorite' }); }
 });
 
-reportFolderRouter.post('/:id/share', authorize('Report', 'edit'), async (req: AuthRequest, res: Response) => {
-  try {
-    const tenantId = req.tenantId!;
-    const { id: userId } = req.user!;
-    const folder = await prisma.reportFolder.findFirst({ where: { id: req.params.id, tenantId, deletedAt: null } });
-    if (!folder || (folder.createdBy !== userId && !req.user?.isSuperAdmin)) return res.status(403).json({ success: false, error: 'Only the folder owner can share this folder' });
-    const targetUser = req.body.userId ? await prisma.user.findFirst({ where: { id: req.body.userId, tenantId }, select: { id: true } }) : null;
-    const targetRole = req.body.roleId ? await prisma.role.findFirst({ where: { id: req.body.roleId, tenantId }, select: { id: true } }) : null;
-    if (!targetUser && !targetRole) return res.status(400).json({ success: false, error: 'A valid userId or roleId is required' });
-    const accessLevel = req.body.accessLevel === 'EDITOR' ? 'EDITOR' : 'VIEWER';
-    const existingShare = await prisma.reportFolderShare.findFirst({ where: { folderId: folder.id, userId: targetUser?.id || null, roleId: targetRole?.id || null } });
-    const share = existingShare
-      ? await prisma.reportFolderShare.update({ where: { id: existingShare.id }, data: { accessLevel } })
-      : await prisma.reportFolderShare.create({ data: { id: randomUUID(), tenantId, folderId: folder.id, userId: targetUser?.id, roleId: targetRole?.id, accessLevel, createdBy: userId } });
-    res.status(201).json({ success: true, data: share });
-  } catch (error) { console.error('Share folder error:', error); res.status(500).json({ success: false, error: 'Failed to share folder' }); }
-});
-
-reportFolderRouter.delete('/:id/share/:shareId', authorize('Report', 'edit'), async (req: AuthRequest, res: Response) => {
-  try {
-    const folder = await prisma.reportFolder.findFirst({ where: { id: req.params.id, tenantId: req.tenantId! } });
-    if (!folder || (folder.createdBy !== req.user!.id && !req.user?.isSuperAdmin)) return res.status(403).json({ success: false, error: 'Only the folder owner can change sharing' });
-    await prisma.reportFolderShare.deleteMany({ where: { id: req.params.shareId, folderId: folder.id, tenantId: req.tenantId! } });
-    res.json({ success: true, data: null });
-  } catch (error) { console.error('Unshare folder error:', error); res.status(500).json({ success: false, error: 'Failed to remove folder share' }); }
-});
-
 reportFolderRouter.post('/', authorize('Report', 'create'), async (req: AuthRequest, res: Response) => {
   const requestedFolderName = typeof req.body.name === 'string' ? req.body.name.trim() : '';
   try {
@@ -797,6 +796,15 @@ reportFolderRouter.post('/', authorize('Report', 'create'), async (req: AuthRequ
     const { id: userId } = req.user!;
     const name = requestedFolderName;
     if (!name) return res.status(400).json({ success: false, error: 'Folder name is required' });
+    if (req.body.parentId !== undefined && req.body.parentId !== null && (typeof req.body.parentId !== 'string' || !req.body.parentId.trim())) {
+      return res.status(400).json({ success: false, error: 'Invalid parent folder' });
+    }
+    const parentId = req.body.parentId || null;
+    if (parentId) {
+      const parent = await prisma.reportFolder.findFirst({ where: { id: parentId, tenantId, deletedAt: null } });
+      if (!parent) return res.status(404).json({ success: false, error: 'Parent folder not found' });
+      if (!hasFolderAccess((await loadFolderAccess(req)).get(parent.id), 'MANAGE')) return res.status(403).json({ success: false, error: 'You do not have permission to manage the parent folder' });
+    }
     const visibility = req.body.visibility === 'PUBLIC' || req.body.isShared ? ReportVisibility.PUBLIC : ReportVisibility.PRIVATE;
     const description = typeof req.body.description === 'string' ? req.body.description.trim() || null : null;
     const existing = await prisma.reportFolder.findFirst({
@@ -808,6 +816,8 @@ reportFolderRouter.post('/', authorize('Report', 'create'), async (req: AuthRequ
     }
 
     if (existing?.deletedAt) {
+      if (existing.createdBy !== userId && !req.user?.isSuperAdmin && !req.user?.isAdmin) return res.status(403).json({ success: false, error: 'Only the owner or an administrator can restore this folder' });
+      if (existing.parentId !== parentId) return res.status(409).json({ success: false, error: 'A deleted folder with this name exists in another location' });
       const restored = await prisma.reportFolder.update({
         where: { id: existing.id },
         data: {
@@ -826,6 +836,7 @@ reportFolderRouter.post('/', authorize('Report', 'create'), async (req: AuthRequ
       data: {
         tenantId,
         createdBy: userId,
+        parentId,
         name,
         description,
         visibility,
@@ -847,7 +858,7 @@ reportFolderRouter.put('/:id', authorize('Report', 'edit'), async (req: AuthRequ
     const { id: userId } = req.user!;
     const existing = await prisma.reportFolder.findFirst({ where: { id: req.params.id, tenantId, deletedAt: null } });
     if (!existing) return res.status(404).json({ success: false, error: 'Folder not found' });
-    if (existing.createdBy !== userId && !req.user?.isSuperAdmin) return res.status(403).json({ success: false, error: 'Access denied: you can only update your own folder' });
+    if (!hasFolderAccess((await loadFolderAccess(req)).get(existing.id), 'MANAGE')) return res.status(403).json({ success: false, error: 'You do not have permission to manage this folder' });
     const name = typeof req.body.name === 'string' ? req.body.name.trim() : existing.name;
     const visibility = req.body.visibility === 'PUBLIC' ? ReportVisibility.PUBLIC : req.body.visibility === 'PRIVATE' ? ReportVisibility.PRIVATE : existing.visibility;
     const folder = await prisma.reportFolder.update({
@@ -874,7 +885,9 @@ reportFolderRouter.delete('/:id', authorize('Report', 'delete'), async (req: Aut
     const { id: userId } = req.user!;
     const existing = await prisma.reportFolder.findFirst({ where: { id: req.params.id, tenantId, deletedAt: null } });
     if (!existing) return res.status(404).json({ success: false, error: 'Folder not found' });
-    if (existing.createdBy !== userId && !req.user?.isSuperAdmin) return res.status(403).json({ success: false, error: 'Access denied: you can only delete your own folder' });
+    if (!hasFolderAccess((await loadFolderAccess(req)).get(existing.id), 'MANAGE')) return res.status(403).json({ success: false, error: 'You do not have permission to manage this folder' });
+    const activeChildren = await prisma.reportFolder.count({ where: { tenantId, parentId: existing.id, deletedAt: null } });
+    if (activeChildren) return res.status(409).json({ success: false, error: 'Move or delete subfolders before deleting this folder' });
     await prisma.reportFolder.update({ where: { id: existing.id }, data: { deletedAt: new Date(), modifiedBy: userId } });
     res.json({ success: true, data: null });
   } catch (error) {
@@ -901,6 +914,12 @@ router.put('/:id', authorize('Report', 'edit'), async (req: AuthRequest, res: Re
     }
 
     const data = updateReportSchema.parse(req.body);
+
+    if (data.folderId && data.folderId !== existing.folderId) {
+      const destination = await prisma.reportFolder.findFirst({ where: { id: data.folderId, tenantId, deletedAt: null } });
+      if (!destination) return res.status(404).json({ success: false, error: 'Folder not found' });
+      if (!(await ensureReportFolderEditAccess(destination, req))) return res.status(403).json({ success: false, error: 'You do not have permission to add reports to this folder' });
+    }
 
     const report = await prisma.report.update({
       where: { id: req.params.id },
@@ -936,7 +955,8 @@ router.delete('/:id', authorize('Report', 'delete'), async (req: AuthRequest, re
       return res.status(404).json({ success: false, error: 'Report not found' });
     }
 
-    if (existing.createdBy !== userId && !req.user?.isSuperAdmin) {
+    const folderEdit = existing.folderId && hasFolderAccess((await loadFolderAccess(req)).get(existing.folderId), 'EDIT');
+    if (existing.createdBy !== userId && !req.user?.isSuperAdmin && !folderEdit) {
       return res.status(403).json({ success: false, error: 'Access denied: you can only delete your own report' });
     }
 
@@ -969,6 +989,10 @@ router.post('/:id/clone', authorize('Report', 'create'), async (req: AuthRequest
     const source = await prisma.report.findFirst({ where: { id: req.params.id, tenantId, deletedAt: null } });
     if (!(await ensureReportAccessWithShare(source, req))) return res.status(403).json({ success: false, error: 'You do not have permission to clone this report' });
     if (!source) return res.status(404).json({ success: false, error: 'Report not found' });
+    if (source.folderId) {
+      const folder = await prisma.reportFolder.findFirst({ where: { id: source.folderId, tenantId, deletedAt: null } });
+      if (!folder || !(await ensureReportFolderEditAccess(folder, req))) return res.status(403).json({ success: false, error: 'You do not have permission to add reports to this folder' });
+    }
     const requestedName = typeof req.body.name === 'string' && req.body.name.trim() ? req.body.name.trim() : `${source.name} - Copy`;
     const report = await prisma.report.create({ data: { tenantId, createdBy: userId, name: requestedName, description: source.description, type: source.type, objectName: source.objectName, columns: source.columns as any, config: source.config as any, filters: source.filters as any, groupBy: source.groupBy, sortBy: source.sortBy, folderId: source.folderId, isShared: false } });
     await auditLog(tenantId, userId, 'CLONE', 'Report', report.id, { sourceReportId: source.id }, { name: report.name });

@@ -1,4 +1,5 @@
 import { Router, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@dct-crm/db';
 import {
   leadCreateSchema,
@@ -1020,7 +1021,7 @@ router.post('/', authorize('Lead', 'create'), async (req: AuthRequest, res: Resp
       .min(1, 'Email is required.')
       .email('Enter a valid email address.')
       .safeParse(leadInput.email);
-    if (!emailResult.success && !(req.apiKey && leadInput.email === undefined)) {
+    if (!emailResult.success) {
       const issue = emailResult.error.issues[0];
       return res.status(400).json({
         success: false,
@@ -1049,7 +1050,7 @@ router.post('/', authorize('Lead', 'create'), async (req: AuthRequest, res: Resp
     }
     const data = leadCreateSchema.parse({
       ...leadInput,
-      ...(emailResult.success ? { email: emailResult.data } : {}),
+      email: emailResult.data,
       source: sourceEnumValue(incomingSource),
     });
     const picklistError = validateLeadPicklists(
@@ -1130,6 +1131,8 @@ router.post('/', authorize('Lead', 'create'), async (req: AuthRequest, res: Resp
       tenantId: req.tenantId!,
       userId: req.user!.id,
       salesUserId: metadata.salesUserId,
+      origin: req.apiKey ? 'external' : 'user',
+      creatorIsAdmin: Boolean(req.user!.isAdmin || req.user!.isSuperAdmin),
       profileName: req.user!.profileName,
       expectedLeadId: metadata.linkToLeadId,
       lead: data,
@@ -1497,7 +1500,8 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
       'ownerId' in updateData &&
       normalizeDiffValue(updateData.ownerId) !== normalizeDiffValue(existingLead.ownerId);
     const projectChanged = Object.prototype.hasOwnProperty.call(updateData, 'projectId');
-    const shouldReassign = !projectChanged && hasLeadAssignmentRelevantChanges(updateData);
+    const newToIncoming = existingLead.status === 'NEW' && updateData.status === 'INCOMING';
+    const shouldReassign = !newToIncoming && !projectChanged && hasLeadAssignmentRelevantChanges(updateData);
     const bookedStatusTransition = updateData.status === 'BOOKED' && existingLead.status !== 'BOOKED';
     const result = await prisma.$transaction(async (tx) => {
       if (changedPhones.length) {
@@ -1535,6 +1539,29 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
 
       let assignment: Awaited<ReturnType<typeof assignLeadToProjectRoundRobinInTransaction>> | null = null;
       let salesHandoff: Awaited<ReturnType<typeof assignCompletedSiteVisitToSalesInTransaction>> | null = null;
+      if (newToIncoming) {
+        await tx.$queryRaw(Prisma.sql`
+          SELECT "id" FROM "Lead"
+          WHERE "id" = ${existingLead.id} AND "tenantId" = ${existingLead.tenantId}
+          FOR UPDATE
+        `);
+        const currentLead = await tx.lead.findFirst({
+          where: { id: existingLead.id, tenantId: existingLead.tenantId },
+          select: { status: true, owner: { select: { profile: { select: { name: true } } } } },
+        });
+        if (!currentLead || currentLead.status !== 'NEW') throw new Error('LEAD_STATUS_CHANGED');
+        if (canonicalProfileName(currentLead.owner?.profile?.name || '') !== 'Presales') {
+          assignment = await assignLeadToProjectRoundRobinInTransaction(tx, {
+            tenantId: existingLead.tenantId,
+            leadId: existingLead.id,
+            projectId: 'projectId' in updateData ? updateData.projectId : existingLead.projectId,
+            userType: 'Pre Sales',
+            actorId: req.user!.id,
+            reason: 'Incoming lead assigned to Pre Sales',
+            leadStatus: 'INCOMING',
+          });
+        }
+      }
       if (updateData.status === 'LOST' && existingLead.status !== 'LOST') {
         assignment = await assignLeadToProjectRoundRobinInTransaction(tx, {
           tenantId: existingLead.tenantId,
@@ -1693,6 +1720,12 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
     }
     if (error?.message === 'RR_QUEUE_NOT_CONFIGURED:Recovery' || error?.message === 'NO_ELIGIBLE_RR_MEMBER:Recovery') {
       return res.status(409).json({ success: false, error: 'No eligible Recovery member is available in a round-robin queue matching this project and lead source.' });
+    }
+    if (error?.message === 'RR_QUEUE_NOT_CONFIGURED:Pre Sales' || error?.message === 'NO_ELIGIBLE_RR_MEMBER:Pre Sales') {
+      return res.status(409).json({ success: false, error: 'No eligible Pre Sales member is available in a round-robin queue matching this project and lead source.' });
+    }
+    if (error?.message === 'LEAD_STATUS_CHANGED') {
+      return res.status(409).json({ success: false, error: 'The lead status changed. Refresh the lead and try again.' });
     }
     if (error?.message === 'COMPLETED_SITE_VISIT_REQUIRED') {
       return res.status(409).json({ success: false, error: 'A completed site visit is required before assigning Sales.' });

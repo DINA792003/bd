@@ -20,6 +20,43 @@ Enterprise Multi-Tenant CRM with dynamic object management, role-based access co
 - CRM workflow engine with status transitions
 - Audit logging and activity tracking
 
+Lead deletion requires an effective Lead Delete grant and record access (super administrators retain full access). The profile's Lead object setting supersedes duplicate legacy grants from that profile; separately assigned permission sets, roles, and direct grants can still grant Delete.
+
+Existing audit entries created during impersonation retain the acting user's
+identity and also record the initiating user's ID and available request IP.
+Lead audit history displays the initiating user as the performer. Record creator
+and ownership fields are not changed, so existing record access is preserved.
+This attribution applies only where an audit entry is already written; it does
+not guarantee complete or tamper-resistant auditing across all operations.
+
+## Report folder sharing
+
+Folder owners and tenant administrators have Manage access. User, role, and
+role-with-subordinates shares grant View, Edit, or Manage access; the highest
+grant applies to the folder and its descendants. Existing public folder
+visibility and individual report shares remain effective. Report object and
+underlying record permissions still apply. Public Groups are not yet available.
+Create a subfolder from a folder's action menu; a folder with active subfolders
+cannot be deleted until those subfolders are removed.
+
+The sharing API uses `/api/report-folders/:id/shares` (also available under
+`/api/folders/:id/shares`) for listing, bulk creation, updates, and removal.
+Bulk creation accepts `principalType`, `principalIds`, and `accessLevel`; it
+only upgrades existing grants. PATCH can explicitly reduce a grant. Principal
+search uses `/api/principals/search?folderId=...&type=USER|ROLE&q=...` and
+requires Manage access to the selected folder. Share mutations and their audit
+entries are committed together.
+
+The report-folder migration must be reviewed and applied before running this
+version against an existing database. It preserves valid legacy user/role
+shares, but deliberately stops if old shares have ambiguous principals,
+unknown access levels, tenant mismatches, or duplicate principals. Investigate
+those records and the migration history with a verified backup before making
+any changes; do not delete or silently merge shares. Follow the migration-history
+precautions below. The previous singular share endpoints remain available.
+
+Focused checks: run `npm run test --workspace=apps/api -- src/reports/folder-access.test.ts src/routes/reportFolderSharing.test.ts src/routes/reports.move.test.ts` and `npm run test --workspace=apps/web -- src/components/crm/report-folder-sharing.test.tsx`, followed by API and web type-checks. The PostgreSQL integration test is opt-in and requires its guarded disposable local test database; never point it at business data.
+
 ## Super Admin platform reporting
 
 The independent platform reporting area is available at `/platform-reporting`
@@ -235,4 +272,30 @@ database with:
 LEAD_DUPLICATE_INTEGRATION=1 node node_modules/vitest/vitest.mjs run \
   apps/api/src/services/enquiryProcessing.integration.test.ts
 ```
+
+## Lead ownership and round robin
+
+The usual lead handoffs are:
+
+| Event | Assignment |
+| --- | --- |
+| New lead created | Pre Sales project round robin, unless a Sales owner was explicitly selected. If no eligible member is available, the current owner remains and a warning is returned. |
+| New → Incoming through lead edit | Keep the current Pre Sales owner; otherwise assign through Pre Sales project round robin. If assignment is unavailable, the edit is rejected. |
+| Incoming → Prospect using Push to SVC | SVC project round robin. |
+| Site visit scheduled by Pre Sales | SVC project round robin; visits scheduled by other eligible users use the scheduler. |
+| Site visit completed | Sales project round robin; a previously assigned Sales owner may be reused for a revisit. A missing eligible Sales assignment is recorded as pending. |
+| Lead marked Lost | Recovery project round robin. |
+| Receipt approved by MIS | CRM project round robin, followed by the booked-bucket policy if enabled. |
+
+Booked-bucket members and the administrator fallback are configured separately.
+Imports and reopened leads have their own assignment rules, and manual owner
+changes can override the usual path. Generic lead edits involving status or
+source can also trigger a matching queue outside the specific handoffs above;
+status alone does not guarantee a profile for every operation.
+
+Project round robin chooses a matching active project queue and advances through
+eligible members in sequence. Members must have the appropriate user type and
+profile, be active, available and working, not be on week off, and have
+capacity. Queue matching also uses configured source and other criteria; these
+project handoffs ignore queue status criteria.
 # crm

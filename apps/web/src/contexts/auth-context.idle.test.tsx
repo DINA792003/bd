@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/lib/api", () => ({
   SESSION_IDLE_TIMEOUT_MS: 120_000,
+  SESSION_ACTIVITY_STORAGE_PREFIX: "crm-session-last-activity:",
   authApi: {
     me: (...args: unknown[]) => state.me(...args),
     heartbeat: (...args: unknown[]) => state.heartbeat(...args),
@@ -24,7 +25,9 @@ vi.mock("@/lib/api", () => ({
   getSessionTokenExpiry: () => Date.now() + 60 * 60 * 1000,
   impersonationApi: { exit: vi.fn() },
   impersonationMeta: () => null,
-  recordSessionActivity: vi.fn(),
+  recordSessionActivity: vi.fn((_userId?: string, timestamp?: number) => {
+    state.lastActivity = timestamp ?? Date.now();
+  }),
   redirectToLoginAfterSessionExpiry: () => state.redirect(),
   refreshSessionToken: vi.fn(),
   leadApi: { statuses: vi.fn(async () => ({ data: { data: [] } })) },
@@ -60,6 +63,7 @@ describe("session idle timeout", () => {
       data: { data: { nextInMs: 30_000, idleTimeoutSeconds: state.idleTimeoutSeconds } },
     }));
     state.logout.mockResolvedValue({ data: { success: true } });
+    state.logout.mockClear();
     state.redirect.mockClear();
   });
 
@@ -88,4 +92,39 @@ describe("session idle timeout", () => {
     expect(state.redirect).toHaveBeenCalledTimes(1);
     view.unmount();
   });
+
+  it("keeps the session alive when another tab reports activity for the same user", async () => {
+    const view = render(<AuthProvider><div>CRM</div></AuthProvider>);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(599_000);
+    });
+    expect(state.logout).not.toHaveBeenCalled();
+    const activityAt = Date.now();
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "crm-session-last-activity:user-1",
+        newValue: String(activityAt),
+      }));
+    });
+    expect(state.lastActivity).toBe(activityAt);
+    expect(state.logout).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(599_999);
+    });
+    expect(state.logout).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.resolve();
+    });
+    expect(state.logout).toHaveBeenCalledTimes(1);
+    expect(state.redirect).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
 });

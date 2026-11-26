@@ -13,6 +13,7 @@ import {
 } from '../services/impersonation';
 import { sessionIsAccepted } from '../services/userPresence';
 import { auditLog } from './audit';
+import { sendApiError } from './errorResponse';
 
 export interface AuthRequest extends Request {
   user?: {
@@ -54,10 +55,18 @@ export const authenticate = async (
       : req.cookies?.token;
 
   if (!token) {
-    return res.status(401).json({ success: false, error: 'Authentication required' });
+    return sendApiError(req, res, {
+      status: 401,
+      code: 'AUTHENTICATION_REQUIRED',
+      message: 'Authentication required',
+    });
   }
   if (!process.env.JWT_SECRET) {
-    return res.status(503).json({ success: false, error: 'Authentication service is not configured' });
+    return sendApiError(req, res, {
+      status: 503,
+      code: 'AUTH_SERVICE_UNAVAILABLE',
+      message: 'Authentication service is not configured',
+    });
   }
 
   let decoded: {
@@ -76,10 +85,10 @@ export const authenticate = async (
     decoded = jwt.verify(token, process.env.JWT_SECRET) as typeof decoded;
   } catch (error) {
     const expired = error instanceof jwt.TokenExpiredError;
-    return res.status(401).json({
-      success: false,
-      error: expired ? 'Access token expired' : 'Invalid token',
+    return sendApiError(req, res, {
+      status: 401,
       code: expired ? 'ACCESS_TOKEN_EXPIRED' : 'INVALID_TOKEN',
+      message: expired ? 'Access token expired' : 'Invalid token',
     });
   }
 
@@ -88,7 +97,11 @@ export const authenticate = async (
     req.sessionSecret = typeof decoded.sid === 'string' ? decoded.sid : undefined;
     req.tokenExpiresAt = typeof decoded.exp === 'number' ? decoded.exp : undefined;
     if (req.sessionSecret && !(await sessionIsAccepted(req.sessionSecret))) {
-      return res.status(401).json({ success: false, error: 'Session ended' });
+      return sendApiError(req, res, {
+        status: 401,
+        code: 'SESSION_REVOKED',
+        message: 'Session ended',
+      });
     }
     if (decoded.isImpersonation) {
       const loaded = await loadImpersonation(decoded);
@@ -106,22 +119,38 @@ export const authenticate = async (
     });
 
     if (!user || !user.isActive) {
-      return res.status(401).json({ success: false, error: 'Invalid or expired token' });
+      return sendApiError(req, res, {
+        status: 401,
+        code: 'INVALID_TOKEN',
+        message: 'Invalid or expired token',
+      });
     }
 
     let tenantId = user.tenantId;
     const requestedTenant = typeof req.query.tenantId === 'string' ? req.query.tenantId.trim() : '';
     if (req.impersonation) {
       if (user.tenantId !== req.impersonation.tenantId || user.id !== req.impersonation.actingAsUserId) {
-        return res.status(401).json({ success: false, error: 'Impersonation session has ended.' });
+        return sendApiError(req, res, {
+          status: 401,
+          code: 'SESSION_REVOKED',
+          message: 'Impersonation session has ended.',
+        });
       }
       if (requestedTenant && requestedTenant !== req.impersonation.tenantId) {
-        return res.status(403).json({ success: false, error: 'tenantId does not match this session' });
+        return sendApiError(req, res, {
+          status: 403,
+          code: 'TENANT_MISMATCH',
+          message: 'tenantId does not match this session',
+        });
       }
       tenantId = req.impersonation.tenantId;
     } else if (requestedTenant) {
       if (!user.isSuperAdmin && requestedTenant !== user.tenantId) {
-        return res.status(403).json({ success: false, error: 'tenantId does not match this session' });
+        return sendApiError(req, res, {
+          status: 403,
+          code: 'TENANT_MISMATCH',
+          message: 'tenantId does not match this session',
+        });
       }
       if (user.isSuperAdmin) {
         const selectedTenant = await prisma.tenant.findUnique({
@@ -129,7 +158,11 @@ export const authenticate = async (
           select: { id: true },
         });
         if (!selectedTenant) {
-          return res.status(404).json({ success: false, error: 'Company not found' });
+          return sendApiError(req, res, {
+            status: 404,
+            code: 'COMPANY_NOT_FOUND',
+            message: 'Company not found',
+          });
         }
         tenantId = selectedTenant.id;
         if (requestedTenant !== user.tenantId) {
@@ -143,16 +176,28 @@ export const authenticate = async (
 
     const allowInactive = Boolean(req.impersonation?.allowInactive);
     if (!user.tenant.isActive && !allowInactive) {
-      return res.status(403).json({ success: false, error: 'Company is inactive. Contact Super Admin.' });
+      return sendApiError(req, res, {
+        status: 403,
+        code: 'COMPANY_INACTIVE',
+        message: 'Company is inactive. Contact Super Admin.',
+      });
     }
 
     if (!user.isSuperAdmin && !allowInactive) {
       const now = new Date();
       if (user.tenant.companyStartDate && now < user.tenant.companyStartDate) {
-        return res.status(403).json({ success: false, error: 'Company has not started yet. Access begins on ' + user.tenant.companyStartDate.toLocaleDateString() + '.' });
+        return sendApiError(req, res, {
+          status: 403,
+          code: 'COMPANY_NOT_STARTED',
+          message: 'Company has not started yet. Access begins on ' + user.tenant.companyStartDate.toLocaleDateString() + '.',
+        });
       }
       if (user.tenant.companyExpiryDate && now > user.tenant.companyExpiryDate) {
-        return res.status(403).json({ success: false, error: 'Company subscription has expired. Contact Super Admin.' });
+        return sendApiError(req, res, {
+          status: 403,
+          code: 'COMPANY_EXPIRED',
+          message: 'Company subscription has expired. Contact Super Admin.',
+        });
       }
     }
 
@@ -169,16 +214,29 @@ export const authenticate = async (
     req.tenantId = tenantId;
     assertImpersonationRequestAllowed(req);
     installResponseRedaction(req, res);
-    if (req.impersonation) {
-      return impersonationStore.run({ impersonatedById: req.impersonation.superadminId }, () => next());
+    const impersonatedById = req.impersonation?.superadminId || decoded.impersonatedBy;
+    if (impersonatedById) {
+      return impersonationStore.run({
+        impersonatedById,
+        ipAddress: requestIp(req) || undefined,
+        userAgent: req.get('user-agent') || undefined,
+      }, () => next());
     }
     next();
   } catch (error) {
     if (error instanceof ImpersonationError) {
-      return res.status(error.status).json({ success: false, error: error.message, code: error.code });
+      return sendApiError(req, res, {
+        status: error.status,
+        code: error.code || 'IMPERSONATION_ERROR',
+        message: error.message,
+      });
     }
     console.error('Authentication dependency failed:', error instanceof Error ? error.name : 'unknown error');
-    return res.status(503).json({ success: false, error: 'Authentication service temporarily unavailable' });
+    return sendApiError(req, res, {
+      status: 503,
+      code: 'AUTH_SERVICE_UNAVAILABLE',
+      message: 'Authentication service temporarily unavailable',
+    });
   }
 };
 

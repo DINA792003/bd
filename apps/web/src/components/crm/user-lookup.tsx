@@ -32,6 +32,7 @@ interface UserLookupProps {
   disabled?: boolean;
   showDetails?: boolean;
   openOnFocus?: boolean;
+  inline?: boolean;
 }
 
 export function UserLookup({
@@ -49,9 +50,11 @@ export function UserLookup({
   disabled = false,
   showDetails = true,
   openOnFocus = true,
+  inline = false,
 }: UserLookupProps) {
   const anchorRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const listRef = React.useRef<HTMLDivElement>(null);
   const [query, setQuery] = React.useState("");
   const [open, setOpen] = React.useState(false);
   const [recentUsers, setRecentUsers] = React.useState<LookupUser[]>([]);
@@ -124,6 +127,29 @@ export function UserLookup({
     setOpen(false);
   };
 
+  const options = normalizedQuery
+    ? searchLoading
+      ? <p className="px-2 py-2 text-sm text-muted-foreground">Searching users...</p>
+      : searchFailed
+        ? <p className="px-2 py-2 text-sm text-destructive">Search failed. Try again.</p>
+        : visibleUsers.length
+          ? <>
+              {!inline && visibleUsers.length > (compact ? 5 : 3) && (
+                <p className="px-2 py-1 text-xs text-muted-foreground" aria-live="polite">
+                  {visibleUsers.length} matches. Scroll to see all users.
+                </p>
+              )}
+              {visibleUsers.map((user) => <UserLookupOption key={user.id} user={user} onSelect={selectUser} compact={compact} showDetails={showDetails} />)}
+            </>
+          : <p className="px-2 py-2 text-sm text-muted-foreground">{emptyMessage}</p>
+    : <>
+        {!compact && <p className="px-2 py-1 text-xs font-semibold text-muted-foreground">Recent Items</p>}
+        {!inline && compact && visibleUsers.length > 5 && (
+          <p className="px-2 py-1 text-xs text-muted-foreground">Scroll to see all users.</p>
+        )}
+        {visibleUsers.length ? visibleUsers.map((user) => <UserLookupOption key={user.id} user={user} onSelect={selectUser} compact={compact} showDetails={showDetails} />) : <p className="px-2 py-2 text-sm text-muted-foreground">No users available.</p>}
+      </>;
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverAnchor asChild>
@@ -157,7 +183,13 @@ export function UserLookup({
               ref={inputRef}
               value={query}
               onFocus={() => { if (!disabled && openOnFocus) setOpen(true); }}
-              onChange={(event) => { if (!disabled) { setQuery(event.target.value); setOpen(true); } }}
+              onChange={(event) => {
+                if (!disabled) {
+                  if (inline && listRef.current) listRef.current.scrollTop = 0;
+                  setQuery(event.target.value);
+                  setOpen(true);
+                }
+              }}
             />
             <button
               type="button"
@@ -176,13 +208,27 @@ export function UserLookup({
           </div>
         </div>
       </PopoverAnchor>
-      <PopoverContent
+      {inline ? open && (
+        <div className="mt-2 overflow-hidden rounded-md border border-slate-300 bg-white shadow-sm">
+          <div
+            ref={listRef}
+            id={`${id}-options`}
+            role="listbox"
+            tabIndex={0}
+            className="max-h-[min(16rem,35vh,max(4rem,calc(100dvh-26rem)))] overflow-y-auto overscroll-contain p-1 [scrollbar-color:#0284c7_#e2e8f0] [scrollbar-width:auto] [&::-webkit-scrollbar]:w-3 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-sky-600 [&::-webkit-scrollbar-track]:bg-slate-200"
+          >
+            {options}
+          </div>
+        </div>
+      ) : <PopoverContent
         id={`${id}-options`}
         role="listbox"
         align="start"
         side="bottom"
-        avoidCollisions={false}
+        collisionPadding={8}
         sideOffset={4}
+        portalContainer={anchorRef.current?.closest<HTMLElement>('[role="dialog"]')}
+        tabIndex={0}
         onOpenAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => {
           const target = event.target;
@@ -190,9 +236,9 @@ export function UserLookup({
             event.preventDefault();
           }
         }}
-        className={`z-[60] w-[var(--radix-popover-trigger-width)] overflow-y-auto overscroll-contain border bg-popover text-popover-foreground shadow-md [scrollbar-color:#7dd3fc_transparent] [scrollbar-width:thin] ${
+        className={`z-[60] w-[var(--radix-popover-trigger-width)] overflow-y-auto overscroll-contain border bg-popover text-popover-foreground shadow-md [scrollbar-color:#7dd3fc_#f1f5f9] [scrollbar-width:thin] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-sky-400 [&::-webkit-scrollbar-track]:bg-slate-100 ${
           compact
-            ? "max-h-[min(9rem,35vh)] rounded-md border-slate-300 p-1"
+            ? "max-h-[min(16rem,45vh,var(--radix-popover-content-available-height))] rounded-md border-slate-300 p-1"
             : `rounded-xl border-sky-200 p-2 ${
                 normalizedQuery && visibleUsers.length >= 3
                   ? "max-h-[min(22rem,55vh)] min-h-[min(15rem,50vh)]"
@@ -200,26 +246,8 @@ export function UserLookup({
               }`
         }`}
       >
-        {normalizedQuery
-          ? searchLoading
-            ? <p className="px-2 py-2 text-sm text-muted-foreground">Searching users...</p>
-            : searchFailed
-              ? <p className="px-2 py-2 text-sm text-destructive">Search failed. Try again.</p>
-              : visibleUsers.length
-                ? <>
-                    {!compact && visibleUsers.length > 3 && (
-                      <p className="px-2 py-1 text-xs text-muted-foreground" aria-live="polite">
-                        {visibleUsers.length} matches. Scroll to see all users.
-                      </p>
-                    )}
-                    {visibleUsers.map((user) => <UserLookupOption key={user.id} user={user} onSelect={selectUser} compact={compact} showDetails={showDetails} />)}
-                  </>
-                : <p className="px-2 py-2 text-sm text-muted-foreground">{emptyMessage}</p>
-          : <>
-              {!compact && <p className="px-2 py-1 text-xs font-semibold text-muted-foreground">Recent Items</p>}
-              {visibleUsers.length ? visibleUsers.map((user) => <UserLookupOption key={user.id} user={user} onSelect={selectUser} compact={compact} showDetails={showDetails} />) : <p className="px-2 py-2 text-sm text-muted-foreground">No users available.</p>}
-            </>}
-      </PopoverContent>
+        {options}
+      </PopoverContent>}
     </Popover>
   );
 }

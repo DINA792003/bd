@@ -115,7 +115,7 @@ export async function withImpersonatorNames<T extends object>(rows: T[]) {
   const names = await impersonatorNames(rowsWithActor.map(({ actorId }) => actorId));
   return rowsWithActor.map(({ row, actorId }) => ({
     ...row,
-    impersonatedByName: actorId ? names.get(actorId) || 'Superadmin' : null,
+    impersonatedByName: actorId ? names.get(actorId) || 'Unknown user' : null,
   }));
 }
 

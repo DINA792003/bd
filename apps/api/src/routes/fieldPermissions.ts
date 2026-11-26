@@ -3,6 +3,7 @@ import { prisma } from '@dct-crm/db';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/permissions';
 import { invalidateCache } from '../services/metadata';
+import { normalizeFieldPermission } from '../services/securityNormalization';
 
 const router = Router();
 router.use(authenticate);
@@ -64,12 +65,19 @@ router.post('/:objectName', async (req: AuthRequest, res: Response) => {
     });
 
     let permission;
+    const normalized = normalizeFieldPermission({
+      canRead: typeof canRead === 'boolean' ? canRead : existing?.canRead ?? true,
+      canEdit: typeof canEdit === 'boolean' ? canEdit : existing?.canEdit ?? true,
+      isRequired: field.required,
+      isSystem: field.isSystemField,
+      isFormula: field.fieldType === 'formula',
+    }).value;
     if (existing) {
       permission = await prisma.fieldPermission.update({
         where: { id: existing.id },
         data: {
-          canRead: canRead ?? existing.canRead,
-          canEdit: canEdit ?? existing.canEdit,
+          canRead: normalized.canRead,
+          canEdit: normalized.canEdit,
         },
       });
     } else {
@@ -78,8 +86,8 @@ router.post('/:objectName', async (req: AuthRequest, res: Response) => {
           tenantId: req.tenantId!,
           roleId,
           fieldId,
-          canRead: canRead ?? true,
-          canEdit: canEdit ?? true,
+          canRead: normalized.canRead,
+          canEdit: normalized.canEdit,
         },
       });
     }
@@ -118,7 +126,7 @@ router.post('/:objectName/bulk', async (req: AuthRequest, res: Response) => {
         }),
         prisma.fieldDefinition.findFirst({
           where: { id: fieldId, objectId: object.id, tenantId: req.tenantId! },
-          select: { id: true },
+          select: { id: true, required: true, isSystemField: true, fieldType: true },
         }),
       ]);
       if (!role || !field) continue;
@@ -126,13 +134,20 @@ router.post('/:objectName/bulk', async (req: AuthRequest, res: Response) => {
       const existing = await prisma.fieldPermission.findUnique({
         where: { roleId_fieldId: { roleId, fieldId } },
       });
+      const normalized = normalizeFieldPermission({
+        canRead: typeof canRead === 'boolean' ? canRead : existing?.canRead ?? true,
+        canEdit: typeof canEdit === 'boolean' ? canEdit : existing?.canEdit ?? true,
+        isRequired: field.required,
+        isSystem: field.isSystemField,
+        isFormula: field.fieldType === 'formula',
+      }).value;
 
       if (existing) {
         const updated = await prisma.fieldPermission.update({
           where: { id: existing.id },
           data: {
-            canRead: canRead ?? existing.canRead,
-            canEdit: canEdit ?? existing.canEdit,
+            canRead: normalized.canRead,
+            canEdit: normalized.canEdit,
           },
         });
         results.push(updated);
@@ -142,8 +157,8 @@ router.post('/:objectName/bulk', async (req: AuthRequest, res: Response) => {
             tenantId: req.tenantId!,
             roleId,
             fieldId,
-            canRead: canRead ?? true,
-            canEdit: canEdit ?? true,
+            canRead: normalized.canRead,
+            canEdit: normalized.canEdit,
           },
         });
         results.push(created);

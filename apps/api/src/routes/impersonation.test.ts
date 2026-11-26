@@ -61,6 +61,7 @@ vi.mock('@dct-crm/db', () => {
 
 import { authenticate, generateToken } from '../middleware/auth';
 import { companyImpersonationRouter } from './impersonation';
+import { impersonationStore } from '../services/impersonationContext';
 
 const servers: Server[] = [];
 const superadminRecord = {
@@ -200,6 +201,29 @@ afterEach(async () => {
 });
 
 describe('impersonation session', () => {
+  it('carries the initiating user and request metadata for both impersonation token types', async () => {
+    const app = express();
+    app.get('/context', authenticate, (_req, res) => res.json(impersonationStore.getStore()));
+    const port = listen(app);
+    const legacy = generateToken({
+      id: 'member-a',
+      email: 'member@tenant.test',
+      tenantId: 'tenant-a',
+      isSuperAdmin: false,
+      impersonatedBy: 'admin-a',
+    });
+    for (const [token, actor] of [[legacy, 'admin-a'], [impersonationToken(), 'super-a']]) {
+      const response = await fetch(`http://127.0.0.1:${port}/context`, {
+        headers: { Authorization: `Bearer ${token}`, 'User-Agent': 'audit-test' },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        impersonatedById: actor,
+        ipAddress: '127.0.0.1',
+        userAgent: 'audit-test',
+      });
+    }
+  });
   function sessionApp() {
     const app = express();
     app.use(express.json());

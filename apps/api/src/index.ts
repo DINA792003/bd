@@ -22,6 +22,7 @@ import { userRoutes as userRouter } from './routes/users';
 import { roleRoutes as roleRouter } from './routes/roles';
 import { profileRoutes as profileRouter } from './routes/profiles';
 import reportRouter, { reportFolderRouter, reportMetadataRouter } from './routes/reports';
+import { reportFolderSharingRouter, reportPrincipalRouter } from './routes/reportFolderSharing';
 import { dashboardRoutes as dashboardRouter } from './routes/dashboards';
 import { homepageRoutes as homepageRouter } from './routes/homepages';
 import { searchRoutes as searchRouter } from './routes/search';
@@ -80,6 +81,7 @@ import { assertApiKeyEncryptionConfigured } from './services/apiKeys';
 import superAdminReportingRouter from './routes/superAdminReporting';
 import { warnForMissingRequiredPermissions } from './services/requiredPermissionCatalog';
 import { prisma } from '@dct-crm/db';
+import { apiErrorHandler, requestIdMiddleware, sendApiError } from './middleware/errorResponse';
 
 export const createApp = () => {
   installImpersonationAuditStamp();
@@ -87,6 +89,7 @@ export const createApp = () => {
   const trustProxy = process.env.TRUST_PROXY?.trim() || 'loopback';
   app.set('trust proxy', trustProxy === '1' || trustProxy === 'true' ? 1 : trustProxy);
 
+  app.use(requestIdMiddleware);
   app.use(helmet());
   app.use(cors({
     origin: process.env.CORS_ORIGIN || 'http://localhost:3000',
@@ -98,6 +101,11 @@ export const createApp = () => {
     max: 1000,
     standardHeaders: true,
     legacyHeaders: false,
+    handler: (req, res) => sendApiError(req, res, {
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'Too many requests',
+    }),
   });
   app.use(limiter);
 
@@ -144,6 +152,9 @@ export const createApp = () => {
   app.use('/api/roles', roleRouter);
   app.use('/api/profiles', profileRouter);
   app.use('/api/reports', reportRouter);
+  app.use('/api/report-folders', reportFolderSharingRouter);
+  app.use('/api/folders', reportFolderSharingRouter);
+  app.use('/api/principals', reportPrincipalRouter);
   app.use('/api/report-folders', reportFolderRouter);
   app.use('/api/report-metadata', reportMetadataRouter);
   app.use('/api/metadata', metadataRouter);
@@ -197,18 +208,15 @@ export const createApp = () => {
   mountExternalApi(app, '/api/call-details', callDetailsRouter);
   app.use('/api/gre', greRouter);
 
-  app.use('/api', (_req, res) => {
-    res.status(404).json({ success: false, error: 'API endpoint not found' });
+  app.use('/api', (req, res) => {
+    sendApiError(req, res, {
+      status: 404,
+      code: 'API_ENDPOINT_NOT_FOUND',
+      message: 'API endpoint not found',
+    });
   });
 
-  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-    void req;
-    void next;
-    console.error('Unhandled error:', err);
-    if (!res.headersSent) {
-      res.status(500).json({ success: false, error: 'Internal server error' });
-    }
-  });
+  app.use(apiErrorHandler);
 
   return app;
 };

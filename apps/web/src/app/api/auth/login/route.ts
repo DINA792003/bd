@@ -21,6 +21,14 @@ export async function POST(request: NextRequest) {
       signal: AbortSignal.timeout(30_000),
     });
 
+    if (response.status === 429) {
+      const retryAfter = response.headers.get('retry-after');
+      return NextResponse.json(
+        { success: false, error: 'Too many requests. Please try again later.' },
+        { status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : undefined },
+      );
+    }
+
     const data = await response.json();
 
     if (!response.ok) {

@@ -2,6 +2,7 @@
 import { prisma } from '@dct-crm/db';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { authorize } from '../middleware/authorization';
+import { withImpersonatorNames } from '../services/impersonation';
 
 const router = Router();
 
@@ -44,7 +45,7 @@ router.get('/', authorize('AuditLog', 'read'), async (req: AuthRequest, res: Res
 
     res.json({
       success: true,
-      data: logs,
+      data: await withImpersonatorNames(logs),
       pagination: {
         page: Number(page),
         limit: Number(limit),
@@ -118,7 +119,7 @@ router.get('/summary', authorize('AuditLog', 'read'), async (req: AuthRequest, r
           user: users.find((usr) => usr.id === u.userId),
           count: u._count.id,
         })),
-        recentActivity,
+        recentActivity: await withImpersonatorNames(recentActivity),
       },
     });
   } catch (error) {
@@ -140,7 +141,8 @@ router.get('/:id', authorize('AuditLog', 'read'), async (req: AuthRequest, res: 
       return res.status(404).json({ success: false, error: 'Audit log not found' });
     }
 
-    res.json({ success: true, data: log });
+    const [enrichedLog] = await withImpersonatorNames([log]);
+    res.json({ success: true, data: enrichedLog });
   } catch (error) {
     console.error('Get audit log error:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch audit log' });
@@ -174,7 +176,7 @@ router.get('/object/:objectType/:objectId', authorize('AuditLog', 'read'), async
 
     res.json({
       success: true,
-      data: logs,
+      data: await withImpersonatorNames(logs),
       pagination: {
         page: Number(page),
         limit: Number(limit),
@@ -220,7 +222,7 @@ router.get('/user/:userId', authorize('AuditLog', 'read'), async (req: AuthReque
 
     res.json({
       success: true,
-      data: logs,
+      data: await withImpersonatorNames(logs),
       pagination: {
         page: Number(page),
         limit: Number(limit),

@@ -21,6 +21,7 @@ vi.mock('@dct-crm/db', () => ({
     },
     profileObjectPermission: {
       findMany: vi.fn(),
+      findFirst: vi.fn(),
     },
     permissionSet: {
       findMany: vi.fn(),
@@ -401,6 +402,64 @@ describe('effective profile permissions', () => {
       'UNIT_UPDATE',
       'UNIT_DELETE',
     ]);
+  });
+
+  it.each([false, true])('uses the Lead object Delete flag instead of stale profile grants (delete=%s)', async (canDelete) => {
+    vi.mocked(prisma.userProfilePermission.findMany).mockResolvedValue([
+      { permission: { name: 'LEAD_DELETE', module: 'LEAD', action: 'DELETE' } },
+    ] as any);
+    vi.mocked(prisma.permissionSet.findMany).mockResolvedValue([
+      { name: 'Legacy Lead', objectName: 'Lead', permissions: { read: true, delete: true } },
+    ] as any);
+    vi.mocked(prisma.profileObjectPermission.findMany).mockResolvedValue([{
+      object: { name: 'Lead' },
+      canCreate: false, canRead: true, canUpdate: true, canDelete, viewAll: false, modifyAll: false,
+    }] as any);
+
+    const result = await EffectivePermissionService.getProfilePermissions('profile-sales', 'tenant-1');
+
+    expect(result.some((permission) => permission.name === 'LEAD_DELETE')).toBe(canDelete);
+    expect(result.some((permission) => permission.name === 'LEAD_READ')).toBe(true);
+  });
+
+  it('preserves explicit Delete grants from independently assigned permission sets', async () => {
+    vi.mocked(prisma.userProfilePermission.findMany).mockResolvedValue([]);
+    vi.mocked(prisma.permissionSet.findMany).mockResolvedValue([]);
+    vi.mocked(prisma.profileObjectPermission.findMany).mockResolvedValue([{
+      object: { name: 'Lead' },
+      canCreate: false, canRead: true, canUpdate: true, canDelete: false, viewAll: false, modifyAll: false,
+    }] as any);
+    vi.mocked(prisma.profilePermissionSetAssignment.findMany).mockResolvedValue([{
+      permissionSet: {
+        name: 'Lead Deleters', expiresAt: null, items: [],
+        objectPermissions: [{
+          object: { name: 'Lead', isActive: true },
+          canCreate: false, canRead: false, canUpdate: false, canDelete: true, viewAll: false, modifyAll: false,
+        }],
+      },
+    }] as any);
+
+    const result = await EffectivePermissionService.getProfilePermissions('profile-sales', 'tenant-1');
+
+    expect(result).toContainEqual(expect.objectContaining({ name: 'LEAD_DELETE', source: 'PERMISSION_SET' }));
+  });
+
+  it('ignores a stale role grant from the same profile but preserves independent role grants', async () => {
+    vi.mocked(prisma.profileObjectPermission.findFirst).mockResolvedValue({ id: 'lead-permission' } as any);
+    vi.mocked(prisma.userRole.findMany).mockResolvedValue([{
+      role: {
+        name: 'Sales',
+        permissionSets: [
+          { permissionSet: { tenantId: 'tenant-1', profileId: 'profile-sales', objectName: 'Lead', permissions: { delete: true, read: true } } },
+          { permissionSet: { tenantId: 'tenant-1', profileId: 'other-profile', objectName: 'Lead', permissions: { delete: true } } },
+        ],
+      },
+    }] as any);
+
+    const result = await EffectivePermissionService.getRolePermissions('user-1', 'tenant-1', 'profile-sales');
+
+    expect(result.filter((permission) => permission.name === 'LEAD_DELETE')).toHaveLength(1);
+    expect(result.some((permission) => permission.name === 'LEAD_READ')).toBe(true);
   });
 
   it('includes assigned modern Permission Set grants for every user of a profile', async () => {

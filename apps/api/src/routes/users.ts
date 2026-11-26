@@ -300,7 +300,7 @@ router.post('/:id/impersonate', authorize('User', 'edit'), async (req: AuthReque
         id: target.id,
         name: `${target.firstName} ${target.lastName}`.trim(),
         email: target.email,
-        token: generateToken({ ...target, impersonatedBy: req.user!.id }),
+        token: generateToken({ ...target, impersonatedBy: req.user!.impersonatedBy || req.user!.id }),
       },
     });
   } catch (error) {

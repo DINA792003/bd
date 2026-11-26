@@ -51,10 +51,15 @@ describe('API proxy', () => {
     const response = await POST(request, { params: { path: ['api', 'auth', 'me'] } });
 
     expect(response.status).toBe(504);
-    await expect(response.json()).resolves.toMatchObject({
+    const body = await response.json();
+    expect(body).toMatchObject({
       success: false,
+      statusCode: 504,
+      code: 'BACKEND_TIMEOUT',
       error: 'Backend service timed out',
+      requestId: expect.any(String),
     });
+    expect(response.headers.get('x-request-id')).toBe(body.requestId);
   });
 
   it('returns 502 when the backend connection fails', async () => {
@@ -66,9 +71,14 @@ describe('API proxy', () => {
     const response = await POST(request, { params: { path: ['api', 'auth', 'me'] } });
 
     expect(response.status).toBe(502);
-    await expect(response.json()).resolves.toMatchObject({
+    const body = await response.json();
+    expect(body).toMatchObject({
       success: false,
+      statusCode: 502,
+      code: 'BACKEND_UNAVAILABLE',
       error: 'Unable to connect to backend service',
+      requestId: expect.any(String),
     });
+    expect(response.headers.get('x-request-id')).toBe(body.requestId);
   });
 });

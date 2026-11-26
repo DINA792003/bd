@@ -77,7 +77,7 @@ vi.mock('@dct-crm/db', () => ({
       create: database.pageLayoutCreate,
       update: database.pageLayoutUpdate,
     },
-    auditLog: { findFirst: database.auditLogFindFirst },
+    auditLog: { create: database.auditLogCreate, findFirst: database.auditLogFindFirst },
     project: { findFirst: database.projectFindFirst },
     user: { findUnique: database.userFindUnique },
     $transaction: database.transaction,
@@ -98,9 +98,13 @@ vi.mock('../middleware/auth', () => ({
   },
 }));
 
-vi.mock('../middleware/authorization', () => ({
-  authorize: () => (_req: any, _res: any, next: any) => next(),
-}));
+vi.mock('../middleware/authorization', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../middleware/authorization')>();
+  return {
+    authorize: (object: string, action: Parameters<typeof actual.authorize>[1]) =>
+      action === 'delete' ? actual.authorize(object, action) : (_req: any, _res: any, next: any) => next(),
+  };
+});
 
 vi.mock('../services/leadPicklists', () => ({
   getLeadPicklistOptions: vi.fn().mockResolvedValue(new Map([
@@ -192,6 +196,7 @@ vi.mock('../services/effectivePermissions', async (importOriginal) => {
 });
 
 import { leadRoutes as leadsRouter } from './leads';
+import { EffectivePermissionService } from '../services/effectivePermissions';
 
 const servers: Server[] = [];
 
@@ -292,6 +297,9 @@ async function createLead(body: Record<string, unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue([{
+    name: 'LEAD_UPDATE', module: 'LEAD', action: 'UPDATE', source: 'PROFILE', sourceName: 'Profile',
+  }]);
   authState.profileName = 'SVC';
   authState.userId = 'svc-a';
   database.leadFindFirst.mockResolvedValue({
@@ -390,6 +398,40 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve, reject) => {
     server.close((error) => error ? reject(error) : resolve());
   })));
+});
+
+describe('lead deletion authorization', () => {
+  it.each([
+    { grants: ['LEAD_READ', 'LEAD_UPDATE', 'LEAD_MODIFY_ALL'], status: 403 },
+    { grants: ['LEAD_READ', 'LEAD_UPDATE', 'LEAD_DELETE'], status: 200 },
+  ])('enforces explicit Delete permission for the lead endpoint', async ({ grants, status }) => {
+    authState.profileName = 'Presales';
+    vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue(
+      grants.map((name) => ({ name, module: 'LEAD', action: name.slice(5), source: 'PROFILE' as const, sourceName: 'Profile' })),
+    );
+    const deleteLead = vi.fn().mockResolvedValue({});
+    const deleteMany = vi.fn().mockResolvedValue({ count: 0 });
+    database.transaction.mockImplementation((callback: (tx: unknown) => Promise<unknown>) => callback({
+      lead: { delete: deleteLead },
+      activity: { deleteMany },
+      followUp: { deleteMany },
+      leadOwnerHistory: { deleteMany },
+      siteVisit: { deleteMany },
+      callDetail: { deleteMany },
+    }));
+
+    const app = express();
+    app.use('/api/leads', leadsRouter);
+    const server = app.listen(0);
+    servers.push(server);
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/leads/lead-a`, { method: 'DELETE' });
+
+    expect(response.status).toBe(status);
+    expect(deleteLead).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    expect(database.auditLogCreate).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
 });
 
 describe('GET /api/leads/:id', () => {
@@ -767,6 +809,70 @@ describe('POST /api/leads/:id/push-to-svc request validation', () => {
 });
 
 describe('PUT /api/leads/:id owner protection', () => {
+  it('keeps the existing Pre Sales owner when moving New to Incoming', async () => {
+    const lead = { id: 'lead-a', tenantId: 'tenant-a', ownerId: 'presales-a', status: 'NEW', projectId: 'project-a', source: 'WEBSITE' };
+    database.leadFindFirst
+      .mockResolvedValueOnce(lead)
+      .mockResolvedValueOnce({ status: 'NEW', owner: { profile: { name: 'Pre Sales' } } });
+    database.leadUpdate.mockResolvedValueOnce({ ...lead, status: 'INCOMING' });
+
+    const response = await updateLead({ status: 'INCOMING' });
+
+    expect(response.status).toBe(200);
+    expect(rrQueue.findApplicableRRQueue).not.toHaveBeenCalled();
+    expect(rrQueue.assignLeadInTransaction).not.toHaveBeenCalled();
+    expect(database.leadUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'INCOMING' }),
+    }));
+    expect(database.leadUpdate.mock.calls[0][0].data).not.toHaveProperty('ownerId');
+  });
+
+  it('assigns a non-Pre Sales owner to Pre Sales when moving New to Incoming', async () => {
+    const lead = { id: 'lead-a', tenantId: 'tenant-a', ownerId: 'sales-a', status: 'NEW', projectId: 'project-a', source: 'WEBSITE' };
+    database.leadFindFirst
+      .mockResolvedValueOnce(lead)
+      .mockResolvedValueOnce({ status: 'NEW', owner: { profile: { name: 'Sales' } } });
+    rrQueue.assignLeadInTransaction.mockResolvedValueOnce({ assignedUserId: 'presales-a', queueId: 'queue-a' });
+    database.leadUpdate.mockResolvedValueOnce({ ...lead, ownerId: 'presales-a', status: 'INCOMING' });
+
+    const response = await updateLead({ status: 'INCOMING' });
+
+    expect(response.status).toBe(200);
+    expect(rrQueue.assignLeadInTransaction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      leadId: 'lead-a', userType: 'Pre Sales', leadStatus: 'INCOMING', projectId: 'project-a',
+    }));
+    expect(rrQueue.findApplicableRRQueue).not.toHaveBeenCalled();
+    expect(database.leadUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'INCOMING', ownerId: 'presales-a', rrQueueId: 'queue-a' }),
+    }));
+  });
+
+  it('rejects the transition when no Pre Sales round-robin member is available', async () => {
+    const lead = { id: 'lead-a', tenantId: 'tenant-a', ownerId: 'sales-a', status: 'NEW', projectId: 'project-a', source: 'WEBSITE' };
+    database.leadFindFirst
+      .mockResolvedValueOnce(lead)
+      .mockResolvedValueOnce({ status: 'NEW', owner: { profile: { name: 'Sales' } } });
+    rrQueue.assignLeadInTransaction.mockRejectedValueOnce(new Error('NO_ELIGIBLE_RR_MEMBER:Pre Sales'));
+
+    const response = await updateLead({ status: 'INCOMING' });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('Pre Sales') });
+    expect(database.leadUpdate).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale New to Incoming change if the status changed concurrently', async () => {
+    database.leadFindFirst
+      .mockResolvedValueOnce({ id: 'lead-a', tenantId: 'tenant-a', ownerId: 'presales-a', status: 'NEW', projectId: 'project-a', source: 'WEBSITE' })
+      .mockResolvedValueOnce({ status: 'PROSPECT', owner: { profile: { name: 'Presales' } } });
+
+    const response = await updateLead({ status: 'INCOMING' });
+
+    expect(response.status).toBe(409);
+    expect(rrQueue.assignLeadInTransaction).not.toHaveBeenCalled();
+    expect(database.leadUpdate).not.toHaveBeenCalled();
+  });
+
   it('rejects owner changes through the generic edit route', async () => {
     const response = await updateLead({ ownerId: 'other-user' });
 
@@ -952,7 +1058,7 @@ describe('POST /api/leads/:id/schedule-site-visit project validation', () => {
 });
 
 describe('POST /api/leads Round Robin assignment', () => {
-  it('creates the lead when a matching queue has no eligible Sales user and reports the pending assignment', async () => {
+  it('creates an admin lead when a matching queue has no eligible Sales user and reports the pending assignment', async () => {
     const createdLead = {
       id: 'lead-new',
       leadNumber: 'LN000001',
@@ -980,7 +1086,7 @@ describe('POST /api/leads Round Robin assignment', () => {
 
     const response = await fetch(`http://127.0.0.1:${address.port}/api/leads`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-test-admin': 'true' },
       body: JSON.stringify({
         lastName: 'Customer',
         company: 'Example',
@@ -1008,6 +1114,23 @@ describe('POST /api/leads Round Robin assignment', () => {
         assignmentWarning: expect.stringContaining('no eligible Sales user'),
       },
     });
+  });
+
+  it('keeps a regular user as owner without Round Robin', async () => {
+    const createdLead = { id: 'lead-new', leadNumber: 'LN000002', source: 'WEBSITE', projectId: 'project-a', project: { id: 'project-a', name: 'Project A' } };
+    database.leadCreate.mockResolvedValue(createdLead);
+    database.leadFindUnique.mockResolvedValue(createdLead);
+    database.projectFindFirst.mockResolvedValue({ id: 'project-a', name: 'Project A' });
+
+    const response = await createLead({
+      lastName: 'Customer', company: 'Example', phone: '9876543210', email: 'customer@example.com', source: 'WEBSITE', projectName: 'Project A',
+    });
+
+    expect(response.status).toBe(201);
+    expect(database.leadCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ ownerId: authState.userId }),
+    }));
+    expect(rrQueue.assignLeadInTransaction).not.toHaveBeenCalled();
   });
 
   it('rejects a project name that is not active in the authenticated company', async () => {

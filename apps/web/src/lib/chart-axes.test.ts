@@ -3,12 +3,15 @@ import {
   aggregationChoices,
   axisMode,
   bucketDate,
+  cartesianChartLayout,
   cartesianAxes,
+  categoryTickInterval,
   fieldsForRole,
   fieldsFromSource,
   formatChartNumber,
   prepareWidgetChart,
   remapChartType,
+  visibleValueLabelIndices,
 } from "./chart-axes";
 
 const leadFields = [
@@ -96,6 +99,23 @@ describe("prepareWidgetChart", () => {
       { category: "New", value: 2 },
       { category: "Lost", value: 1 },
     ]);
+  });
+
+  it("adds label headroom without overriding an explicit axis maximum", () => {
+    const automatic = prepareWidgetChart({
+      rows: [{ status: "Open" }, { status: "Open" }, { status: "Closed" }],
+      chartType: "column",
+      config: { xAxis: "status", aggregation: "count", showValues: true },
+    });
+    expect(automatic.yDomain?.[1]).toBeGreaterThan(2);
+    expect(automatic.margin.top).toBeGreaterThan(8);
+
+    const bounded = prepareWidgetChart({
+      rows: [{ status: "Open" }, { status: "Open" }],
+      chartType: "column",
+      config: { xAxis: "status", aggregation: "count", showValues: true, yMax: 2 },
+    });
+    expect(bounded.yDomain?.[1]).toBe(2);
   });
 
   it("keeps an older horizontal bar that stored the category on xAxis", () => {
@@ -221,6 +241,57 @@ describe("prepareWidgetChart", () => {
 });
 
 describe("date buckets and chart type changes", () => {
+  it("allocates scrollable height for every horizontal bar and rotated category label", () => {
+    const data = Array.from({ length: 60 }, (_, index) => ({
+      category: `Long category ${index}`,
+      amount: index * 10000000,
+    }));
+    const chart = prepareWidgetChart({
+      rows: data,
+      chartType: "bar",
+      config: { axesVersion: 2, yAxis: "category", xAxis: "amount", aggregation: "sum", numberFormat: "currency", showValues: true },
+    });
+    const layout = cartesianChartLayout(chart, true);
+    expect(layout.minHeight).toBeGreaterThanOrEqual(60 * 26);
+    expect(layout.margin.right).toBeGreaterThanOrEqual(chart.format(590000000).length * 7);
+    expect(layout.minWidth).toBeGreaterThan(layout.margin.right + 112);
+
+    const rotated = cartesianChartLayout({ ...chart, labelRotation: 90 }, true);
+    expect(rotated.minHeight).toBeGreaterThan(layout.minHeight);
+  });
+
+  it("allocates horizontal space for categories and full numeric axis labels", () => {
+    const chart = prepareWidgetChart({
+      rows: Array.from({ length: 25 }, (_, index) => ({
+        category: `Category ${index}`,
+        amount: 1234567890,
+      })),
+      chartType: "column",
+      config: { xAxis: "category", yAxis: "amount", aggregation: "sum", numberFormat: "full" },
+    });
+    const layout = cartesianChartLayout(chart, false);
+    expect(layout.minWidth).toBeGreaterThan(25 * 54);
+    expect(layout.numericAxisWidth).toBeGreaterThanOrEqual(chart.format(1234567890).length * 7);
+  });
+
+  it("adapts full date tick density to chart size", () => {
+    const categories = Array.from({ length: 18 }, (_, index) => `2026-10-${String(index + 1).padStart(2, "0")}`);
+    const narrow = categoryTickInterval(18, 0, 180, categories, "x");
+    const wide = categoryTickInterval(18, 0, 700, categories, "x");
+    expect(narrow).toBeGreaterThan(wide);
+    expect(categoryTickInterval(18, 0, 40, categories, "x")).toBe(17);
+    expect(categoryTickInterval(18, 0, 80, categories, "y")).toBeGreaterThan(
+      categoryTickInterval(18, 0, 240, categories, "y"),
+    );
+  });
+
+  it("keeps the maximum value label when the chart is too small for every label", () => {
+    const values = [1, 2, 12, 4, 5, 6];
+    expect([...visibleValueLabelIndices(values, 40, 20)]).toEqual([2, 5]);
+    expect([...visibleValueLabelIndices(values, 200, 20)]).toEqual([0, 1, 2, 3, 4, 5]);
+    expect([...visibleValueLabelIndices([], 30, 20)]).toEqual([]);
+  });
+
   it("buckets dates in Asia/Kolkata", () => {
     expect(bucketDate("2026-01-15T20:30:00.000Z", "day")).toBe("2026-01-16");
     expect(bucketDate("2026-01-15T10:00:00.000Z", "quarter")).toBe("Q1 2026");

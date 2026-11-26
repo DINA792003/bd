@@ -16,7 +16,7 @@ afterEach(async () => {
 });
 
 describe('api app', () => {
-  it('serves a root route', async () => {
+  it('serves the API health route', async () => {
     const app = createApp();
     const server = app.listen(0);
     servers.push(server);
@@ -26,13 +26,13 @@ describe('api app', () => {
       throw new Error('Expected a TCP server address');
     }
 
-    const response = await fetch(`http://127.0.0.1:${address.port}/`);
-    const body = await response.json();
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/health`);
+    const body = await response.json() as Record<string, unknown>;
 
     expect(response.status).toBe(200);
     expect(body).toMatchObject({
       status: 'ok',
-      service: 'DCT CRM API',
+      timestamp: expect.any(String),
     });
   });
 
@@ -70,9 +70,43 @@ describe('api app', () => {
 
     expect(response.status).toBe(404);
     expect(response.headers.get('content-type')).toContain('application/json');
-    await expect(response.json()).resolves.toEqual({
+    const body = await response.json() as Record<string, unknown>;
+    expect(body).toMatchObject({
       success: false,
       error: 'API endpoint not found',
+      statusCode: 404,
+      code: 'API_ENDPOINT_NOT_FOUND',
+      path: '/api/not-a-route',
+      requestId: expect.any(String),
+    });
+    expect(response.headers.get('x-request-id')).toBe(body.requestId);
+  });
+
+  it('returns 400 for malformed JSON instead of converting parser errors to 500', async () => {
+    const app = createApp();
+    const server = app.listen(0);
+    servers.push(server);
+
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected a TCP server address');
+    }
+
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"email":',
+    });
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body).toMatchObject({
+      success: false,
+      statusCode: 400,
+      code: 'MALFORMED_JSON',
+      message: 'Malformed JSON request body',
+      path: '/api/auth/login',
+      requestId: expect.any(String),
     });
   });
 });

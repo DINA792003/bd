@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { FileBarChart2, Folder, FolderOpen, Loader2, MoreHorizontal, Plus, RefreshCw, Search, X } from "lucide-react";
 import { CommonFilterPanel, FilterSearch } from "@/components/crm/common-filter-panel";
+import { ReportFolderSharing } from "@/components/crm/report-folder-sharing";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { exportReportCsv } from "@/lib/report-export";
@@ -16,7 +17,7 @@ type ReportView = "recent" | "createdByMe" | "private" | "public" | "all" | "fav
 type FolderView = "all" | "createdByMe" | "sharedWithMe" | "favorites";
 
 interface CompanyOption { id: string; name: string; }
-interface ReportFolder { id: string; tenantId: string; tenant?: CompanyOption; name: string; description?: string | null; isShared: boolean; visibility?: "PRIVATE" | "PUBLIC" | "SHARED"; createdBy: string; createdByName?: string; ownerName?: string; modifiedBy?: string | null; modifiedByName?: string; isFavorite?: boolean; isDeleted?: boolean; deletedAt?: string | null; createdAt: string; updatedAt: string; _count?: { reports: number }; }
+interface ReportFolder { id: string; tenantId: string; parentId?: string | null; accessLevel?: "VIEW" | "EDIT" | "MANAGE"; tenant?: CompanyOption; name: string; description?: string | null; isShared: boolean; visibility?: "PRIVATE" | "PUBLIC" | "SHARED"; createdBy: string; createdByName?: string; ownerName?: string; modifiedBy?: string | null; modifiedByName?: string; isFavorite?: boolean; isDeleted?: boolean; deletedAt?: string | null; createdAt: string; updatedAt: string; _count?: { reports: number }; }
 interface Report { id: string; tenantId: string; tenant?: CompanyOption; name: string; description?: string | null; type: string; objectName: string; isShared: boolean; createdBy: string; createdByName?: string; createdAt: string; updatedAt?: string; isFavorite?: boolean; folder?: { id: string; name: string } | null; }
 interface ReportPage { items: Report[]; pagination: { page: number; limit: number; total: number; totalPages: number }; }
 interface ReportType { name: string; object?: string; label: string; category: string; fields: { key: string; label: string; type: string }[]; }
@@ -74,6 +75,7 @@ function ReportsContent() {
   const folderViewParam = searchParams.get("folderView");
   const folderView: FolderView = folderViewParam === "createdByMe" || folderViewParam === "sharedWithMe" || folderViewParam === "favorites" ? folderViewParam : "all";
   const selectedFolderId = searchParams.get("folderId");
+  const folderParentId = searchParams.get("folderParentId");
   const [search, setSearch] = React.useState("");
   const [reportPage, setReportPage] = React.useState(1);
   const [reportTotal, setReportTotal] = React.useState(0);
@@ -87,6 +89,8 @@ function ReportsContent() {
   const createCompanyId = isSuperAdmin ? createTenantId : tenant?.id || "";
   const [movingReport, setMovingReport] = React.useState<Report | null>(null);
   const [showFolderModal, setShowFolderModal] = React.useState(false);
+  const [parentFolder, setParentFolder] = React.useState<ReportFolder | null>(null);
+  const [sharingFolder, setSharingFolder] = React.useState<ReportFolder | null>(null);
   const [showMoveModal, setShowMoveModal] = React.useState(false);
   const [moveFolderSearch, setMoveFolderSearch] = React.useState("");
   const [moveFolders, setMoveFolders] = React.useState<ReportFolder[]>([]);
@@ -204,7 +208,7 @@ function ReportsContent() {
       if (folderQuery) params.set("search", folderQuery);
       const data = await readResponse<ReportFolder[]>(await fetch(`/api/proxy/api/report-folders?${params}`, { cache: "no-store" }));
       setFolders(Array.isArray(data) ? data : []);
-    } catch { setFolders([]); }
+    } catch (err) { setFolders([]); setError(err instanceof Error ? err.message : "Failed to load folders"); }
   }, [folderView, search, isSuperAdmin]);
 
   React.useEffect(() => { const timer = window.setTimeout(() => void loadReports(), 350); return () => window.clearTimeout(timer); }, [loadReports]);
@@ -228,7 +232,7 @@ function ReportsContent() {
           if (active) {
             setMoveFolders(
               (Array.isArray(data) ? data : []).filter(
-                (folder) => folder.tenantId === movingReport.tenantId,
+                (folder) => folder.tenantId === movingReport.tenantId && (folder.accessLevel === "EDIT" || folder.accessLevel === "MANAGE"),
               ),
             );
           }
@@ -300,8 +304,8 @@ function ReportsContent() {
     try {
       setSavingFolder(true);
       setFolderError("");
-      await readResponse(await fetch(withTenantId("/api/proxy/api/report-folders", createCompanyId), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: trimmedName, uniqueName: trimmedUniqueName }) }));
-      setFolderName(""); setFolderUniqueName(""); setShowFolderModal(false); setFolderSuccess("Folder created successfully"); void loadFolders();
+      await readResponse(await fetch(withTenantId("/api/proxy/api/report-folders", parentFolder?.tenantId || createCompanyId), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: trimmedName, uniqueName: trimmedUniqueName, parentId: parentFolder?.id || null }) }));
+      setFolderName(""); setFolderUniqueName(""); setParentFolder(null); setShowFolderModal(false); setFolderSuccess("Folder created successfully"); void loadFolders();
       window.setTimeout(() => setFolderSuccess(""), 3500);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to create folder";
@@ -368,7 +372,7 @@ function ReportsContent() {
             {companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
           </select>
         </label>}
-        {canCreateReports && <Button disabled={!createCompanyId} className="bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-sm shadow-blue-200 hover:from-blue-700 hover:to-blue-600" onClick={() => void openCreateModal()}><Plus className="mr-2 h-4 w-4" />New Report</Button>}{canCreateReports && <Button disabled={!createCompanyId} variant="outline" className="border-sky-200 bg-white text-[#075d91] hover:bg-sky-50" onClick={() => { setFolderError(""); setShowFolderModal(true); }}><Folder className="mr-2 h-4 w-4" />New Folder</Button>}
+        {canCreateReports && <Button disabled={!createCompanyId} className="bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-sm shadow-blue-200 hover:from-blue-700 hover:to-blue-600" onClick={() => void openCreateModal()}><Plus className="mr-2 h-4 w-4" />New Report</Button>}{canCreateReports && <Button disabled={!createCompanyId} variant="outline" className="border-sky-200 bg-white text-[#075d91] hover:bg-sky-50" onClick={() => { setParentFolder(null); setFolderError(""); setShowFolderModal(true); }}><Folder className="mr-2 h-4 w-4" />New Folder</Button>}
         <Button variant="outline" className="border-sky-200 bg-white text-[#075d91] hover:bg-sky-50" aria-label="Refresh reports" onClick={() => window.location.reload()}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>
       </div>
     </div>
@@ -403,12 +407,12 @@ function ReportsContent() {
             type="button"
             aria-current={folderViewParam === item && !selectedFolderId ? "page" : undefined}
             className={sidebarButton(folderViewParam === item && !selectedFolderId)}
-            onClick={() => navigateTo({ section: "folders", view: "all", folderView: item, folderId: null })}
+            onClick={() => navigateTo({ section: "folders", view: "all", folderView: item, folderId: null, folderParentId: null })}
           >
             {label}
           </button>
         ))}
-        <button type="button" aria-current={folderViewParam === "favorites" ? "page" : undefined} className={sidebarButton(folderViewParam === "favorites")} onClick={() => navigateTo({ section: "folders", view: "all", folderView: "favorites", folderId: null })}>Favorite Folders</button>
+        <button type="button" aria-current={folderViewParam === "favorites" ? "page" : undefined} className={sidebarButton(folderViewParam === "favorites")} onClick={() => navigateTo({ section: "folders", view: "all", folderView: "favorites", folderId: null, folderParentId: null })}>Favorite Folders</button>
 
         <NavHeading label="Favorites" />
         <button
@@ -421,7 +425,7 @@ function ReportsContent() {
         </button>
 
       </aside>
-      <main className="min-w-0 flex-1">{error && <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</div>}{isFoldersPage ? <FolderTable folders={folders} onOpen={(folder) => navigateTo({ section: null, view: "all", folderView: null, folderId: folder.id })} onRename={(folder) => void renameFolder(folder)} onDelete={(folder) => void deleteFolder(folder)} onFavorite={(folder) => void toggleFolderFavorite(folder)} /> : <div className="overflow-x-auto"><table className="w-full min-w-0 text-left text-sm"><thead><tr className="border-b border-sky-100 bg-sky-50 text-[#1479a8]"><th className="px-4 py-3 font-semibold">Report Name</th>{isSuperAdmin && <th className="px-4 py-3 font-semibold">Company</th>}<th className="px-4 py-3 font-semibold">Description</th><th className="px-4 py-3 font-semibold">Folder</th><th className="px-4 py-3 font-semibold">Created By</th><th className="px-4 py-3 font-semibold">Created On</th><th className="w-16 px-4 py-3" /></tr></thead><tbody>
+      <main className="min-w-0 flex-1">{error && <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</div>}{isFoldersPage ? <>{folderParentId && <button type="button" className="m-3 text-sm text-primary hover:underline" onClick={() => navigateTo({ folderParentId: null })}>← All folders</button>}<FolderTable folders={folderParentId ? folders.filter((folder) => folder.parentId === folderParentId) : folders} canCreate={canCreateReports} onOpen={(folder) => navigateTo({ section: null, view: "all", folderView: null, folderId: folder.id, folderParentId: null })} onSubfolders={(folder) => navigateTo({ folderParentId: folder.id, folderView: "all" })} onNewSubfolder={(folder) => { setParentFolder(folder); setFolderError(""); setShowFolderModal(true); }} onShare={setSharingFolder} onRename={(folder) => void renameFolder(folder)} onDelete={(folder) => void deleteFolder(folder)} onFavorite={(folder) => void toggleFolderFavorite(folder)} /></> : <div className="overflow-x-auto"><table className="w-full min-w-0 text-left text-sm"><thead><tr className="border-b border-sky-100 bg-sky-50 text-[#1479a8]"><th className="px-4 py-3 font-semibold">Report Name</th>{isSuperAdmin && <th className="px-4 py-3 font-semibold">Company</th>}<th className="px-4 py-3 font-semibold">Description</th><th className="px-4 py-3 font-semibold">Folder</th><th className="px-4 py-3 font-semibold">Created By</th><th className="px-4 py-3 font-semibold">Created On</th><th className="w-16 px-4 py-3" /></tr></thead><tbody>
         {loading && <tr><td colSpan={isSuperAdmin ? 7 : 6} className="px-4 py-16 text-center text-muted-foreground"><Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin" />Loading reports...</td></tr>}
         {!loading && reports.length === 0 && <tr><td colSpan={isSuperAdmin ? 7 : 6} className="px-4 py-16 text-center"><FileBarChart2 className="mx-auto mb-3 h-9 w-9 text-muted-foreground/40" /><p className="font-medium">{view === "favorites" ? "No favorite reports yet." : search ? "No reports match your search." : "No reports found."}</p></td></tr>}
         {!loading && reports.map((report) => {
@@ -477,7 +481,7 @@ function ReportsContent() {
       </div>
     </Modal>}
     {showFolderModal && (
-      <Modal title="Create folder" onClose={() => { setShowFolderModal(false); setFolderError(""); }}>
+      <Modal title={parentFolder ? `Create subfolder in ${parentFolder.name}` : "Create folder"} onClose={() => { setShowFolderModal(false); setParentFolder(null); setFolderError(""); }}>
         <div className="space-y-5">
           <Field label="Folder Label">
             <input
@@ -514,6 +518,7 @@ function ReportsContent() {
         </div>
       </Modal>
     )}
+    {sharingFolder && <ReportFolderSharing folder={sharingFolder} onClose={() => setSharingFolder(null)} />}
     {showMoveModal && movingReport && (
       <Modal
         title={`Move "${movingReport.name}"`}
@@ -592,7 +597,7 @@ function ReportsContent() {
 }
 
 function NavHeading({ label }: { label: string }) { return <p className="mb-2 mt-5 px-4 text-xs font-semibold uppercase tracking-wide text-[#278db8] first:mt-0">{label}</p>; }
-function FolderTable({ folders, onOpen, onRename, onDelete, onFavorite }: { folders: ReportFolder[]; onOpen: (folder: ReportFolder) => void; onRename: (folder: ReportFolder) => void; onDelete: (folder: ReportFolder) => void; onFavorite: (folder: ReportFolder) => void }) {
+function FolderTable({ folders, canCreate, onOpen, onSubfolders, onNewSubfolder, onShare, onRename, onDelete, onFavorite }: { folders: ReportFolder[]; canCreate: boolean; onOpen: (folder: ReportFolder) => void; onSubfolders: (folder: ReportFolder) => void; onNewSubfolder: (folder: ReportFolder) => void; onShare: (folder: ReportFolder) => void; onRename: (folder: ReportFolder) => void; onDelete: (folder: ReportFolder) => void; onFavorite: (folder: ReportFolder) => void }) {
   const formatDate = (value: string) => formatReportDate(value);
   return <div className="overflow-x-auto">
     <table className="w-full min-w-0 text-left text-sm">
@@ -615,9 +620,12 @@ function FolderTable({ folders, onOpen, onRename, onDelete, onFavorite }: { fold
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" side="bottom" collisionPadding={8} className="w-44">
                   <MenuItem label="Open reports" onClick={() => onOpen(folder)} />
-                  <MenuItem label="Rename" onClick={() => onRename(folder)} />
+                  <MenuItem label="Open subfolders" onClick={() => onSubfolders(folder)} />
                   <MenuItem label={folder.isFavorite ? "Remove from Favorites" : "Add to Favorites"} onClick={() => onFavorite(folder)} />
-                  <MenuItem label="Delete" danger onClick={() => onDelete(folder)} />
+                  {folder.accessLevel === "MANAGE" && <MenuItem label="Share" onClick={() => onShare(folder)} />}
+                  {folder.accessLevel === "MANAGE" && <MenuItem label="Rename" onClick={() => onRename(folder)} />}
+                  {folder.accessLevel === "MANAGE" && canCreate && <MenuItem label="New subfolder" onClick={() => onNewSubfolder(folder)} />}
+                  {folder.accessLevel === "MANAGE" && <MenuItem label="Delete" danger onClick={() => onDelete(folder)} />}
                 </DropdownMenuContent>
               </DropdownMenu>
             </td>

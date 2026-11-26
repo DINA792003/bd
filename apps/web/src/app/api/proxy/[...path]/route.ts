@@ -1,10 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getUpstreamFailureStatus } from '@/lib/upstream-error';
 
 export const dynamic = 'force-dynamic';
 
 const BACKEND_URL = process.env.BACKEND_URL
-  || (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:3001' : '');
+  || (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+    ? 'http://127.0.0.1:3001'
+    : '');
 
 async function proxyRequest(
   method: string,
@@ -98,6 +101,10 @@ async function proxyRequest(
   if (setCookieHeader) {
     res.headers.set('set-cookie', setCookieHeader);
   }
+  const requestId = response.headers.get('x-request-id');
+  if (requestId) {
+    res.headers.set('x-request-id', requestId);
+  }
 
   if (responseDataContentType) {
     res.headers.set('content-type', responseDataContentType);
@@ -115,15 +122,31 @@ async function proxyRequest(
   return res;
 }
 
-function proxyFailure(error: unknown, method: string) {
-  console.error(`Proxy ${method} error:`, error);
+function proxyFailure(error: unknown, method: string, request: NextRequest) {
   const status = getUpstreamFailureStatus(error);
+  const requestId = randomUUID();
+  const message = status === 504 ? 'Backend service timed out' : 'Unable to connect to backend service';
+  const errorName = typeof error === 'object' && error !== null && 'name' in error
+    && typeof error.name === 'string'
+    ? error.name
+    : 'UnknownError';
+  console.error(`Proxy ${method} request failed`, {
+    requestId,
+    errorName,
+  });
   return NextResponse.json(
     {
       success: false,
-      error: status === 504 ? 'Backend service timed out' : 'Unable to connect to backend service',
+      statusCode: status,
+      code: status === 504 ? 'BACKEND_TIMEOUT' : 'BACKEND_UNAVAILABLE',
+      message,
+      error: message,
+      details: [],
+      timestamp: new Date().toISOString(),
+      path: request.nextUrl.pathname,
+      requestId,
     },
-    { status }
+    { status, headers: { 'X-Request-Id': requestId } }
   );
 }
 
@@ -135,7 +158,7 @@ export async function GET(
     const path = params.path.join('/');
     return await proxyRequest('GET', path, request);
   } catch (error) {
-    return proxyFailure(error, 'GET');
+    return proxyFailure(error, 'GET', request);
   }
 }
 
@@ -147,7 +170,7 @@ export async function POST(
     const path = params.path.join('/');
     return await proxyRequest('POST', path, request);
   } catch (error) {
-    return proxyFailure(error, 'POST');
+    return proxyFailure(error, 'POST', request);
   }
 }
 
@@ -159,7 +182,7 @@ export async function PUT(
     const path = params.path.join('/');
     return await proxyRequest('PUT', path, request);
   } catch (error) {
-    return proxyFailure(error, 'PUT');
+    return proxyFailure(error, 'PUT', request);
   }
 }
 
@@ -171,7 +194,7 @@ export async function DELETE(
     const path = params.path.join('/');
     return await proxyRequest('DELETE', path, request);
   } catch (error) {
-    return proxyFailure(error, 'DELETE');
+    return proxyFailure(error, 'DELETE', request);
   }
 }
 
@@ -183,6 +206,6 @@ export async function PATCH(
     const path = params.path.join('/');
     return await proxyRequest('PATCH', path, request);
   } catch (error) {
-    return proxyFailure(error, 'PATCH');
+    return proxyFailure(error, 'PATCH', request);
   }
 }

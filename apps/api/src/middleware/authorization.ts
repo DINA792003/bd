@@ -1,6 +1,7 @@
 import { Response, NextFunction } from 'express';
 import { AuthRequest } from './auth';
 import { EffectivePermissionService } from '../services/effectivePermissions';
+import { sendApiError } from './errorResponse';
 
 export interface Permission {
   create?: boolean;
@@ -16,7 +17,11 @@ export const authorize = (objectName: string, requiredPermission: keyof Permissi
   return async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       if (!req.user) {
-        return res.status(401).json({ success: false, error: 'Authentication required' });
+        return sendApiError(req, res, {
+          status: 401,
+          code: 'AUTHENTICATION_REQUIRED',
+          message: 'Authentication required',
+        });
       }
 
       if (req.user.isSuperAdmin || req.apiKey) {
@@ -32,16 +37,16 @@ export const authorize = (objectName: string, requiredPermission: keyof Permissi
       }
 
       if (!hasPermission) {
-        return res.status(403).json({
-          success: false,
-          error: `Insufficient permissions for ${objectName}:${requiredPermission}`,
+        return sendApiError(req, res, {
+          status: 403,
+          code: 'INSUFFICIENT_PERMISSIONS',
+          message: `Insufficient permissions for ${objectName}:${requiredPermission}`,
         });
       }
 
       next();
     } catch (error) {
-      console.error('Authorization error:', error);
-      return res.status(500).json({ success: false, error: 'Authorization check failed' });
+      return next(error);
     }
   };
 };
@@ -50,7 +55,11 @@ export const authorizeAny = (checks: Array<[string, keyof Permission]>) => {
   return async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       if (!req.user) {
-        return res.status(401).json({ success: false, error: 'Authentication required' });
+        return sendApiError(req, res, {
+          status: 401,
+          code: 'AUTHENTICATION_REQUIRED',
+          message: 'Authentication required',
+        });
       }
       if (req.user.isSuperAdmin || req.apiKey) return next();
 
@@ -61,15 +70,15 @@ export const authorizeAny = (checks: Array<[string, keyof Permission]>) => {
         return EffectivePermissionService.hasPermissionIn(perms, `${moduleName}_${actionName}`);
       });
       if (!allowed) {
-        return res.status(403).json({
-          success: false,
-          error: `Insufficient permissions for ${checks.map(([objectName, action]) => `${objectName}:${action}`).join(' or ')}`,
+        return sendApiError(req, res, {
+          status: 403,
+          code: 'INSUFFICIENT_PERMISSIONS',
+          message: `Insufficient permissions for ${checks.map(([objectName, action]) => `${objectName}:${action}`).join(' or ')}`,
         });
       }
       return next();
     } catch (error) {
-      console.error('Authorization error:', error);
-      return res.status(500).json({ success: false, error: 'Authorization check failed' });
+      return next(error);
     }
   };
 };
@@ -78,21 +87,25 @@ export const authorizeEffectivePermission = (permissionName: string) => {
   return async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       if (!req.user) {
-        return res.status(401).json({ success: false, error: 'Authentication required' });
+        return sendApiError(req, res, {
+          status: 401,
+          code: 'AUTHENTICATION_REQUIRED',
+          message: 'Authentication required',
+        });
       }
       if (req.user.isSuperAdmin || req.apiKey) return next();
 
       const permissions = await EffectivePermissionService.getEffectivePermissionsCached(req.user, req.user.id);
       if (!EffectivePermissionService.hasPermissionIn(permissions, permissionName)) {
-        return res.status(403).json({
-          success: false,
-          error: `Insufficient permissions: ${permissionName}`,
+        return sendApiError(req, res, {
+          status: 403,
+          code: 'INSUFFICIENT_PERMISSIONS',
+          message: `Insufficient permissions: ${permissionName}`,
         });
       }
       return next();
     } catch (error) {
-      console.error('Authorization error:', error);
-      return res.status(500).json({ success: false, error: 'Authorization check failed' });
+      return next(error);
     }
   };
 };

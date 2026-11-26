@@ -1,5 +1,6 @@
 import { Response, NextFunction } from 'express';
 import { AuthRequest } from './auth';
+import { sendApiError } from './errorResponse';
 
 export const requireSuperAdmin = (
   req: AuthRequest,
@@ -7,11 +8,19 @@ export const requireSuperAdmin = (
   next: NextFunction
 ) => {
   if (!req.user) {
-    return res.status(401).json({ success: false, error: 'Authentication required' });
+    return sendApiError(req, res, {
+      status: 401,
+      code: 'AUTHENTICATION_REQUIRED',
+      message: 'Authentication required',
+    });
   }
 
   if (!req.user.isSuperAdmin) {
-    return res.status(403).json({ success: false, error: 'Super Admin access required' });
+    return sendApiError(req, res, {
+      status: 403,
+      code: 'INSUFFICIENT_PERMISSIONS',
+      message: 'Super Admin access required',
+    });
   }
 
   next();
@@ -23,7 +32,11 @@ export const requireSuperAdminOrSelf = (
   next: NextFunction
 ) => {
   if (!req.user) {
-    return res.status(401).json({ success: false, error: 'Authentication required' });
+    return sendApiError(req, res, {
+      status: 401,
+      code: 'AUTHENTICATION_REQUIRED',
+      message: 'Authentication required',
+    });
   }
 
   const targetUserId = req.params.id || req.params.userId;
@@ -31,5 +44,9 @@ export const requireSuperAdminOrSelf = (
     return next();
   }
 
-  return res.status(403).json({ success: false, error: 'Super Admin access required' });
+  return sendApiError(req, res, {
+    status: 403,
+    code: 'INSUFFICIENT_PERMISSIONS',
+    message: 'Super Admin access required',
+  });
 };

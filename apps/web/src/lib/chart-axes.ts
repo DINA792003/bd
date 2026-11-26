@@ -400,9 +400,41 @@ export function truncateLabel(value: unknown, max = 18) {
   return `${text.slice(0, Math.max(1, max - 1))}…`;
 }
 
-export function categoryTickInterval(count: number, rotation: number) {
-  if (rotation !== 0 || count <= 6) return 0;
-  return Math.max(0, Math.ceil(count / 6) - 1);
+export function categoryTickInterval(
+  count: number,
+  rotation: number,
+  availableSize = 0,
+  categories: unknown[] = [],
+  axis: "x" | "y" = "x",
+) {
+  if (count <= 1) return 0;
+
+  const maxLabelLength = categories.reduce<number>(
+    (max, category) =>
+      Math.max(max, truncateLabel(category, axis === "y" ? 16 : rotation ? 20 : 14).length),
+    6,
+  );
+  const minSpacing =
+    axis === "y"
+      ? 22
+      : rotation === 90
+        ? Math.max(42, Math.min(72, maxLabelLength * 4.5))
+        : rotation
+          ? Math.max(48, Math.min(96, maxLabelLength * 5.5))
+          : Math.max(54, Math.min(140, maxLabelLength * 6.5 + 12));
+  const maxVisibleTicks =
+    availableSize > 0 ? Math.max(1, Math.floor(availableSize / minSpacing)) : 6;
+
+  return Math.max(0, Math.ceil(count / maxVisibleTicks) - 1);
+}
+
+export function visibleValueLabelIndices(values: number[], availableSize: number, minSpacing: number) {
+  if (!values.length) return new Set<number>();
+  const maxIndex = values.indexOf(Math.max(...values));
+  const stride = availableSize > 0
+    ? Math.max(1, Math.ceil((values.length * minSpacing) / availableSize))
+    : 1;
+  return new Set(values.map((_, index) => index).filter((index) => (index - maxIndex) % stride === 0));
 }
 
 function sortSeries(
@@ -466,6 +498,7 @@ function metricDomain(
   minRaw: unknown,
   maxRaw: unknown,
   intervalRaw: unknown,
+  headroomRatio = 0,
 ) {
   const finite = values.filter((value) => Number.isFinite(value));
   const dataMin = finite.length ? Math.min(...finite) : 0;
@@ -477,7 +510,8 @@ function metricDomain(
     max = null;
   }
   const lo = min ?? Math.min(0, dataMin);
-  const hi = max ?? (dataMax <= lo ? lo + 1 : dataMax);
+  const automaticMax = dataMax <= lo ? lo + 1 : dataMax;
+  const hi = max ?? automaticMax + (automaticMax - lo) * headroomRatio;
   const interval = optionalNumber(intervalRaw);
   let ticks: number[] | undefined;
   if (interval && interval > 0 && hi >= lo) {
@@ -548,6 +582,53 @@ export type PreparedChart = {
   tableColumns: string[];
   reference?: number;
 };
+
+export function cartesianChartLayout(chart: PreparedChart, showValues: boolean) {
+  const values = chart.data.map((row) => Number(row.value)).filter(Number.isFinite);
+  const numericLabels = [
+    ...values,
+    ...(chart.categoryAxis === "y" ? chart.xDomain || [] : chart.yDomain || []),
+    ...(chart.categoryAxis === "y" ? chart.xTicks || [] : chart.yTicks || []),
+  ];
+  const numericLabelWidth = numericLabels.reduce(
+    (max, value) => Math.max(max, chart.format(value).length * 7 + 12),
+    40,
+  );
+  const categoryLength = chart.data.reduce(
+    (max, row) => Math.max(max, truncateLabel(row.category, chart.categoryAxis === "y" ? 16 : chart.labelRotation ? 20 : 14).length),
+    6,
+  );
+  const categoryTextWidth = categoryLength * 7;
+  const rowSpacing = chart.labelRotation === 90
+    ? categoryTextWidth + 12
+    : chart.labelRotation
+      ? Math.ceil(categoryTextWidth * 0.71) + 18
+      : 26;
+  const columnSpacing = chart.labelRotation === 90
+    ? 42
+    : chart.labelRotation
+      ? Math.max(48, Math.ceil(categoryTextWidth * 0.71) + 18)
+      : Math.max(54, categoryTextWidth + 12);
+  const verticalPadding = chart.categoryAxis === "y" && chart.labelRotation ? rowSpacing : 0;
+  const margin = {
+    ...chart.margin,
+    top: chart.margin.top + Math.ceil(verticalPadding / 2),
+    bottom: chart.margin.bottom + Math.ceil(verticalPadding / 2),
+    right: chart.categoryAxis === "y"
+      ? Math.max(chart.margin.right, showValues ? numericLabelWidth : numericLabelWidth / 2)
+      : chart.margin.right,
+  };
+  return {
+    minWidth: chart.categoryAxis === "y"
+      ? 112 + Math.max(160, numericLabelWidth * 3) + margin.right
+      : numericLabelWidth + chart.data.length * columnSpacing + margin.left + margin.right + 72,
+    minHeight: chart.categoryAxis === "y"
+      ? chart.data.length * rowSpacing + margin.top + margin.bottom + 35
+      : 140,
+    numericAxisWidth: numericLabelWidth,
+    margin,
+  };
+}
 
 const emptyGauge = { min: 0, max: 1, value: 0 };
 
@@ -745,6 +826,7 @@ export function prepareWidgetChart(input: {
     categoryOnY ? config.xMin : config.yMin,
     categoryOnY ? config.xMax : config.yMax,
     categoryOnY ? config.xTickInterval : config.yTickInterval,
+    config.showValues ? 0.12 : 0,
   );
   const categoryHeight =
     (labelRotation === 90 ? 78 : labelRotation === 0 ? 28 : 64) +
@@ -770,7 +852,7 @@ export function prepareWidgetChart(input: {
     yTicks: categoryOnY ? undefined : numericScale.ticks,
     metricTotal,
     margin: {
-      top: 8,
+      top: config.showValues ? 20 : 8,
       right: 12,
       bottom: categoryOnY ? 4 : Math.max(4, categoryHeight - 24),
       left: 4,
