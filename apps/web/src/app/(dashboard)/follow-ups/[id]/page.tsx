@@ -21,6 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { TelephonyStatusHint } from "@/components/crm/telephony-status-hint";
 import { isValidTelephonyNumber } from "@/lib/telephony-navigation";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 interface FollowUpHistoryEntry {
   id: string;
@@ -312,6 +313,8 @@ export default function FollowUpDetailPage() {
 
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
         <div className="space-y-4">
+          {editing ? (
+            <>
           <Card>
             <CardHeader className="flex flex-row items-center justify-between border-b bg-muted/30 py-3">
               <CardTitle className="text-sm font-semibold">Follow-up Information</CardTitle>
@@ -432,6 +435,27 @@ export default function FollowUpDetailPage() {
               </dl>
             </CardContent>
           </Card>
+            </>
+          ) : (
+            <>
+              <div className="flex justify-end">
+                <Button variant="outline" size="sm" onClick={startEditing} aria-label="Edit follow-up information">
+                  <Pencil className="mr-1 h-4 w-4" />Edit
+                </Button>
+              </div>
+              <AssignedLayoutDetail
+                objectName="FollowUp"
+                data={{
+                  ...followUp,
+                  ownerName: followUp.owner
+                    ? `${followUp.owner.firstName} ${followUp.owner.lastName}`.trim()
+                    : "",
+                  leadName,
+                  status,
+                }}
+              />
+            </>
+          )}
         </div>
 
         <Card>

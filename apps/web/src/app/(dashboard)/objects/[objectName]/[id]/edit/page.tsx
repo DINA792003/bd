@@ -21,6 +21,7 @@ interface ObjectMetadata {
   objectType: string;
   fields: FieldDefinition[];
   layouts: any[];
+  assignedLayout?: any;
 }
 
 export default function ObjectEditPage() {
@@ -112,7 +113,7 @@ export default function ObjectEditPage() {
         <CardContent>
           <DynamicForm
             fields={metadata.fields}
-            layout={metadata.layouts?.[0]}
+            layout={metadata.assignedLayout}
             initialData={record.data}
             onSubmit={handleSubmit}
             onCancel={() => router.push(`/objects/${objectName}/${recordId}`)}

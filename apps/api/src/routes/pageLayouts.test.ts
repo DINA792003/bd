@@ -49,6 +49,21 @@ async function getDefaultLeadLayout() {
   return fetch(`http://127.0.0.1:${address.port}/api/layouts/Lead/default`);
 }
 
+async function createDefaultLeadLayout(body: unknown) {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/layouts', pageLayoutRoutes);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/layouts/Lead`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   database.objectFindFirst.mockResolvedValue({ id: 'lead-object-a', name: 'Lead' });
@@ -92,5 +107,43 @@ describe('GET /api/layouts/:objectName/default', () => {
       },
     });
     expect(metadata.invalidateCache).toHaveBeenCalledWith('tenant-a', 'Lead');
+  });
+});
+
+describe('POST /api/layouts/:objectName', () => {
+  it('validates a proposed default before changing the existing default', async () => {
+    const response = await createDefaultLeadLayout({
+      name: 'Invalid Unit Layout',
+      isDefault: true,
+      sections: {
+        version: 2,
+        apiName: 'invalid-unit-layout',
+        description: '',
+        isActive: true,
+        sections: [{
+          id: 'information',
+          title: 'Information',
+          columns: 2,
+          order: 0,
+          showOnEdit: true,
+          showOnDetail: true,
+          collapsed: false,
+          tabOrder: 'left-right',
+          items: [
+            { id: 'first', type: 'field', fieldApiName: 'firstName', column: 1, row: 0, readOnly: false, required: false },
+            { id: 'duplicate', type: 'field', fieldApiName: 'firstName', column: 2, row: 0, readOnly: false, required: false },
+          ],
+        }],
+        buttons: { standard: [], custom: [] },
+        quickActions: [],
+        relatedLists: [],
+      },
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: 'firstName is placed more than once',
+    });
   });
 });

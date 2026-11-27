@@ -23,6 +23,7 @@ import { leadApi, projectApi, unitApi, userApi } from "@/lib/api";
 import { formatDateTime } from "@/lib/date-format";
 import { notifyUnitInventoryUpdated } from "@/lib/unit-inventory-events";
 import { UNIT_PROPERTY_TYPES } from "@dct-crm/shared";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 const STATUSES = ["AVAILABLE", "RESERVED", "BOOKED"] as const;
 
@@ -74,6 +75,7 @@ interface UnitRecord {
   msp: string | null;
   plc: string | null;
   nonPlc: string | null;
+  gst?: number | null;
   registrationDate: string | null;
   status: string;
   projectId: string;
@@ -98,6 +100,7 @@ interface UnitRecord {
   bookings: UnitBooking[];
   createdAt: string;
   updatedAt: string;
+  customFields?: Record<string, unknown> | null;
 }
 
 interface LookupOption {
@@ -121,6 +124,7 @@ interface UnitForm {
   msp: string;
   plc: string;
   nonPlc: string;
+  gst: string;
   customerLeadId: string;
   bookingLeadId: string;
   opportunityLeadId: string;
@@ -186,6 +190,7 @@ function formFromUnit(unit: UnitRecord): UnitForm {
     msp: unit.msp || "",
     plc: unit.plc || "",
     nonPlc: unit.nonPlc || "",
+    gst: String(unit.gst ?? 0),
     customerLeadId: unit.customerLeadId || "",
     bookingLeadId: unit.bookingLeadId || "",
     opportunityLeadId: unit.opportunityLeadId || "",
@@ -408,6 +413,12 @@ export default function UnitEditPage() {
       return;
     }
 
+    const gst = decimalNumber(form.gst);
+    if (gst === undefined || (gst != null && gst > 100)) {
+      setFieldError("GST (%) must be a number between 0 and 100.");
+      return;
+    }
+
     setIsSaving(true);
     setFieldError("");
     try {
@@ -427,6 +438,7 @@ export default function UnitEditPage() {
         msp: form.msp.trim(),
         plc: form.plc.trim(),
         nonPlc: form.nonPlc.trim(),
+        gst: gst == null ? 0 : Math.round(gst * 100) / 100,
         customerLeadId: form.customerLeadId || null,
         bookingLeadId: form.bookingLeadId || null,
         opportunityLeadId: form.opportunityLeadId || null,
@@ -636,6 +648,8 @@ export default function UnitEditPage() {
           <TabsContent value="details" className="p-4 sm:p-6">
             {editing && <p className="mb-3 text-right text-xs text-slate-500"><span className="text-[#b42318]">*</span> = Required Information</p>}
             {fieldError && <p className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{fieldError}</p>}
+            {editing ? (
+              <>
             <div className="grid grid-cols-1 gap-x-12 lg:grid-cols-2">
               <div>
                 <DetailCell label="Unit Name">{unit.unitCode || ""}</DetailCell>
@@ -760,6 +774,9 @@ export default function UnitEditPage() {
                 <DetailCell label="Non PLC" onEdit={pencil?.("unit-non-plc")}>
                   {editing ? <Input id="unit-non-plc" className={inputClass} maxLength={255} value={form.nonPlc} onChange={(event) => update("nonPlc", event.target.value)} /> : form.nonPlc}
                 </DetailCell>
+                <DetailCell label="GST (%)" onEdit={pencil?.("unit-gst")}>
+                  {editing ? <Input id="unit-gst" className={inputClass} inputMode="decimal" value={form.gst} onChange={(event) => update("gst", event.target.value)} /> : `${Number(form.gst || 0).toFixed(2)}%`}
+                </DetailCell>
                 <DetailCell label="Base Price" onEdit={pencil?.("unit-price")}>
                   {editing ? <CurrencyInput id="unit-price" className={inputClass} step="any" value={form.price} onChange={(event) => update("price", event.target.value)} /> : form.price}
                 </DetailCell>
@@ -788,6 +805,13 @@ export default function UnitEditPage() {
                 ) : formatDateTime(unit.updatedAt)}
               </DetailCell>
             </div>
+              </>
+            ) : (
+              <AssignedLayoutDetail
+                objectName="Unit"
+                data={{ ...unit, ...(unit.customFields || {}) }}
+              />
+            )}
             {editing && (
               <div className="mt-6 flex justify-center gap-3">
                 <Button variant="outline" className="h-9 rounded-full border-slate-300 px-5" onClick={cancelEdit} disabled={isSaving}>Cancel</Button>

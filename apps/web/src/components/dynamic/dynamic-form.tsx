@@ -6,12 +6,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { FieldRenderer, FieldDefinition } from "./field-renderer";
 import { Save, X } from "lucide-react";
+import { layoutSectionsForForm } from "@dct-crm/shared";
 
 interface DynamicFormProps {
   fields: FieldDefinition[];
   layout?: {
     name: string;
-    sections: { name: string; fields: string[] }[];
+    sections: unknown;
   };
   initialData?: Record<string, any>;
   onSubmit: (data: Record<string, any>) => Promise<void>;
@@ -47,35 +48,21 @@ export function DynamicForm({
     (f) => f.editable !== false && !f.isSystemField && f.name !== "id" && f.name !== "record_number" && f.name !== "created_by" && f.name !== "created_at" && f.name !== "updated_at" && f.name !== "is_active"
   );
 
-  let parsedSections: { name: string; fields: string[] }[] = [];
-  if (layout?.sections) {
-    if (Array.isArray(layout.sections)) {
-      parsedSections = layout.sections;
-    } else if (typeof layout.sections === "string") {
-      try {
-        const parsed = JSON.parse(layout.sections);
-        if (Array.isArray(parsed)) {
-          parsedSections = parsed;
-        }
-      } catch (e) {
-        console.warn("Failed to parse layout sections:", e);
-      }
-    }
-  }
-
-  const fieldNamesInLayout = new Set(parsedSections.flatMap((s) => s.fields));
-  const missingEditable = editableFields.filter((f) => !fieldNamesInLayout.has(f.name));
-
-  if (parsedSections.length > 0 && missingEditable.length > 0) {
-    parsedSections = [
-      ...parsedSections,
-      { name: "Additional Fields", fields: missingEditable.map((f) => f.name) },
-    ];
-  }
+  const parsedSections = layout
+    ? layoutSectionsForForm(layout.sections, layout.name).filter((section) => section.showOnEdit)
+    : [];
 
   const sections = parsedSections.length > 0
     ? parsedSections
-    : [{ name: "Details", fields: editableFields.map((f) => f.name) }];
+    : [{
+        name: "Details",
+        fields: editableFields.map((f) => f.name),
+        columns: 2 as const,
+        showOnEdit: true,
+        showOnDetail: true,
+        readOnly: {},
+        required: {},
+      }];
 
   const handleChange = (fieldName: string, value: any) => {
     setFormData((prev) => ({ ...prev, [fieldName]: value }));
@@ -91,7 +78,12 @@ export function DynamicForm({
   const validate = (): boolean => {
     const newErrors: Record<string, string> = {};
 
-    for (const field of editableFields) {
+    const fieldsOnForm = sections.flatMap((section) =>
+      section.fields
+        .map((name) => fields.find((field) => field.name === name))
+        .filter((field): field is FieldDefinition => field !== undefined && field.editable !== false && !section.readOnly[field.name]),
+    );
+    for (const field of fieldsOnForm) {
       const value = formData[field.name];
       if (field.required && (value === undefined || value === null || value === "")) {
         newErrors[field.name] = `${field.label} is required`;
@@ -179,10 +171,14 @@ export function DynamicForm({
   const getFieldByName = (name: string) =>
     fields.find((f) => f.name === name);
 
-  const renderSection = (section: { name: string; fields: string[] }) => {
+  const renderSection = (section: typeof sections[number]) => {
     const sectionFields = section.fields
       .map(getFieldByName)
-      .filter((f): f is FieldDefinition => !!f && !f.isSystemField && f.editable !== false);
+      .filter((f): f is FieldDefinition => !!f && !f.isSystemField && f.editable !== false)
+      .map((field) => ({
+        ...field,
+        required: section.required[field.name] || field.required,
+      }));
 
     if (sectionFields.length === 0) return null;
 
@@ -191,7 +187,7 @@ export function DynamicForm({
         <h3 className="text-sm font-medium text-muted-foreground">
           {section.name}
         </h3>
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className={section.columns === 1 ? "grid gap-4" : "grid gap-4 md:grid-cols-2"}>
           {sectionFields.map((field) => (
             <div
               key={field.id}
@@ -203,6 +199,7 @@ export function DynamicForm({
                 field={field}
                 value={formData[field.name]}
                 onChange={(val) => handleChange(field.name, val)}
+                disabled={section.readOnly[field.name] === true}
                 error={errors[field.name]}
                 lookupSearchFn={
                   lookupSearchFn

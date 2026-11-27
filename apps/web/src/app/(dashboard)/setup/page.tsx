@@ -54,6 +54,7 @@ const groups = [
     description: "Shape CRM data and user experiences.",
     items: [
       { label: "Round Robins", href: "/setup/customization/rrqueues", icon: GitBranch },
+      { label: "Payment Plans", href: "/setup/customization/payment-plans", icon: ClipboardList },
       { label: "Object Manager", href: "/admin/object-manager", icon: Boxes },
     ],
   },

@@ -495,37 +495,36 @@ router.post('/', authorize('SiteVisit', 'create'), async (req: AuthRequest, res:
   }
 });
 
-router.put('/:id', authorize('SiteVisit', 'edit'), async (req: AuthRequest, res: Response) => {
-  try {
+export async function updateSiteVisitRecord(req: AuthRequest, id: string, input: unknown) {
     const tenantId = req.tenantId!;
     const { id: userId } = req.user!;
 
     const existing = await prisma.siteVisit.findFirst({
-      where: { id: req.params.id, tenantId },
+      where: { id, tenantId },
       include: {
         lead: { select: { id: true, status: true, source: true, leadSubSource: true, rating: true } },
       },
     });
 
     if (!existing) {
-      return res.status(404).json({ success: false, error: 'Site visit not found' });
+      return { status: 404 as const, error: 'Site visit not found' };
     }
     if (!(await canAccessSiteVisit(req.user!, existing))) {
-      return res.status(403).json({ success: false, error: 'You do not have access to this site visit' });
+      return { status: 403 as const, error: 'You do not have access to this site visit' };
     }
     if (existing.status !== 'SCHEDULED') {
-      return res.status(400).json({ success: false, error: 'Historical site visits cannot be edited' });
+      return { status: 400 as const, error: 'Historical site visits cannot be edited' };
     }
 
-    const data = updateSiteVisitSchema.parse(req.body);
+    const data = updateSiteVisitSchema.parse(input);
     if (data.scheduledAt) {
       const scheduledDate = new Date(data.scheduledAt);
       if (Number.isNaN(scheduledDate.getTime()) || scheduledDate.getTime() <= Date.now()) {
-        return res.status(400).json({ success: false, error: SITE_VISIT_FUTURE_TIME_ERROR });
+        return { status: 400 as const, error: SITE_VISIT_FUTURE_TIME_ERROR };
       }
     }
     if (data.visitType && !(SITE_VISIT_TYPE_OPTIONS as readonly string[]).includes(data.visitType)) {
-      return res.status(400).json({ success: false, error: 'Site visit type is required' });
+      return { status: 400 as const, error: 'Site visit type is required' };
     }
     if (data.customFields) {
       await prisma.$transaction((tx) =>
@@ -538,7 +537,7 @@ router.put('/:id', authorize('SiteVisit', 'edit'), async (req: AuthRequest, res:
         false,
       );
       if (customFieldError) {
-        return res.status(400).json({ success: false, error: customFieldError });
+        return { status: 400 as const, error: customFieldError };
       }
       const storedCustomFields = existing.customFields;
       data.customFields = {
@@ -549,13 +548,13 @@ router.put('/:id', authorize('SiteVisit', 'edit'), async (req: AuthRequest, res:
       };
     }
     if (data.status === 'COMPLETED') {
-      return res.status(400).json({ success: false, error: 'Use the completion action to complete a site visit.' });
+      return { status: 400 as const, error: 'Use the completion action to complete a site visit.' };
     }
     if (data.status === 'CANCELLED') {
-      return res.status(400).json({ success: false, error: 'Use the cancel action to cancel a site visit.' });
+      return { status: 400 as const, error: 'Use the cancel action to cancel a site visit.' };
     }
     if (data.leadId && data.leadId !== existing.leadId && !(await canAccessLeadId(req.user!, data.leadId))) {
-      return res.status(403).json({ success: false, error: 'You do not have access to the linked lead' });
+      return { status: 403 as const, error: 'You do not have access to the linked lead' };
     }
 
     const updateData: Record<string, unknown> = { ...data };
@@ -571,7 +570,7 @@ router.put('/:id', authorize('SiteVisit', 'edit'), async (req: AuthRequest, res:
 
     const siteVisit = await prisma.$transaction(async (tx) => {
       const updated = await tx.siteVisit.update({
-        where: { id: req.params.id },
+        where: { id },
         data: updateData,
       });
 
@@ -652,7 +651,7 @@ router.put('/:id', authorize('SiteVisit', 'edit'), async (req: AuthRequest, res:
       }
 
       return tx.siteVisit.findUniqueOrThrow({
-        where: { id: req.params.id },
+        where: { id },
         include: {
           project: { select: { id: true, name: true } },
           assignee: { select: { id: true, firstName: true, lastName: true } },
@@ -660,10 +659,14 @@ router.put('/:id', authorize('SiteVisit', 'edit'), async (req: AuthRequest, res:
       });
     });
 
-    res.json({
-      success: true,
-      data: presentSiteVisitStatus(siteVisit, Boolean(data.scheduledAt)),
-    });
+    return { status: 200 as const, data: presentSiteVisitStatus(siteVisit, Boolean(data.scheduledAt)) };
+}
+
+router.put('/:id', authorize('SiteVisit', 'edit'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await updateSiteVisitRecord(req, req.params.id, req.body);
+    if (result.status !== 200) return res.status(result.status).json({ success: false, error: result.error });
+    return res.json({ success: true, data: result.data });
   } catch (error: any) {
     if (error.name === 'ZodError') {
       return res.status(400).json({ success: false, error: error.errors[0].message });

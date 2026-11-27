@@ -7,6 +7,9 @@ export type UserImportRowResult = {
   index: number;
   status: 'success' | 'failed';
   error?: string;
+  id?: string;
+  action?: string;
+  safeToRetry?: boolean;
 };
 
 export function validateUserImportRow(
@@ -52,7 +55,7 @@ export async function importUserRows(input: {
     if ('error' in parsed) {
       const error = `Import failed on row ${index + 2}: ${parsed.error}`;
       importErrors.push({ index, error });
-      rowResults.push({ index, status: 'failed', error });
+      rowResults.push({ index, status: 'failed', error, safeToRetry: true });
       continue;
     }
     try {
@@ -79,7 +82,7 @@ export async function importUserRows(input: {
         },
       });
       importedCount += 1;
-      rowResults.push({ index, status: 'success' });
+      rowResults.push({ index, status: 'success', id: user.id, action: 'CREATE' });
     } catch (error: any) {
       const duplicate = error?.code === 'P2002';
       const errorMessage = duplicate

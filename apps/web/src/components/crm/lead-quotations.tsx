@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { Building2, Check, CreditCard, Download, Eye, FileText, Loader2, MapPinned, Plus, Printer, UserRound } from "lucide-react";
 import { calculateQuotationPricing, INDIAN_STATES, ORGANIZATION_TYPES, PAN_PATTERN, quotationDueLabel, quotationPropertyFields, quotationScheduleAmounts } from "@dct-crm/shared";
-import { bookingApi, quotationApi, projectApi, projectLayoutQuotationApi } from "@/lib/api";
+import { bookingApi, quotationApi, projectApi, projectLayoutQuotationApi, paymentPlanApi } from "@/lib/api";
 import { readBookingFormDraft, removeBookingFormDraft, saveBookingFormDraft } from "@/lib/booking-form-draft";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -80,6 +80,8 @@ interface Unit {
   area?: number | null;
   price?: number | null;
   status: string;
+  gst?: number | null;
+  plc?: string | null;
 }
 
 const emptyDrill: QuoteDrillSelection = { propertyType: "", tower: "", floor: null, config: "" };
@@ -100,11 +102,18 @@ interface Installment {
   percentage: number;
   dueMonths?: number;
   dueDays?: number;
+  description?: string | null;
 }
 
 interface PaymentPlan {
   name: string;
   installments: Installment[];
+}
+
+interface ConfiguredPaymentPlan extends PaymentPlan {
+  id: string;
+  description?: string | null;
+  isDefault?: boolean;
 }
 
 interface EditableInstallment {
@@ -130,6 +139,8 @@ export interface Quotation {
   basePrice: number;
   plcAmount: number;
   discountAmount: number;
+  gstPercent?: number;
+  gstAmount?: number;
   totalPrice: number;
   paymentPlanName: string;
   paymentPlan: PaymentPlan;
@@ -303,23 +314,6 @@ const APPLICANT_FIELDS: { name: ApplicantTextField; label: string; type?: string
 
 const salutationOptions = ["Mr.", "Mrs.", "Ms.", "Dr.", "Other"];
 
-const PAYMENT_PLANS: PaymentPlan[] = [
-  {
-    name: "10% Booking + 90% Registration",
-    installments: [
-      { milestone: "On confirmation", percentage: 10, dueDays: 0 },
-      { milestone: "On registration", percentage: 90, dueDays: 30 },
-    ],
-  },
-  {
-    name: "10% Booking + 40% Agreement + 50% Possession",
-    installments: [
-      { milestone: "On confirmation", percentage: 10, dueDays: 0 },
-      { milestone: "On agreement", percentage: 40, dueDays: 30 },
-      { milestone: "On possession", percentage: 50, dueDays: 180 },
-    ],
-  },
-];
 const CUSTOM_PLAN_VALUE = "__CUSTOM_PAYMENT_PLAN__";
 
 const formatCurrency = (amount: number) =>
@@ -418,7 +412,10 @@ export function LeadQuotations({
   const [pricePerSqFt, setPricePerSqFt] = React.useState("");
   const [plcPerSqFt, setPlcPerSqFt] = React.useState("0");
   const [discountPerSqFtInput, setDiscountPerSqFtInput] = React.useState("0");
-  const [paymentPlanName, setPaymentPlanName] = React.useState(PAYMENT_PLANS[0].name);
+  const [paymentPlanName, setPaymentPlanName] = React.useState("");
+  const [configuredPlans, setConfiguredPlans] = React.useState<ConfiguredPaymentPlan[]>([]);
+  const [plansLoading, setPlansLoading] = React.useState(false);
+  const [plansError, setPlansError] = React.useState("");
   const [customPlanName, setCustomPlanName] = React.useState("Custom payment plan");
   const [customInstallments, setCustomInstallments] = React.useState<EditableInstallment[]>(defaultCustomInstallments);
   const customInstallmentCounter = React.useRef(2);
@@ -453,7 +450,8 @@ export function LeadQuotations({
   const customPlanTotalExact = Math.round(customPlanTotal * 100) / 100 === 100;
   const customPlanTotalMessage = `Total installment percentage must equal 100%. Current total: ${formatShare(customPlanTotal)}%.`;
   const customPlanNameError = customPlanName.trim() ? "" : "Custom plan name is required.";
-  const selectedPlan = paymentPlanName === CUSTOM_PLAN_VALUE
+  const configuredPlan = configuredPlans.find((plan) => plan.name === paymentPlanName);
+  const selectedPlan: PaymentPlan = paymentPlanName === CUSTOM_PLAN_VALUE
     ? {
         name: customPlanName.trim() || "Custom payment plan",
         installments: customInstallments.map(({ milestone, percentage, dueDays }) => ({
@@ -462,15 +460,15 @@ export function LeadQuotations({
           dueDays,
         })),
       }
-    : PAYMENT_PLANS.find((plan) => plan.name === paymentPlanName) || PAYMENT_PLANS[0];
-  const paymentPlanValid = paymentPlanName !== CUSTOM_PLAN_VALUE || (
+    : configuredPlan || { name: "", installments: [] };
+  const paymentPlanValid = paymentPlanName === CUSTOM_PLAN_VALUE ? (
     !customPlanNameError &&
     customPlanName.trim().length <= 120 &&
     customInstallments.length > 0 &&
     customInstallments.length <= 12 &&
     customInstallmentErrors.every((errors) => !errors.milestone && !errors.percentage && !errors.dueDays) &&
     customPlanTotalExact
-  );
+  ) : Boolean(configuredPlan && configuredPlan.installments.length > 0);
   const area = Number(selectedUnit?.area || 0);
   const baseRate = Number(pricePerSqFt || 0);
   const plcRate = Number(plcPerSqFt || 0);
@@ -480,6 +478,7 @@ export function LeadQuotations({
     baseRate,
     plcPerSqFt: plcRate,
     discountPerSqFt: discountRate,
+    gstPercent: selectedUnit?.gst ?? 0,
   });
   const {
     basePrice,
@@ -488,6 +487,9 @@ export function LeadQuotations({
     originalTotalAmount,
     discountAmount: discount,
     finalRate,
+    amountBeforeGst,
+    gstPercent,
+    gstAmount,
     totalPrice,
   } = pricing;
   const hasValidLeadEmail = typeof lead.email === "string" &&
@@ -572,7 +574,7 @@ export function LeadQuotations({
         !applicant.dateOfBirth && `${label} date of birth`,
         !applicant.nationality.trim() && `${label} nationality`,
         !applicant.aadhaarNumber.trim() && `${label} Aadhaar number`,
-        !PAN_PATTERN.test(applicant.panNumber.trim()) && `${label} PAN number`,
+        !PAN_PATTERN.test(applicant.panNumber.trim()) && `${label} PAN number|${applicant.panNumber.trim() ? "is invalid. Use 5 letters, 4 digits and 1 letter, e.g. ABCDE1234F." : "is required."}`,
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(applicant.email.trim()) && `${label} email`,
         applicant.mobileNumber.trim().length < 7 && `${label} mobile number`,
         !applicant.maritalStatus && `${label} marital status`,
@@ -587,7 +589,7 @@ export function LeadQuotations({
     if (missingSelect.length > 0) {
       toast({
         title: "Complete the required applicant fields",
-        description: `${missingSelect[0]} is required.`,
+        description: String(missingSelect[0]).includes("|") ? String(missingSelect[0]).replace("|", " ") : `${missingSelect[0]} is required.`,
         variant: "destructive",
       });
       return;
@@ -1031,6 +1033,9 @@ export function LeadQuotations({
       setSelectedUnitId(unit.id);
       const unitArea = Number(unit.area || 0);
       setPricePerSqFt(unitArea > 0 && unit.price != null ? String(unit.price / unitArea) : "");
+      // A numeric PLC stored on the unit (per sq ft) pre-fills the quotation; it stays editable.
+      const unitPlc = Number(unit.plc);
+      setPlcPerSqFt(unit.plc && Number.isFinite(unitPlc) && unitPlc > 0 ? String(unitPlc) : "0");
     }
     requestAnimationFrame(() => {
       if (scroller) scroller.scrollTop = scrollTop;
@@ -1043,13 +1048,45 @@ export function LeadQuotations({
     setSelectedUnitId("");
     setPlcPerSqFt("0");
     setDiscountPerSqFtInput("0");
-    setPaymentPlanName(PAYMENT_PLANS[0].name);
+    setPaymentPlanName("");
     setCustomPlanName("Custom payment plan");
     setCustomInstallments(defaultCustomInstallments());
     customInstallmentCounter.current = 2;
     setTerms("");
     setBuilderOpen(true);
+    void loadConfiguredPlans(true);
   };
+
+  const loadConfiguredPlans = React.useCallback(async (resetSelection: boolean) => {
+    try {
+      setPlansLoading(true);
+      const response = await paymentPlanApi.available();
+      const plans: ConfiguredPaymentPlan[] = Array.isArray(response.data.data) ? response.data.data : [];
+      setConfiguredPlans(plans);
+      setPlansError("");
+      setPaymentPlanName((current) => {
+        if (current === CUSTOM_PLAN_VALUE) return current;
+        if (!resetSelection && plans.some((plan) => plan.name === current)) return current;
+        return (plans.find((plan) => plan.isDefault) || plans[0])?.name ?? CUSTOM_PLAN_VALUE;
+      });
+    } catch (error: any) {
+      setConfiguredPlans([]);
+      setPlansError(error?.response?.data?.error || "Unable to load payment plans.");
+    } finally {
+      setPlansLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!builderOpen) return;
+    const refresh = () => { if (document.visibilityState === "visible") void loadConfiguredPlans(false); };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [builderOpen, loadConfiguredPlans]);
 
   const showPreview = (event: React.FormEvent) => {
     event.preventDefault();
@@ -1106,6 +1143,7 @@ export function LeadQuotations({
         plcPerSqFt: plcRate,
         discountPerSqFt: discountRate,
         paymentPlan: selectedPlan,
+        ...(paymentPlanName !== CUSTOM_PLAN_VALUE && configuredPlan ? { paymentPlanId: configuredPlan.id } : {}),
         terms: terms.trim() || undefined,
       });
       const quotation = response.data.data as Quotation;
@@ -1953,7 +1991,7 @@ export function LeadQuotations({
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="quote-rate">Price / sq ft *</Label>
-                    <CurrencyInput id="quote-rate" className="h-11" min="0.01" step="0.01" required value={pricePerSqFt} onChange={(event) => setPricePerSqFt(event.target.value)} />
+                    <CurrencyInput id="quote-rate" className="h-11" min="0.01" step="any" required value={pricePerSqFt} onChange={(event) => setPricePerSqFt(event.target.value)} />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="quote-plc">PLC / other charges (₹ / sq ft)</Label>
@@ -1973,7 +2011,12 @@ export function LeadQuotations({
                       Final rate {formatCurrencyWithPaise(finalRate)} / sq ft · Original total {formatCurrency(originalTotalAmount)} · Total discount {formatCurrency(discount)}
                     </p>
                   </div>
-                  <p className="text-2xl font-semibold tracking-tight">{formatCurrency(totalPrice)}</p>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-300">
+                      Before GST {formatCurrency(amountBeforeGst)} · GST {gstPercent}% {formatCurrency(gstAmount)} (from unit)
+                    </p>
+                    <p className="text-2xl font-semibold tracking-tight">{formatCurrency(totalPrice)}</p>
+                  </div>
                 </div>
               </section>
             )}
@@ -1987,12 +2030,17 @@ export function LeadQuotations({
                     <p className="text-xs text-slate-500">Installment percentages total 100%</p>
                   </div>
                 </div>
+                {plansLoading && configuredPlans.length === 0 && <p className="text-xs text-slate-500">Loading payment plans...</p>}
+                {plansError && <p role="alert" className="text-xs text-rose-700">{plansError}</p>}
+                {!plansLoading && !plansError && configuredPlans.length === 0 && (
+                  <p className="text-xs text-slate-500">No payment plans are configured for your company. Ask an administrator to add plans under Setup → Payment Plans, or build your own below.</p>
+                )}
                 <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {PAYMENT_PLANS.map((plan) => {
+                  {configuredPlans.map((plan) => {
                     const active = paymentPlanName === plan.name;
                     return (
                       <button
-                        key={plan.name}
+                        key={plan.id}
                         type="button"
                         aria-pressed={active}
                         onClick={() => setPaymentPlanName(plan.name)}
@@ -2029,6 +2077,29 @@ export function LeadQuotations({
                     <span className="mt-2 block text-xs text-slate-500">Customize milestones, percentages, and payment timing.</span>
                   </button>
                 </div>
+                {configuredPlan && paymentPlanName !== CUSTOM_PLAN_VALUE && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
+                    {configuredPlan.description && <p className="mb-2 text-xs text-slate-500">{configuredPlan.description}</p>}
+                    <div className="divide-y">
+                      {quotationScheduleAmounts(totalPrice, configuredPlan.installments.map((item) => item.percentage)).map((amount, index) => {
+                        const installment = configuredPlan.installments[index];
+                        return (
+                          <div key={`${installment.milestone}-${index}`} className="flex justify-between gap-3 py-1.5">
+                            <span>
+                              {installment.milestone} ({formatShare(installment.percentage)}%)
+                              {installment.description && <span className="block text-xs text-slate-500">{installment.description}</span>}
+                            </span>
+                            <span className="font-medium">{formatCurrency(amount)}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="mt-1 flex justify-between border-t pt-2 font-semibold">
+                      <span>Total ({formatShare(configuredPlan.installments.reduce((sum, item) => sum + item.percentage, 0))}%)</span>
+                      <span>{formatCurrency(quotationScheduleAmounts(totalPrice, configuredPlan.installments.map((item) => item.percentage)).reduce((sum, amount) => sum + amount, 0))}</span>
+                    </div>
+                  </div>
+                )}
                 {paymentPlanName === CUSTOM_PLAN_VALUE && (
                   <div className="space-y-3 rounded-xl border border-indigo-100 bg-indigo-50/50 p-3">
                     <div className="space-y-2">
@@ -2195,8 +2266,13 @@ export function LeadQuotations({
               <div className="flex justify-between"><span>Original total amount</span><span>{formatCurrency(originalTotalAmount)}</span></div>
               <div className="flex justify-between"><span>Discount ({formatCurrencyWithPaise(discountRate)} / sq ft)</span><span>-{formatCurrency(discount)}</span></div>
               <div className="flex justify-between"><span>Final rate after discount</span><span>{formatCurrencyWithPaise(finalRate)} / sq ft</span></div>
+              <div className="flex justify-between"><span>Amount before GST</span><span>{formatCurrency(amountBeforeGst)}</span></div>
+              <div className="flex justify-between"><span>GST percentage</span><span>{gstPercent}%</span></div>
+              <div className="flex justify-between"><span>GST amount</span><span>{formatCurrency(gstAmount)}</span></div>
               <div className="flex justify-between border-t pt-2 text-base font-semibold"><span>Final payable amount</span><span>{formatCurrency(totalPrice)}</span></div>
-              <p className="pt-2 text-xs text-muted-foreground">Taxes are not configured and are not included in this quotation.</p>
+              {gstPercent > 0
+                ? <p className="pt-2 text-xs text-muted-foreground">GST is calculated on the amount after discount and is included in the final payable amount.</p>
+                : <p className="pt-2 text-xs text-muted-foreground">Taxes are not configured and are not included in this quotation.</p>}
             </div>
             <div>
               <h3 className="font-semibold">Payment plan: {selectedPlan.name}</h3>

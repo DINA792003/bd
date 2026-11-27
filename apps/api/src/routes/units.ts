@@ -20,6 +20,7 @@ const customFieldsSchema = z.record(
 const optionalText = (max: number) => z.union([z.string().max(max), z.literal(''), z.null()]).optional();
 const optionalId = z.union([z.string().min(1), z.literal(''), z.null()]).optional();
 const optionalWholeNumber = z.union([z.number().int().min(0), z.null()]).optional();
+const roundGst = (value: number | null) => (value == null ? 0 : Math.round(value * 100) / 100);
 const selectableUnitStatuses = ['AVAILABLE', 'RESERVED', 'BOOKED'] as const;
 
 const recordFields = {
@@ -29,6 +30,7 @@ const recordFields = {
   msp: optionalText(255),
   plc: optionalText(255),
   nonPlc: optionalText(255),
+  gst: z.union([z.number().min(0).max(100), z.null()]).optional(),
   registrationDate: z.union([z.string().max(40), z.literal(''), z.null()]).optional(),
   ownerId: optionalId,
   customerLeadId: optionalId,
@@ -381,6 +383,7 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
       minimumBookingAmount: data.minimumBookingAmount ?? null,
       msp: blankToNull(data.msp),
       nonPlc: blankToNull(data.nonPlc),
+      gst: roundGst(data.gst ?? null),
       bookingLeadId: blankToNull(data.bookingLeadId),
       opportunityLeadId: blankToNull(data.opportunityLeadId),
       ownerId: blankToNull(data.ownerId),
@@ -418,6 +421,7 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
           ...(data.msp !== undefined ? { msp: blankToNull(data.msp) } : {}),
           ...(data.plc !== undefined ? { plc: blankToNull(data.plc) } : {}),
           ...(data.nonPlc !== undefined ? { nonPlc: blankToNull(data.nonPlc) } : {}),
+          ...(data.gst !== undefined ? { gst: roundGst(data.gst) } : {}),
           ...(data.registrationDate !== undefined ? { registrationDate } : {}),
           ...(data.ownerId !== undefined ? { ownerId: blankToNull(data.ownerId) } : {}),
           ...(data.customerLeadId !== undefined ? { customerLeadId: blankToNull(data.customerLeadId) } : {}),
@@ -451,20 +455,17 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
   }
 });
 
-router.put('/:id', authenticate, authorize('Unit', 'edit'), async (req: AuthRequest, res: Response) => {
-  try {
-    const { tenantId, id: userId } = req.user!;
-    const { id } = req.params;
-    const data = updateUnitSchema.parse(req.body);
+export async function updateUnitRecord(tenantId: string, userId: string, id: string, input: unknown) {
+    const data = updateUnitSchema.parse(input);
 
     const existing = await prisma.unit.findFirst({ where: { id, tenantId } });
     if (!existing) {
-      return res.status(404).json({ success: false, error: 'Unit not found' });
+      return { status: 404 as const, error: 'Unit not found' };
     }
 
     const registrationDate = data.registrationDate !== undefined ? parseRegistrationDate(data.registrationDate) : undefined;
     if (registrationDate === undefined && data.registrationDate !== undefined) {
-      return res.status(400).json({ success: false, error: 'Registration date is not a valid date' });
+      return { status: 400 as const, error: 'Registration date is not a valid date' };
     }
     const nextProjectId = data.projectId ?? existing.projectId;
     const relationMessage = await relationError(tenantId, {
@@ -475,7 +476,7 @@ router.put('/:id', authenticate, authorize('Unit', 'edit'), async (req: AuthRequ
       opportunityLeadId: data.opportunityLeadId !== undefined ? blankToNull(data.opportunityLeadId) : undefined,
     });
     if (relationMessage) {
-      return res.status(400).json({ success: false, error: relationMessage });
+      return { status: 400 as const, error: relationMessage };
     }
 
     if (data.number !== undefined || data.block !== undefined || data.floor !== undefined || data.type !== undefined || data.projectId !== undefined) {
@@ -500,10 +501,7 @@ router.put('/:id', authenticate, authorize('Unit', 'edit'), async (req: AuthRequ
         }),
       });
       if (duplicate) {
-        return res.status(409).json({
-          success: false,
-          error: duplicateUnitNumberError(nextType, projectRecord?.projectType),
-        });
+        return { status: 409 as const, error: duplicateUnitNumberError(nextType, projectRecord?.projectType) };
       }
     }
 
@@ -535,6 +533,7 @@ router.put('/:id', authenticate, authorize('Unit', 'edit'), async (req: AuthRequ
           ...(data.msp !== undefined ? { msp: blankToNull(data.msp) } : {}),
           ...(data.plc !== undefined ? { plc: blankToNull(data.plc) } : {}),
           ...(data.nonPlc !== undefined ? { nonPlc: blankToNull(data.nonPlc) } : {}),
+          ...(data.gst !== undefined ? { gst: roundGst(data.gst) } : {}),
           ...(data.registrationDate !== undefined ? { registrationDate } : {}),
           ...(data.ownerId !== undefined ? { ownerId: blankToNull(data.ownerId) } : {}),
           ...(data.customerLeadId !== undefined ? { customerLeadId: blankToNull(data.customerLeadId) } : {}),
@@ -554,6 +553,7 @@ router.put('/:id', authenticate, authorize('Unit', 'edit'), async (req: AuthRequ
               minimumBookingAmount: data.minimumBookingAmount !== undefined ? data.minimumBookingAmount : existing.minimumBookingAmount,
               msp: data.msp !== undefined ? blankToNull(data.msp) : existing.msp,
               nonPlc: data.nonPlc !== undefined ? blankToNull(data.nonPlc) : existing.nonPlc,
+              gst: data.gst !== undefined ? roundGst(data.gst) : existing.gst,
               bookingLeadId: data.bookingLeadId !== undefined ? blankToNull(data.bookingLeadId) : existing.bookingLeadId,
               opportunityLeadId: data.opportunityLeadId !== undefined ? blankToNull(data.opportunityLeadId) : existing.opportunityLeadId,
               ownerId: data.ownerId !== undefined ? blankToNull(data.ownerId) : existing.ownerId,
@@ -589,7 +589,14 @@ router.put('/:id', authenticate, authorize('Unit', 'edit'), async (req: AuthRequ
 
     await auditLog(tenantId, userId, 'UPDATE', 'Unit', id, null, data);
 
-    res.json({ success: true, data: presentUnit(unit) });
+    return { status: 200 as const, data: presentUnit(unit) };
+}
+
+router.put('/:id', authenticate, authorize('Unit', 'edit'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await updateUnitRecord(req.user!.tenantId, req.user!.id, req.params.id, req.body);
+    if (result.status !== 200) return res.status(result.status).json({ success: false, error: result.error });
+    return res.json({ success: true, data: result.data });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ success: false, error: 'Validation failed', details: error.errors });

@@ -1,0 +1,402 @@
+import * as React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import DataOperationPage from "./data-operation-page";
+
+const mocks = vi.hoisted(() => ({
+  toast: vi.fn(),
+  list: vi.fn(),
+  fields: vi.fn(),
+  importData: vi.fn(),
+  updateData: vi.fn(),
+}));
+
+vi.mock("@/contexts/auth-context", () => ({
+  useAuth: () => ({
+    hasEffectivePermission: () => true,
+    hasFullAccess: true,
+    isAdmin: false,
+    isSuperAdmin: false,
+  }),
+}));
+
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock("@/lib/api", () => ({
+  objectDefinitionApi: { list: mocks.list, fields: mocks.fields },
+  dataAdministrationApi: { import: mocks.importData, update: mocks.updateData },
+}));
+
+describe("Data import batch settings", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Project", label: "Project" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "name", label: "Name" }] } });
+    mocks.importData.mockImplementation(async (_object: string, _fields: string[], csv: string) => {
+      const count = csv.split("\n").length - 1;
+      return { data: { success: true, data: { count, rowResults: Array.from({ length: count }, (_, index) => ({ index, status: "success" })) } } };
+    });
+  });
+
+  it("allows clearing and retyping settings, validates limits, and uses the selected batch size", async () => {
+    render(<DataOperationPage mode="import" />);
+
+    await screen.findByPlaceholderText("Select an object");
+    const object = screen.getByLabelText("Object");
+    fireEvent.focus(object);
+    fireEvent.click(await screen.findByRole("button", { name: /Project/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), {
+      target: { value: "Name\nOne\nTwo\nThree" },
+    });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+
+    const batch = screen.getByLabelText("Batch size");
+    const threads = screen.getByLabelText("Threads");
+    fireEvent.change(batch, { target: { value: "" } });
+    expect(batch).toHaveValue(null);
+    expect(run).toBeDisabled();
+    fireEvent.change(batch, { target: { value: "2" } });
+    expect(batch).toHaveValue(2);
+    fireEvent.change(threads, { target: { value: "" } });
+    expect(threads).toHaveValue(null);
+    expect(run).toBeDisabled();
+    fireEvent.change(threads, { target: { value: "11" } });
+    expect(screen.getByText("Enter a whole number from 1 to 10.")).toBeInTheDocument();
+    expect(run).toBeDisabled();
+    fireEvent.change(threads, { target: { value: "1" } });
+    expect(run).toBeEnabled();
+
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledTimes(2));
+    expect(mocks.importData.mock.calls.map((call) => call[2])).toEqual([
+      "name\nOne\nTwo",
+      "name\nThree",
+    ]);
+  });
+
+  it("rejects fractional and out-of-range batch sizes without replacing the input", async () => {
+    render(<DataOperationPage mode="import" />);
+    await screen.findByPlaceholderText("Select an object");
+    const batch = screen.getByLabelText("Batch size");
+    fireEvent.change(batch, { target: { value: "1001" } });
+    expect(batch).toHaveValue(1001);
+    expect(screen.getByText("Enter a whole number from 1 to 1000.")).toBeInTheDocument();
+    fireEvent.change(batch, { target: { value: "1.5" } });
+    expect(batch).toHaveValue(1.5);
+    expect(batch).toHaveAttribute("aria-invalid", "true");
+    fireEvent.change(batch, { target: { value: "200" } });
+    expect(batch).toHaveAttribute("aria-invalid", "false");
+  });
+
+  it("shows queued and processing rows only after running, then individual results and filters", async () => {
+    let finishFirst!: (value: unknown) => void;
+    let finishSecond!: (value: unknown) => void;
+    mocks.importData
+      .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve; }));
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Project/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nOne\nTwo" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Batch size"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Threads"), { target: { value: "1" } });
+    const grid = screen.getByLabelText("CSV data preview rows");
+    expect(within(grid).queryByText("Queued")).not.toBeInTheDocument();
+    fireEvent.click(run);
+    await waitFor(() => expect(within(grid).getByText("Processing")).toBeInTheDocument());
+    expect(within(grid).getByText("Queued")).toBeInTheDocument();
+    expect(screen.getByLabelText("Paste CSV data")).toBeDisabled();
+
+    await act(async () => finishFirst({ data: { success: true, data: { count: 1, rowResults: [{ index: 0, status: "success", id: "record-1", action: "Created" }] } } }));
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledTimes(2));
+    expect(within(grid).getByText("Succeeded")).toBeInTheDocument();
+    expect(within(grid).getByText("record-1")).toBeInTheDocument();
+    expect(within(grid).getByText("Processing")).toBeInTheDocument();
+    await act(async () => finishSecond({ data: { success: false, error: "Required field missing: Company", data: { count: 0, rowResults: [{ index: 0, status: "failed", error: "Required field missing: Company" }] } } }));
+    await waitFor(() => expect(within(grid).getByText("Required field missing: Company")).toBeInTheDocument());
+    expect(within(grid).getByText("Failed")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("1 Succeeded"));
+    expect(within(grid).queryByText("One")).not.toBeInTheDocument();
+    expect(within(grid).getByText("Two")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nNew" } });
+    await waitFor(() => expect(within(grid).getByText("New")).toBeInTheDocument());
+    expect(within(grid).queryByText("Failed")).not.toBeInTheDocument();
+  });
+
+  it("shows a request-level missing field error on each submitted row", async () => {
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "name", label: "Name" }, { name: "company", label: "Company", required: true }] } });
+    mocks.importData.mockRejectedValue({ response: { data: { success: false, error: "Please select all required fields: company" } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Project/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nOne\nTwo" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    const grid = screen.getByLabelText("CSV data preview rows");
+    await waitFor(() => expect(within(grid).getAllByText("Please select all required fields: company")).toHaveLength(2));
+    expect(within(grid).getAllByText("Failed")).toHaveLength(2);
+  });
+
+  it("cancels only queued batches and lets an in-flight batch finish", async () => {
+    let finish!: (value: unknown) => void;
+    mocks.importData.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Project/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nOne\nTwo\nThree" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Batch size"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Threads"), { target: { value: "1" } });
+    fireEvent.click(run);
+    const grid = screen.getByLabelText("CSV data preview rows");
+    const cancel = await screen.findByRole("button", { name: "Cancel Queued" });
+    await waitFor(() => expect(cancel).toBeEnabled());
+    fireEvent.click(cancel);
+    expect(within(grid).getAllByText("Cancelled")).toHaveLength(2);
+    expect(within(grid).getByText("Processing")).toBeInTheDocument();
+    await act(async () => finish({ data: { success: true, data: { count: 1, rowResults: [{ index: 0, status: "success" }] } } }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run Insert" })).toBeEnabled());
+    expect(mocks.importData).toHaveBeenCalledTimes(1);
+    expect(within(grid).getByText("Succeeded")).toBeInTheDocument();
+    expect(screen.getByText(/2 queued rows were cancelled before submission/)).toBeInTheDocument();
+  });
+
+  it("retries only confirmed-unsaved rows and leaves uncertain and successful rows alone", async () => {
+    mocks.importData
+      .mockResolvedValueOnce({ data: { success: true, data: { count: 1, rowResults: [
+        { index: 0, status: "success", id: "one-id" },
+        { index: 1, status: "failed", error: "Project not found", safeToRetry: true },
+      ] } } })
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce({ data: { success: true, data: { count: 1, rowResults: [
+        { index: 0, status: "success", id: "two-id" },
+      ] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Project/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nOne\nTwo\nThree" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Batch size"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Threads"), { target: { value: "1" } });
+    fireEvent.click(run);
+    const retry = screen.getByRole("button", { name: "Retry Failed" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledTimes(3));
+    expect(mocks.importData.mock.calls[2][2]).toBe("name\nTwo");
+    const grid = screen.getByLabelText("CSV data preview rows");
+    await waitFor(() => expect(within(grid).getByText("two-id")).toBeInTheDocument());
+    expect(within(grid).getByText("one-id")).toBeInTheDocument();
+    expect(within(grid).getByText("Connection lost")).toBeInTheDocument();
+    expect(retry).toBeDisabled();
+  });
+
+  it("maps a custom record ID and submits a partial update", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "CustomObject", label: "Custom", objectType: "custom" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "name", label: "Name", required: true }] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "record-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /CustomObject/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Name\nrecord-1,New name" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "CustomObject",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "name"]), csv: "id,name\nrecord-1,New name" }),
+      expect.any(Object),
+    ));
+    await waitFor(() => expect(within(screen.getByLabelText("CSV data preview rows")).getByText("UPDATE")).toBeInTheDocument());
+  });
+
+  it("does not offer an unsupported standard-object update as a working operation", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Booking", label: "Booking", objectType: "standard" }] } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Booking/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nUnit A" } });
+    expect(await screen.findByText("Bulk updates are not yet supported for this standard object.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run Update" })).toBeDisabled();
+  });
+
+  it("maps an Enquiry ID and submits supported Enquiry fields", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Enquiry", label: "Enquiry", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "description", label: "Description" }] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "enquiry-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Enquiry/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Description\nenquiry-1,New description" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "Enquiry",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "description"]), csv: "id,description\nenquiry-1,New description" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("maps a Call Detail ID and submits supported Call Detail fields", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "CallDetail", label: "Call Detail", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "notes", label: "Notes" }] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "call-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Call Detail/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Notes\ncall-1,Imported notes" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "CallDetail",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "notes"]), csv: "id,notes\ncall-1,Imported notes" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("requires a project ID and submits a partial project update", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Project", label: "Project", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "id", label: "Project ID", required: false }, { name: "name", label: "Name" }] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "project-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Project/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nNew name" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeDisabled());
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Name\nproject-1,New name" } });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "Project",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "name"]), csv: "id,name\nproject-1,New name" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("maps a unit ID and submits Salesforce-named update fields", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Unit", label: "Unit", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "Unit_Price__c", label: "Unit Price" }] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "unit-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Unit/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Unit Price\nunit-1,150" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "Unit",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "Unit_Price__c"]), csv: "id,Unit_Price__c\nunit-1,150" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("maps a user ID and submits editable user fields", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "User", label: "User", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "id", label: "User ID", isSystemField: true }, { name: "firstName", label: "First Name", required: true }] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "user-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /User/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,First Name\nuser-1,New" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "User",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "firstName"]), csv: "id,firstName\nuser-1,New" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("maps a follow-up ID and submits an update", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "FollowUp", label: "Follow-up", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "title", label: "Title" }] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "follow-up-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /FollowUp/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Title\nfollow-up-1,New title" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "FollowUp",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "title"]), csv: "id,title\nfollow-up-1,New title" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("maps a site visit ID and submits an update", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "SiteVisit", label: "Site Visit", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "notes", label: "Notes" }] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "visit-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /SiteVisit/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Notes\nvisit-1,New notes" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "SiteVisit",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "notes"]), csv: "id,notes\nvisit-1,New notes" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("offers supported Activity fields when the standard object has no field metadata", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Activity", label: "Activity", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "activity-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Activity/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Subject\nactivity-1,New subject" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "Activity",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "subject"]), csv: "id,subject\nactivity-1,New subject" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("maps Salesforce Task fields and requires its Activity record ID", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Task", label: "Task", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "sf_Subject", label: "Subject" }] } });
+    mocks.updateData.mockResolvedValue({ data: { success: true, data: { count: 1, updated: 1, rowResults: [{ index: 0, status: "success", id: "task-1", action: "UPDATE" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Task/ }));
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "update" } });
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Subject\ntask-1,New subject" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.updateData).toHaveBeenCalledWith(
+      "Task",
+      expect.objectContaining({ fields: expect.arrayContaining(["id", "sf_Subject"]), csv: "id,sf_Subject\ntask-1,New subject" }),
+      expect.any(Object),
+    ));
+  });
+});

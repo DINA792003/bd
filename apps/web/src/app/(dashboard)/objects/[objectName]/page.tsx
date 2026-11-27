@@ -36,6 +36,7 @@ interface ObjectMetadata {
   objectType: string;
   fields: FieldDefinition[];
   layouts: any[];
+  assignedLayout?: any;
 }
 
 export default function ObjectListPage() {
@@ -208,7 +209,7 @@ export default function ObjectListPage() {
           </DialogHeader>
           <DynamicForm
             fields={metadata.fields}
-            layout={metadata.layouts?.[0]}
+            layout={metadata.assignedLayout}
             onSubmit={handleCreate}
             onCancel={() => setShowCreateDialog(false)}
             title={`Create ${metadata.label}`}
@@ -225,7 +226,7 @@ export default function ObjectListPage() {
           {editingRecord && (
             <DynamicForm
               fields={metadata.fields}
-              layout={metadata.layouts?.[0]}
+              layout={metadata.assignedLayout}
               initialData={editingRecord.data}
               onSubmit={handleEdit}
               onCancel={() => {

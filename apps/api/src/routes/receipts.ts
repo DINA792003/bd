@@ -130,7 +130,7 @@ const requireFinanceReviewer = (req: AuthRequest, res: Response, next: NextFunct
   return res.status(403).json({ success: false, error: 'Finance profile access is required' });
 };
 
-const roundCurrency = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
+
 
 const reviewSchema = z.object({
   decision: z.enum(['APPROVE', 'REJECT']),
@@ -359,7 +359,6 @@ router.get(
               mobile: true,
               email: true,
               status: true,
-              totalLandAmount: true,
             },
           },
           booking: {
@@ -397,11 +396,11 @@ router.post(
           where: { id: req.params.receiptId, tenantId },
           select: {
             id: true,
-            leadId: true,
             receiptNumber: true,
             amount: true,
             approvalStatus: true,
             approvalStage: true,
+            bookingId: true,
             booking: {
               select: {
                 quotation: { select: { totalPrice: true } },
@@ -414,24 +413,32 @@ router.post(
         if (receipt.approvalStatus !== 'PENDING_APPROVAL') throw new Error('RECEIPT_ALREADY_REVIEWED');
 
         if (input.decision === 'APPROVE') {
-          const lead = await tx.lead.findFirst({
-            where: { id: receipt.leadId, tenantId },
-            select: { id: true, totalLandAmount: true },
-          });
-          if (!lead) throw new Error('LEAD_NOT_FOUND');
           const quotationTotal = receipt.booking?.quotation?.totalPrice;
-          const totalLandAmount = lead.totalLandAmount ?? quotationTotal;
-          if (totalLandAmount === null || totalLandAmount === undefined || !Number.isFinite(totalLandAmount)) {
-            throw new Error('TOTAL_LAND_AMOUNT_NOT_SET');
+          if (quotationTotal === null || quotationTotal === undefined || !Number.isFinite(quotationTotal)) {
+            throw new Error('QUOTATION_TOTAL_NOT_SET');
           }
-          if (receipt.amount > totalLandAmount + 0.005) {
-            throw new Error('RECEIPT_EXCEEDS_TOTAL_LAND_AMOUNT');
+          const [paidReceipts, approvedRefunds] = await Promise.all([
+            tx.receipt.aggregate({
+              where: {
+                tenantId,
+                bookingId: receipt.bookingId,
+                approvalStatus: { in: ['APPROVED', 'ISSUED'] },
+              },
+              _sum: { amount: true },
+            }),
+            tx.refundRequest.aggregate({
+              where: { tenantId, bookingId: receipt.bookingId, status: 'APPROVED' },
+              _sum: { amount: true },
+            }),
+          ]);
+          const alreadyPaid = Math.max(
+            0,
+            (paidReceipts._sum.amount || 0) - (approvedRefunds._sum.amount || 0),
+          );
+          const remainingBalance = Math.max(0, quotationTotal - alreadyPaid);
+          if (receipt.amount > remainingBalance + 0.005) {
+            throw new Error('RECEIPT_EXCEEDS_QUOTATION_BALANCE');
           }
-          const updatedLead = await tx.lead.updateMany({
-            where: { id: lead.id, tenantId, totalLandAmount: lead.totalLandAmount },
-            data: { totalLandAmount: roundCurrency(Math.max(0, totalLandAmount - receipt.amount)) },
-          });
-          if (updatedLead.count !== 1) throw new Error('TOTAL_LAND_AMOUNT_CHANGED');
         }
 
         const now = new Date();
@@ -473,17 +480,11 @@ router.post(
       if (error instanceof Error && error.message === 'RECEIPT_NOT_FOUND') {
         return res.status(404).json({ success: false, error: 'Receipt not found' });
       }
-      if (error instanceof Error && error.message === 'LEAD_NOT_FOUND') {
-        return res.status(404).json({ success: false, error: 'Lead not found for this receipt' });
+      if (error instanceof Error && error.message === 'QUOTATION_TOTAL_NOT_SET') {
+        return res.status(409).json({ success: false, error: 'Link a quotation with a total price before approving this receipt' });
       }
-      if (error instanceof Error && error.message === 'TOTAL_LAND_AMOUNT_NOT_SET') {
-        return res.status(409).json({ success: false, error: 'Set the Lead Total Land Amount or link a quotation with a total price before approving this receipt' });
-      }
-      if (error instanceof Error && error.message === 'RECEIPT_EXCEEDS_TOTAL_LAND_AMOUNT') {
-        return res.status(409).json({ success: false, error: 'Receipt amount exceeds the remaining Total Land Amount' });
-      }
-      if (error instanceof Error && error.message === 'TOTAL_LAND_AMOUNT_CHANGED') {
-        return res.status(409).json({ success: false, error: 'The Total Land Amount changed during review. Refresh and try again.' });
+      if (error instanceof Error && error.message === 'RECEIPT_EXCEEDS_QUOTATION_BALANCE') {
+        return res.status(409).json({ success: false, error: 'Receipt amount exceeds the remaining quotation balance' });
       }
       if (error instanceof Error && error.message === 'NOT_FINANCE_PENDING') {
         return res.status(409).json({ success: false, error: 'This receipt is not awaiting Finance approval' });
@@ -492,7 +493,7 @@ router.post(
         return res.status(409).json({ success: false, error: 'This receipt has already been reviewed' });
       }
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
-        return res.status(409).json({ success: false, error: 'This receipt or Total Land Amount changed during review. Refresh and try again.' });
+        return res.status(409).json({ success: false, error: 'The quotation payment balance changed during review. Refresh and try again.' });
       }
       console.error('Failed to review Finance receipt:', error);
       return res.status(500).json({ success: false, error: 'Failed to review Finance receipt' });
@@ -1097,7 +1098,7 @@ router.get(
             include: {
               project: { select: { name: true, address: true, city: true } },
               unit: { select: { number: true, area: true, type: true } },
-              quotation: { select: { pricePerSqFt: true, totalPrice: true, paymentPlan: true } },
+              quotation: { select: { pricePerSqFt: true, totalPrice: true, paymentPlan: true, gstPercent: true, gstAmount: true } },
             },
           },
         },
@@ -1147,6 +1148,9 @@ router.get(
         ['Towards Plot No.', receipt.booking.unit.number],
         ['Area', receipt.booking.unit.area ? `${receipt.booking.unit.area.toLocaleString('en-IN')} sq ft` : '—'],
         ['Rate', money(receipt.booking.quotation.pricePerSqFt), true],
+        ...(receipt.booking.quotation.gstAmount > 0
+          ? [['GST included in booking value', `${receipt.booking.quotation.gstPercent}% (${money(receipt.booking.quotation.gstAmount)})`] as [string, string]]
+          : []),
         ['Amount', money(receipt.amount), true],
         ['Mode', receipt.paymentMode],
         ['Transaction ID', receipt.transactionId || '—'],

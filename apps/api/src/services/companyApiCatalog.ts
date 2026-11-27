@@ -147,6 +147,7 @@ const unitFullOverrides = {
   buildupArea: 980,
   allowedDiscount: '50000',
   minimumBookingAmount: 100000,
+  gst: 5,
 };
 
 function headers(scope: string | null, withBody: boolean): ApiParamDoc[] {

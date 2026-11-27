@@ -259,7 +259,7 @@ export function systemViewByKey(module: ListModule, key: string): SystemListView
 }
 
 export function defaultViewKey(module: ListModule): string {
-  return `system:${module}:recently-viewed`;
+  return `system:${module}:all`;
 }
 
 export function publicFields(module: ListModule) {

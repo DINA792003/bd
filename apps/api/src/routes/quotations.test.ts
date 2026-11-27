@@ -14,10 +14,12 @@ const database = vi.hoisted(() => ({
   quotationCreate: vi.fn(),
   unitUpdate: vi.fn(),
   transaction: vi.fn(),
+  templateFindFirst: vi.fn(),
 }));
 
 vi.mock('@dct-crm/db', () => ({
   prisma: {
+    paymentPlanTemplate: { findFirst: database.templateFindFirst },
     lead: { findFirst: database.leadFindFirst },
     siteVisit: { findFirst: database.siteVisitFindFirst },
     project: { findFirst: database.projectFindFirst },
@@ -123,6 +125,41 @@ afterEach(async () => {
 });
 
 describe('POST /api/quotations/lead/:leadId', () => {
+  it('snapshots the tenant\'s configured plan server-side and records its id', async () => {
+    database.templateFindFirst.mockResolvedValue({
+      id: 'template-a',
+      name: 'Construction linked',
+      milestones: [
+        { name: 'Booking', percentage: '10', dueDays: 0, description: null },
+        { name: 'Agreement', percentage: '40', dueDays: 30, description: 'Within 30 days' },
+        { name: 'Possession', percentage: '50', dueDays: 365, description: null },
+      ],
+    });
+    // The client-supplied plan must be ignored when a configured plan id is given.
+    const response = await createQuotation({ ...quotationInput, paymentPlanId: 'template-a' });
+
+    expect(response.status).toBe(201);
+    expect(database.templateFindFirst.mock.calls[0][0].where).toEqual({
+      id: 'template-a', tenantId: 'tenant-a', isActive: true, availableInQuotations: true,
+    });
+    const created = database.quotationCreate.mock.calls[0][0].data;
+    expect(created.paymentPlanTemplateId).toBe('template-a');
+    expect(created.paymentPlanName).toBe('Construction linked');
+    expect(created.paymentPlan.installments.map((item: any) => [item.milestone, item.percentage, item.amount])).toEqual([
+      ['Booking', 10, 101500],
+      ['Agreement', 40, 406000],
+      ['Possession', 50, 507500],
+    ]);
+  });
+
+  it('rejects an inactive, unavailable or other-tenant plan id', async () => {
+    database.templateFindFirst.mockResolvedValue(null);
+    const response = await createQuotation({ ...quotationInput, paymentPlanId: 'template-b' });
+
+    expect(response.status).toBe(400);
+    expect(database.quotationCreate).not.toHaveBeenCalled();
+  });
+
   it('saves custom installment plans and leaves unit availability unchanged', async () => {
     const response = await createQuotation();
     const body = await response.json();
@@ -246,6 +283,27 @@ describe('POST /api/quotations/lead/:leadId', () => {
     expect(response.status).toBe(201);
     expect(database.quotationCreate).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ plcAmount: 30000, discountAmount: 10000, totalPrice: 1020000 }),
+    }));
+  });
+
+  it('adds the unit GST once on the post-discount amount and ignores client-sent GST', async () => {
+    database.unitFindFirst.mockResolvedValue({
+      id: 'unit-a', number: 'A-101', type: '2BHK', area: 1000, price: 1000000, status: 'AVAILABLE', gst: 5,
+    });
+    const response = await createQuotation({ ...quotationInput, plcPerSqFt: 30, discountPerSqFt: 10, gstPercent: 0 });
+
+    expect(response.status).toBe(201);
+    expect(database.quotationCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ gstPercent: 5, gstAmount: 51000, totalPrice: 1071000 }),
+    }));
+  });
+
+  it('adds no GST when the unit GST is 0', async () => {
+    const response = await createQuotation({ ...quotationInput, plcPerSqFt: 30, discountPerSqFt: 10 });
+
+    expect(response.status).toBe(201);
+    expect(database.quotationCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ gstPercent: 0, gstAmount: 0, totalPrice: 1020000 }),
     }));
   });
 

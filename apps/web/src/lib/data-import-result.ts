@@ -8,6 +8,9 @@ export type ImportRowOutcome = {
   index: number;
   status: "success" | "failed";
   error?: string;
+  id?: string;
+  action?: string;
+  safeToRetry?: boolean;
   leadNumber?: string;
   projectName?: string;
   leadStatus?: string;
@@ -19,6 +22,7 @@ type ImportResult = {
   success?: boolean;
   error?: string;
   row?: number;
+  notProcessed?: boolean;
   data?: {
     count?: number;
     created?: number;
@@ -38,19 +42,20 @@ export function buildImportRowOutcomes(rowCount: number, result: ImportResult): 
   const importedCount = result.data?.updated !== undefined
     ? result.data.count ?? ((result.data.created ?? 0) + result.data.updated)
     : (result.data?.created ?? result.data?.count ?? 0) + (result.data?.linkedEnquiries ?? 0);
-  const importConfirmed = result.success === true && importedCount > 0;
+  const importConfirmed = result.success === true && importedCount > 0 && importedCount === rowCount - errors.size;
 
   return Array.from({ length: rowCount }, (_, index) => {
     const outcome = serverOutcomes.get(index);
-    if (outcome) return outcome;
+    if (outcome) return result.notProcessed && outcome.status === "failed" ? { ...outcome, safeToRetry: true } : outcome;
 
     const error = errors.get(index);
-    if (error) return { index, status: "failed", error };
+    if (error) return { index, status: "failed", error, ...(result.notProcessed ? { safeToRetry: true } : {}) };
     if (!importConfirmed) {
       return {
         index,
         status: "failed",
         error: result.error || "The server did not confirm that this row was imported.",
+        ...(result.notProcessed ? { safeToRetry: true } : {}),
       };
     }
     return { index, status: "success" };
@@ -83,8 +88,8 @@ export function summarizeImportResult(
 
   const summary = operation === "update"
     ? created > 0
-      ? `Upserted ${processed.toLocaleString()} Lead${processed === 1 ? "" : "s"}: ${created.toLocaleString()} created and ${updated.toLocaleString()} updated.`
-      : `Updated ${updated.toLocaleString()} Lead${updated === 1 ? "" : "s"}.`
+      ? `Upserted ${processed.toLocaleString()} ${objectName}${processed === 1 ? "" : "s"}: ${created.toLocaleString()} created and ${updated.toLocaleString()} updated.`
+      : `Updated ${updated.toLocaleString()} ${objectName}${updated === 1 ? "" : "s"}.`
     : objectName.trim().toLowerCase() === "lead"
     ? `Processed ${processed.toLocaleString()} row${processed === 1 ? "" : "s"}: ${created.toLocaleString()} new lead${created === 1 ? "" : "s"} created and ${linked.toLocaleString()} row${linked === 1 ? "" : "s"} matched to existing leads.`
     : `Successfully uploaded ${created.toLocaleString()} record${created === 1 ? "" : "s"}.`;

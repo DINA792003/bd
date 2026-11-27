@@ -5,8 +5,10 @@ import { requirePermission } from '../middleware/permissions';
 import {
   getObjectDefinitions,
   getObjectDefinition,
+  getUserFieldPermissions,
   invalidateCache,
 } from '../services/metadata';
+import { resolveAssignedLayout } from '../services/layoutAccess';
 import { denyUnlessUserObjectAdmin, isUserObjectName } from '../services/userObjectAccess';
 
 const router = Router();
@@ -48,7 +50,25 @@ router.get('/:name', async (req: AuthRequest, res: Response) => {
     if (!object) {
       return res.status(404).json({ success: false, error: 'Object not found' });
     }
-    res.json({ success: true, data: object });
+    const [assignedLayout, fieldPermissions] = await Promise.all([
+      resolveAssignedLayout(
+        req.tenantId!,
+        req.user?.profileId,
+        object.name,
+        req.user?.profileName,
+      ),
+      getUserFieldPermissions(req.tenantId!, req.user!.id, object.id),
+    ]);
+    const fieldPermissionByName = new Map(
+      fieldPermissions.map((permission) => [permission.fieldName, permission]),
+    );
+    const fields = object.fields.flatMap((field: any) => {
+      const permission = fieldPermissionByName.get(field.name);
+      if (permission && !permission.canRead) return [];
+      return [{ ...field, editable: field.editable && permission?.canEdit !== false }];
+    });
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, data: { ...object, fields, assignedLayout } });
   } catch (error) {
     console.error('Get object error:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch object' });

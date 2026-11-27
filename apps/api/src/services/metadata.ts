@@ -3,6 +3,7 @@ import { EffectivePermissionService } from './effectivePermissions';
 import { REPORT_OBJECTS } from '../reports/report-metadata';
 import { ensureUserObjectOnce, omitHiddenUserFields } from './userObject';
 import { ensureRoundRobinObjectsOnce } from './roundRobinObjects';
+import { parseLayoutDocument } from '@dct-crm/shared';
 
 const metadataCache = new Map<string, { data: any; expires: number }>();
 const CACHE_TTL = 5 * 60 * 1000;
@@ -274,11 +275,17 @@ export async function getPageLayout(tenantId: string, objectId: string, layoutNa
 
   let layout = await prisma.pageLayout.findFirst({ where });
 
+  const active = (candidate: { name: string; sections: unknown } | null) => candidate
+    ? parseLayoutDocument(candidate.sections, candidate.name).isActive
+    : false;
+  if (!active(layout)) layout = null;
+
   if (!layout && !layoutName) {
-    layout = await prisma.pageLayout.findFirst({
+    const layouts = await prisma.pageLayout.findMany({
       where: { tenantId, objectId },
       orderBy: { createdAt: 'asc' },
     });
+    layout = layouts.find(active) || null;
   }
 
   return layout;

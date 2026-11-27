@@ -272,7 +272,15 @@ export default function QuotationRecordPage() {
               <div className="flex justify-between gap-3"><span>Original total amount</span><span className="tabular-nums">{formatCurrency(quotation.basePrice + quotation.plcAmount)}</span></div>
               <div className="flex justify-between gap-3"><span>Total discount ({formatRate(discountPerSqFt)} / sq ft)</span><span className="tabular-nums">-{formatCurrency(quotation.discountAmount)}</span></div>
               <div className="flex justify-between gap-3"><span>Final rate after discount / sq ft</span><span className="tabular-nums">{formatRate(finalRate)}</span></div>
-              <div className="flex justify-between gap-3"><span>Taxes</span><span className="tabular-nums">{formatCurrency(0)}</span></div>
+              {(quotation.gstAmount ?? 0) > 0 ? (
+                <>
+                  <div className="flex justify-between gap-3"><span>Amount before GST</span><span className="tabular-nums">{formatCurrency(quotation.totalPrice - (quotation.gstAmount ?? 0))}</span></div>
+                  <div className="flex justify-between gap-3"><span>GST percentage</span><span className="tabular-nums">{quotation.gstPercent}%</span></div>
+                  <div className="flex justify-between gap-3"><span>GST amount</span><span className="tabular-nums">{formatCurrency(quotation.gstAmount ?? 0)}</span></div>
+                </>
+              ) : (
+                <div className="flex justify-between gap-3"><span>Taxes</span><span className="tabular-nums">{formatCurrency(0)}</span></div>
+              )}
               <div className="flex justify-between gap-3 rounded-md bg-slate-900 px-3 py-2.5 font-semibold text-white"><span>Final payable amount</span><span className="tabular-nums">{formatCurrency(quotation.totalPrice)}</span></div>
               {quotation.booking ? (
                 <p className="pt-1 font-medium text-emerald-700">Booking {quotation.booking.bookingNumber} saved; this unit is reserved.</p>

@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { prisma } from '@dct-crm/db';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/permissions';
-import { getAllFieldDefinitions, invalidateCache } from '../services/metadata';
+import { getAllFieldDefinitions, getUserFieldPermissions, invalidateCache } from '../services/metadata';
 import { denyUnlessUserObjectAdmin, isUserObjectName } from '../services/userObjectAccess';
 import { isHiddenUserField } from '../services/userObject';
 
@@ -80,6 +80,14 @@ router.get('/:objectName', async (req: AuthRequest, res: Response) => {
           : field
       ));
     }
+
+    const fieldPermissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
+    const permissionByName = new Map(fieldPermissions.map((permission) => [permission.fieldName, permission]));
+    fields = fields.flatMap((field) => {
+      const permission = permissionByName.get(field.name);
+      if (permission && !permission.canRead) return [];
+      return [{ ...field, editable: field.editable && permission?.canEdit !== false }];
+    });
 
     res.json({ success: true, data: fields });
   } catch (error) {

@@ -1,4 +1,5 @@
 import { prisma } from '@dct-crm/db';
+import { randomUUID } from 'node:crypto';
 import {
   getObjectDefinition,
   getFieldDefinitions,
@@ -345,6 +346,7 @@ export async function bulkImportRecords(
   const fields = await getFieldDefinitions(tenantId, object.id);
   const prepared: Array<{ index: number; data: Record<string, any>; ownerId: string }> = [];
   const errors: { index: number; error: string }[] = [];
+  const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
 
   for (let index = 0; index < records.length; index += 1) {
     const data = await applyFieldDefaults(fields, records[index]);
@@ -359,6 +361,7 @@ export async function bulkImportRecords(
     }
     if (validationError) {
       errors.push({ index, error: validationError });
+      rowResults.push({ index, status: 'failed', error: validationError, safeToRetry: true });
       continue;
     }
     prepared.push({ index, data, ownerId: data.ownerId || userId });
@@ -374,6 +377,7 @@ export async function bulkImportRecords(
   for (let start = 0; start < prepared.length; start += batchSize) {
     const batch = prepared.slice(start, start + batchSize);
     const customRecords = batch.map(({ data, ownerId }, offset) => ({
+      id: randomUUID(),
       tenantId,
       objectId: object.id,
       recordNumber: `${prefix}-${String(existingCount + created + offset + 1).padStart(5, '0')}`,
@@ -382,11 +386,12 @@ export async function bulkImportRecords(
       createdBy: userId,
       updatedBy: userId,
     }));
-    const auditLogs = batch.map(({ data }) => ({
+    const auditLogs = batch.map(({ data }, offset) => ({
       tenantId,
       userId,
       action: 'CREATE',
       objectType: `Custom:${objectName}`,
+      objectId: customRecords[offset].id,
       newValues: data,
     }));
 
@@ -396,19 +401,23 @@ export async function bulkImportRecords(
         await transaction.auditLog.createMany({ data: auditLogs });
       });
       created += batch.length;
+      batch.forEach(({ index }, offset) => rowResults.push({ index, status: 'success', id: customRecords[offset].id, action: 'CREATE' }));
     } catch (batchError) {
       console.error('Batched custom-record import failed; retrying the affected rows individually:', batchError);
       for (const { index, data } of batch) {
         try {
-          await createRecord(tenantId, objectName, data, userId);
+          const record = await createRecord(tenantId, objectName, data, userId);
           created += 1;
+          rowResults.push({ index, status: 'success', id: record.id, action: 'CREATE' });
         } catch (error: any) {
           errors.push({ index, error: error.message || 'Invalid row' });
+          rowResults.push({ index, status: 'failed', error: error.message || 'Invalid row' });
         }
       }
     }
   }
 
   if (created > 0) invalidateCache(tenantId, objectName);
-  return { created, errors };
+  rowResults.sort((a, b) => a.index - b.index);
+  return { created, errors, rowResults };
 }

@@ -19,7 +19,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-import { Separator } from "@/components/ui/separator";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -47,6 +46,7 @@ import {
   isUnitPropertyType,
   unitUsesBlockAndFloor,
 } from "@dct-crm/shared";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 import {
   ArrowLeft,
@@ -194,6 +194,7 @@ export default function ProjectDetailPage() {
   const [unitPriceInput, setUnitPriceInput] = React.useState("");
   const [unitFloorInput, setUnitFloorInput] = React.useState("");
   const [unitAreaInput, setUnitAreaInput] = React.useState("");
+  const [unitGstInput, setUnitGstInput] = React.useState("0");
   const [unitStatusInput, setUnitStatusInput] = React.useState("AVAILABLE");
   const { hasPermission, hasEffectivePermission, hasFullAccess, isSuperAdmin } = useAuth();
   const canCreateUnit = hasFullAccess || isSuperAdmin || hasPermission("Unit", "create") || hasEffectivePermission("UNIT_CREATE");
@@ -368,6 +369,7 @@ export default function ProjectDetailPage() {
     setUnitPriceInput("");
     setUnitFloorInput("");
     setUnitAreaInput("");
+    setUnitGstInput("0");
     setUnitStatusInput("AVAILABLE");
     setCreateDialogOpen(true);
   };
@@ -409,6 +411,7 @@ export default function ProjectDetailPage() {
       block?: string;
       floor?: number;
       area?: number;
+      gst?: number;
       customFields: { Name: string };
     } = {
       projectId: project.id,
@@ -430,6 +433,15 @@ export default function ProjectDetailPage() {
         return;
       }
       payload.area = area;
+    }
+
+    if (unitGstInput.trim()) {
+      const gst = Number(unitGstInput);
+      if (!Number.isFinite(gst) || gst < 0 || gst > 100) {
+        toast({ title: "Invalid GST", description: "Enter a GST percentage between 0 and 100.", variant: "destructive" as any });
+        return;
+      }
+      payload.gst = Math.round(gst * 100) / 100;
     }
 
     try {
@@ -634,33 +646,7 @@ export default function ProjectDetailPage() {
         </TabsContent>
 
         <TabsContent value="overview">
-          <Card>
-            <CardHeader>
-              <CardTitle>Project Details</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <p>{project.description}</p>
-              <Separator />
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <p className="text-sm text-muted-foreground">Type</p>
-                  <Badge variant="outline" className="capitalize">{project.type}</Badge>
-                </div>
-                <div className="space-y-2">
-                  <p className="text-sm text-muted-foreground">Status</p>
-                  <Badge className="capitalize">{project.status.replace("-", " ")}</Badge>
-                </div>
-                <div className="space-y-2">
-                  <p className="text-sm text-muted-foreground">Start Date</p>
-                  <p>{formatDate(project.startDate)}</p>
-                </div>
-                <div className="space-y-2">
-                  <p className="text-sm text-muted-foreground">Expected Completion</p>
-                  <p>{formatDate(project.expectedCompletion)}</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          <AssignedLayoutDetail objectName="Project" data={project as unknown as Record<string, any>} />
         </TabsContent>
         {showDctValleyLayout && (
           <TabsContent value="land-layout">
@@ -807,6 +793,10 @@ export default function ProjectDetailPage() {
             <div className="space-y-2">
               <Label htmlFor="unit-area">Area (sq ft)</Label>
               <Input id="unit-area" inputMode="decimal" value={unitAreaInput} onChange={(event) => setUnitAreaInput(event.target.value)} placeholder="Optional" />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="unit-gst">GST (%)</Label>
+              <Input id="unit-gst" inputMode="decimal" value={unitGstInput} onChange={(event) => setUnitGstInput(event.target.value)} placeholder="0" />
             </div>
             <DialogFooter className="sm:col-span-2">
               <Button type="button" variant="outline" onClick={() => setCreateDialogOpen(false)} disabled={isCreatingUnit}>Cancel</Button>

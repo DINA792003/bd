@@ -48,6 +48,21 @@ describe("buildImportRowOutcomes", () => {
       error: "The server did not confirm that this row was imported.",
     }]);
   });
+
+  it("does not guess which rows succeeded when only a partial count is returned", () => {
+    expect(buildImportRowOutcomes(2, { success: true, data: { count: 1 } }))
+      .toEqual([
+        { index: 0, status: "failed", error: "The server did not confirm that this row was imported." },
+        { index: 1, status: "failed", error: "The server did not confirm that this row was imported." },
+      ]);
+  });
+
+  it("allows retry only when the server confirms the request made no changes", () => {
+    expect(buildImportRowOutcomes(1, { success: false, error: "Required field missing", notProcessed: true }))
+      .toEqual([{ index: 0, status: "failed", error: "Required field missing", safeToRetry: true }]);
+    expect(buildImportRowOutcomes(1, { success: false, error: "Connection lost" }))
+      .toEqual([{ index: 0, status: "failed", error: "Connection lost" }]);
+  });
 });
 
 describe("summarizeImportResult", () => {

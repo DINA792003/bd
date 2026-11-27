@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { useToast } from "@/hooks/use-toast";
 import { crmDateToUtcStart } from "@dct-crm/shared";
 import { dateKey, formatDate, getTenantTimezone } from "@/lib/date-format";
 
@@ -16,6 +17,7 @@ interface Installment {
   percentage: number;
   dueMonths?: number;
   dueDays?: number;
+  raiseDemandEnabled?: boolean;
 }
 
 interface InstallmentBooking {
@@ -27,6 +29,8 @@ interface InstallmentBooking {
   quotation: {
     quotationNumber: string;
     totalPrice: number;
+    gstPercent?: number;
+    gstAmount?: number;
     paymentPlanName: string;
     paymentPlan: { installments?: Installment[] };
   };
@@ -60,6 +64,7 @@ const currency = (amount: number) =>
 const displayDate = (value: Date | string) => formatDate(value);
 
 export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId: string; bookingId?: string }) {
+  const { toast } = useToast();
   const [bookings, setBookings] = React.useState<InstallmentBooking[]>([]);
   const [receipts, setReceipts] = React.useState<InstallmentReceipt[]>([]);
   const [refunds, setRefunds] = React.useState<InstallmentRefund[]>([]);
@@ -185,7 +190,8 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
                 <>
                   <div className="grid gap-3 rounded-md border bg-slate-50 p-4 sm:grid-cols-3">
                     <Summary label="Payment Plan" value={booking.quotation.paymentPlanName} />
-                    <Summary label="Quotation Total" value={currency(booking.quotation.totalPrice)} />
+                    <Summary label={(booking.quotation.gstAmount ?? 0) > 0 ? "Quotation Total (incl. GST)" : "Quotation Total"} value={currency(booking.quotation.totalPrice)} />
+                    {(booking.quotation.gstAmount ?? 0) > 0 && <Summary label={`GST (${booking.quotation.gstPercent}%)`} value={currency(booking.quotation.gstAmount ?? 0)} />}
                     <Summary label="Balance Remaining" value={currency(outstanding)} emphasized />
                   </div>
                   {plan.length === 0 ? (
@@ -194,12 +200,14 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
                     <div className="overflow-x-auto rounded-md border">
                       <table className="w-full min-w-[720px] text-left text-sm">
                         <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                          <tr><th className="px-4 py-3">Milestone</th><th className="px-4 py-3">Due Date</th><th className="px-4 py-3">Schedule Amount</th><th className="px-4 py-3">Paid</th><th className="px-4 py-3">Balance</th><th className="px-4 py-3">Status</th></tr>
+                          <tr><th className="px-4 py-3">Milestone</th><th className="px-4 py-3">Due Date</th><th className="px-4 py-3">Schedule Amount</th><th className="px-4 py-3">Paid</th><th className="px-4 py-3">Balance</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Action</th></tr>
                         </thead>
                         <tbody className="divide-y">
-                          {schedule.map((item) => {
+                          {schedule.map((item, position) => {
                             const balance = Math.max(0, item.amount - item.paid);
                             const isPaid = balance <= 0.005;
+                            // Sequence follows the payment plan order, not due dates.
+                            const previousPaid = schedule.slice(0, position).every((previous) => previous.amount - previous.paid <= 0.005);
                             return (
                               <tr key={item.index}>
                                 <td className="px-4 py-3"><span className="font-medium text-slate-900">{item.milestone}</span><span className="block text-xs text-slate-500">{item.percentage}% of quotation</span></td>
@@ -208,7 +216,25 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
                                 <td className="px-4 py-3">{currency(item.paid)}</td>
                                 <td className="px-4 py-3 font-medium">{currency(balance)}</td>
                                 <td className="px-4 py-3"><Badge variant={isPaid ? "default" : "secondary"}>{isPaid ? "Paid" : item.paid > 0 ? "Partially paid" : dateKey(item.dueDate) < today() ? "Overdue" : "Pending"}</Badge></td>
-                                <td className="px-4 py-3">{isPaid && <CheckCircle2 className="h-4 w-4 text-emerald-600" />}</td>
+                                <td className="px-4 py-3">
+                                  {isPaid
+                                    ? <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                                    : item.raiseDemandEnabled && (
+                                      // Placeholder: demand generation and email are not implemented yet.
+                                      <span title={previousPaid ? undefined : "Complete the previous milestone payments to raise this demand."} className="inline-block">
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          disabled={!previousPaid}
+                                          aria-label={`Raise Demand for ${item.milestone}`}
+                                          onClick={() => toast({ title: "Raise Demand", description: "This feature is coming soon." })}
+                                        >
+                                          Raise Demand
+                                        </Button>
+                                      </span>
+                                    )}
+                                </td>
                               </tr>
                             );
                           })}

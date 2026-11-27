@@ -268,103 +268,103 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
   }
 });
 
+export async function updateCallDetailRecord(req: AuthRequest, id: string, input: unknown) {
+  const existing = await prisma.callDetail.findFirst({
+    where: { id, ...await callDetailAccessWhere(req) },
+  });
+  if (!existing) return { status: 404 as const, error: 'Call details not found' };
+  if (existing.leadId && !(await canAccessLeadId(req.user!, existing.leadId))) {
+    return { status: 403 as const, error: 'You do not have access to this call' };
+  }
+
+  const data = callDetailUpdateSchema.parse(input);
+  const startAt = data.startAt ? new Date(data.startAt) : existing.startAt;
+  const endAt = data.endAt ? new Date(data.endAt) : existing.endAt;
+  if (endAt < startAt) return { status: 400 as const, error: 'End time must be after start time' };
+  const [owner, caseLead] = await Promise.all([
+    data.ownerId
+      ? prisma.user.findFirst({ where: { id: data.ownerId, tenantId: req.tenantId!, isActive: true }, select: { id: true } })
+      : Promise.resolve(undefined),
+    data.caseId
+      ? prisma.lead.findFirst({ where: { id: data.caseId, tenantId: req.tenantId! }, select: { id: true } })
+      : Promise.resolve(undefined),
+  ]);
+  if (data.ownerId && !owner) return { status: 400 as const, error: 'Owner must be an active user in this company' };
+  if (data.caseId && !caseLead) return { status: 400 as const, error: 'Case must reference a lead in this company' };
+  if (data.caseId && !(await canAccessLeadId(req.user!, data.caseId))) {
+    return { status: 400 as const, error: 'Case must reference a lead you can access' };
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const call = await tx.callDetail.update({
+      where: { id: existing.id },
+      data: {
+        ...(data.caseId !== undefined ? { caseId: data.caseId } : {}),
+        ...(data.ownerId !== undefined ? { ownerId: data.ownerId } : {}),
+        ...(data.callType !== undefined ? { callType: data.callType } : {}),
+        ...(data.callFrom !== undefined ? { callFrom: data.callFrom || null } : {}),
+        ...(data.callTo !== undefined ? { callTo: data.callTo || null } : {}),
+        ...(data.startAt !== undefined ? { startAt } : {}),
+        ...(data.endAt !== undefined ? { endAt } : {}),
+        ...(data.startAt !== undefined || data.endAt !== undefined
+          ? { duration: Math.round((endAt.getTime() - startAt.getTime()) / 1000) }
+          : {}),
+        ...(data.executiveContactNo !== undefined ? { executiveContactNo: data.executiveContactNo || null } : {}),
+        ...(data.landingNumber !== undefined ? { landingNumber: data.landingNumber || null } : {}),
+        ...(data.parentId !== undefined ? { parentId: data.parentId || null } : {}),
+        ...(data.parentUrl !== undefined ? { parentUrl: data.parentUrl || null } : {}),
+        ...(data.recordingFile !== undefined ? { recordingFile: data.recordingFile || null } : {}),
+        ...(data.status !== undefined ? { status: data.status } : {}),
+        ...(data.notes !== undefined ? { notes: data.notes || null } : {}),
+        lastModifiedById: req.user!.id,
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.id,
+        leadId: existing.leadId,
+        action: 'UPDATE',
+        objectType: 'CallDetail',
+        objectId: existing.id,
+        oldValues: {
+          callType: existing.callType,
+          startAt: existing.startAt.toISOString(),
+          endAt: existing.endAt.toISOString(),
+          status: existing.status,
+          notes: existing.notes,
+          ownerId: existing.ownerId,
+          caseId: existing.caseId,
+        },
+        newValues: {
+          callType: call.callType,
+          startAt: call.startAt.toISOString(),
+          endAt: call.endAt.toISOString(),
+          status: call.status,
+          notes: call.notes,
+          ownerId: call.ownerId,
+          caseId: call.caseId,
+        },
+      },
+    });
+    if (existing.leadId) {
+      await appendLeadProcessNote(tx, {
+        tenantId: req.tenantId!,
+        leadId: existing.leadId,
+        userId: req.user!.id,
+        content: `Call details updated: ${call.callType === 'INBOUND' ? 'Inbound' : 'Outbound'} call · ${call.status.replace(/_/g, ' ')}${call.notes ? ` · ${call.notes}` : ''}`,
+      });
+    }
+    return call;
+  });
+  return { status: 200 as const, data: updated };
+}
+
 router.put('/:id', authorize('Activity', 'edit'), async (req: AuthRequest, res: Response) => {
   try {
-    const existing = await prisma.callDetail.findFirst({
-      where: { id: req.params.id, ...await callDetailAccessWhere(req) },
-    });
-    if (!existing) return res.status(404).json({ success: false, error: 'Call details not found' });
-    if (existing.leadId && !(await canAccessLeadId(req.user!, existing.leadId))) {
-      return res.status(403).json({ success: false, error: 'You do not have access to this call' });
-    }
-
-    const data = callDetailUpdateSchema.parse(req.body);
-    const startAt = data.startAt ? new Date(data.startAt) : existing.startAt;
-    const endAt = data.endAt ? new Date(data.endAt) : existing.endAt;
-    if (endAt < startAt) {
-      return res.status(400).json({ success: false, error: 'End time must be after start time' });
-    }
-    const [owner, caseLead] = await Promise.all([
-      data.ownerId
-        ? prisma.user.findFirst({ where: { id: data.ownerId, tenantId: req.tenantId!, isActive: true }, select: { id: true } })
-        : Promise.resolve(undefined),
-      data.caseId
-        ? prisma.lead.findFirst({ where: { id: data.caseId, tenantId: req.tenantId! }, select: { id: true } })
-        : Promise.resolve(undefined),
-    ]);
-    if (data.ownerId && !owner) {
-      return res.status(400).json({ success: false, error: 'Owner must be an active user in this company' });
-    }
-    if (data.caseId && !caseLead) {
-      return res.status(400).json({ success: false, error: 'Case must reference a lead in this company' });
-    }
-    if (data.caseId && !(await canAccessLeadId(req.user!, data.caseId))) {
-      return res.status(400).json({ success: false, error: 'Case must reference a lead you can access' });
-    }
-
-    const updated = await prisma.$transaction(async (tx) => {
-      const call = await tx.callDetail.update({
-        where: { id: existing.id },
-        data: {
-          ...(data.caseId !== undefined ? { caseId: data.caseId } : {}),
-          ...(data.ownerId !== undefined ? { ownerId: data.ownerId } : {}),
-          ...(data.callType !== undefined ? { callType: data.callType } : {}),
-          ...(data.callFrom !== undefined ? { callFrom: data.callFrom || null } : {}),
-          ...(data.callTo !== undefined ? { callTo: data.callTo || null } : {}),
-          ...(data.startAt !== undefined ? { startAt } : {}),
-          ...(data.endAt !== undefined ? { endAt } : {}),
-          ...(data.startAt !== undefined || data.endAt !== undefined
-            ? { duration: Math.round((endAt.getTime() - startAt.getTime()) / 1000) }
-            : {}),
-          ...(data.executiveContactNo !== undefined ? { executiveContactNo: data.executiveContactNo || null } : {}),
-          ...(data.landingNumber !== undefined ? { landingNumber: data.landingNumber || null } : {}),
-          ...(data.parentId !== undefined ? { parentId: data.parentId || null } : {}),
-          ...(data.parentUrl !== undefined ? { parentUrl: data.parentUrl || null } : {}),
-          ...(data.recordingFile !== undefined ? { recordingFile: data.recordingFile || null } : {}),
-          ...(data.status !== undefined ? { status: data.status } : {}),
-          ...(data.notes !== undefined ? { notes: data.notes || null } : {}),
-          lastModifiedById: req.user!.id,
-        },
-      });
-      await tx.auditLog.create({
-        data: {
-          tenantId: req.tenantId!,
-          userId: req.user!.id,
-          leadId: existing.leadId,
-          action: 'UPDATE',
-          objectType: 'CallDetail',
-          objectId: existing.id,
-          oldValues: {
-            callType: existing.callType,
-            startAt: existing.startAt.toISOString(),
-            endAt: existing.endAt.toISOString(),
-            status: existing.status,
-            notes: existing.notes,
-            ownerId: existing.ownerId,
-            caseId: existing.caseId,
-          },
-          newValues: {
-            callType: call.callType,
-            startAt: call.startAt.toISOString(),
-            endAt: call.endAt.toISOString(),
-            status: call.status,
-            notes: call.notes,
-            ownerId: call.ownerId,
-            caseId: call.caseId,
-          },
-        },
-      });
-      if (existing.leadId) {
-        await appendLeadProcessNote(tx, {
-          tenantId: req.tenantId!,
-          leadId: existing.leadId,
-          userId: req.user!.id,
-          content: `Call details updated: ${call.callType === 'INBOUND' ? 'Inbound' : 'Outbound'} call · ${call.status.replace(/_/g, ' ')}${call.notes ? ` · ${call.notes}` : ''}`,
-        });
-      }
-      return call;
-    });
-    res.json({ success: true, data: updated });
+    const result = await updateCallDetailRecord(req, req.params.id, req.body);
+    if (result.status !== 200) return res.status(result.status).json({ success: false, error: result.error });
+    res.json({ success: true, data: result.data });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ success: false, error: error.issues[0]?.message || 'Invalid call details' });

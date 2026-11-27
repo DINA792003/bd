@@ -4,6 +4,7 @@ const database = vi.hoisted(() => ({
   objectFindFirst: vi.fn(),
   assignmentFindFirst: vi.fn(),
   layoutFindFirst: vi.fn(),
+  layoutFindMany: vi.fn(),
 }));
 
 const metadata = vi.hoisted(() => ({
@@ -14,7 +15,10 @@ vi.mock('@dct-crm/db', () => ({
   prisma: {
     objectDefinition: { findFirst: database.objectFindFirst },
     layoutAssignment: { findFirst: database.assignmentFindFirst },
-    pageLayout: { findFirst: database.layoutFindFirst },
+    pageLayout: {
+      findFirst: database.layoutFindFirst,
+      findMany: database.layoutFindMany,
+    },
   },
 }));
 
@@ -35,6 +39,7 @@ describe('resolveAssignedLayout', () => {
     database.objectFindFirst.mockResolvedValue(object);
     database.assignmentFindFirst.mockResolvedValue(null);
     database.layoutFindFirst.mockResolvedValue(null);
+    database.layoutFindMany.mockResolvedValue([]);
   });
 
   it('prefers an explicit profile assignment', async () => {
@@ -75,12 +80,14 @@ describe('resolveAssignedLayout', () => {
           required: true,
         },
       ];
-      database.layoutFindFirst.mockResolvedValue({
+      const salesLayout = {
         id: 'sales-layout',
         name: 'Sales',
         objectId: object.id,
         sections: document,
-      });
+      };
+      database.layoutFindFirst.mockResolvedValue(salesLayout);
+      database.layoutFindMany.mockResolvedValue([salesLayout]);
       metadata.getAllFieldDefinitions.mockResolvedValue([
         { name: 'id', label: 'Lead ID', required: true, isSystemField: true, editable: false },
         { name: 'lastName', label: 'Last Name', required: true, isSystemField: true, editable: true },
@@ -121,15 +128,63 @@ describe('resolveAssignedLayout', () => {
   });
 
   it('falls back to the default layout when no profile layout matches', async () => {
-    database.layoutFindFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(defaultLayout);
+    database.layoutFindFirst.mockResolvedValueOnce(null);
+    database.layoutFindMany.mockResolvedValueOnce([defaultLayout]);
 
     await expect(resolveAssignedLayout('tenant-1', 'profile-1', 'Lead', 'Sales'))
       .resolves.toBe(defaultLayout);
-    expect(database.layoutFindFirst).toHaveBeenLastCalledWith({
+    expect(database.layoutFindMany).toHaveBeenCalledWith({
       where: { tenantId: 'tenant-1', objectId: object.id },
       orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
     });
+  });
+
+  it.each([
+    'Lead',
+    'Enquiry',
+    'SiteVisit',
+    'Project',
+    'Unit',
+    'Booking',
+    'FollowUp',
+    'CallDetail',
+    'Activity',
+    'Task',
+    'RRQueue',
+    'RRQueueMember',
+    'Company',
+    'User',
+    'CustomProperty',
+  ])('keeps %s assignments scoped to that object', async (objectName) => {
+    const scopedObject = { id: `${objectName.toLowerCase()}-object`, name: objectName };
+    const scopedLayout = { id: `${objectName.toLowerCase()}-layout`, name: `${objectName} Layout`, sections: [] };
+    database.objectFindFirst.mockResolvedValue(scopedObject);
+    database.assignmentFindFirst.mockResolvedValue({ layoutId: scopedLayout.id });
+    database.layoutFindFirst.mockResolvedValue(scopedLayout);
+
+    await expect(resolveAssignedLayout('tenant-1', 'profile-1', objectName)).resolves.toBe(scopedLayout);
+    expect(database.assignmentFindFirst).toHaveBeenCalledWith({
+      where: {
+        tenantId: 'tenant-1',
+        objectName,
+        profileId: 'profile-1',
+        recordTypeKey: 'MASTER',
+      },
+    });
+    expect(database.layoutFindFirst).toHaveBeenCalledWith({
+      where: { id: scopedLayout.id, tenantId: 'tenant-1', objectId: scopedObject.id },
+    });
+  });
+
+  it('does not activate an explicitly assigned inactive layout', async () => {
+    const inactive = {
+      ...assignedLayout,
+      sections: { version: 2, isActive: false, sections: [] },
+    };
+    database.assignmentFindFirst.mockResolvedValue({ layoutId: inactive.id });
+    database.layoutFindFirst.mockResolvedValueOnce(inactive);
+    database.layoutFindMany.mockResolvedValueOnce([defaultLayout]);
+
+    await expect(resolveAssignedLayout('tenant-1', 'profile-1', 'Lead')).resolves.toBe(defaultLayout);
   });
 });

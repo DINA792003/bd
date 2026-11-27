@@ -21,6 +21,7 @@ interface ObjectMetadata {
   objectType: string;
   fields: FieldDefinition[];
   layouts: any[];
+  assignedLayout?: any;
 }
 
 export default function ObjectCreatePage() {
@@ -91,7 +92,7 @@ export default function ObjectCreatePage() {
         <CardContent>
           <DynamicForm
             fields={metadata.fields}
-            layout={metadata.layouts?.[0]}
+            layout={metadata.assignedLayout}
             onSubmit={handleSubmit}
             onCancel={() => router.push(`/objects/${objectName}`)}
             title={`Create ${metadata.label}`}

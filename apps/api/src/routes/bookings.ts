@@ -13,6 +13,7 @@ import { canAccessLead, getReportRecordAccessClause } from '../services/recordAc
 import { moveLeadToBookedBucket } from '../services/bookedBucket';
 import { withImpersonatorNames } from '../services/impersonation';
 import { createOwnerHistory } from '../services/ownerHistory';
+import { withRaiseDemandFlags } from '../services/raiseDemand';
 import { appendLeadProcessNote } from '../services/leadNotes';
 import { BOOKING_DETAIL_FIELDS, INDIAN_STATES, ORGANIZATION_TYPES, PAN_PATTERN } from '@dct-crm/shared';
 
@@ -184,7 +185,7 @@ router.get(
         orderBy: (sorted.orderBy || { createdAt: 'desc' }) as { createdAt: 'desc' },
         take: 500,
       });
-      return res.json({ success: true, data: bookings });
+      return res.json({ success: true, data: await withRaiseDemandFlags(tenantId, bookings) });
     } catch (error) {
       console.error('Failed to fetch bookings:', error);
       return res.status(500).json({ success: false, error: 'Failed to fetch bookings' });
@@ -560,7 +561,8 @@ router.get(
         },
       });
       if (!booking) return res.status(404).json({ success: false, error: 'Booking not found' });
-      return res.json({ success: true, data: booking });
+      const [withFlags] = await withRaiseDemandFlags(req.user!.tenantId, [booking]);
+      return res.json({ success: true, data: withFlags });
     } catch (error) {
       console.error('Failed to fetch booking:', error);
       return res.status(500).json({ success: false, error: 'Failed to fetch booking' });
@@ -732,7 +734,7 @@ router.get(
         },
         orderBy: { createdAt: 'desc' },
       });
-      return res.json({ success: true, data: bookings });
+      return res.json({ success: true, data: await withRaiseDemandFlags(tenantId, bookings) });
     } catch (error) {
       console.error('Failed to fetch lead bookings:', error);
       return res.status(500).json({ success: false, error: 'Failed to fetch bookings' });
@@ -1038,6 +1040,8 @@ router.get(
         basePrice: booking.quotation.basePrice,
         plcAmount: booking.quotation.plcAmount,
         discountAmount: booking.quotation.discountAmount,
+        gstPercent: booking.quotation.gstPercent,
+        gstAmount: booking.quotation.gstAmount,
         totalPrice: booking.quotation.totalPrice,
         paymentPlanName: booking.quotation.paymentPlanName,
         installments: paymentInstallments(booking.quotation.paymentPlan),
@@ -1168,6 +1172,8 @@ router.post(
               areaSqFt: quotation.area,
               areaCent: quotation.area / 435.6,
               basicPrice: quotation.basePrice,
+              gstPercent: quotation.gstPercent,
+              gstAmount: quotation.gstAmount,
               totalCostOfFlat: quotation.totalPrice,
               bookingAmount: input.bookingAmount,
             } as Prisma.InputJsonValue,

@@ -10,6 +10,7 @@ export type UnitTagSource = {
   minimumBookingAmount?: number | null;
   msp?: string | null;
   nonPlc?: string | null;
+  gst?: number | null;
   bookingLeadId?: string | null;
   opportunityLeadId?: string | null;
   ownerId?: string | null;
@@ -55,6 +56,7 @@ export function unitFieldTags(unit: UnitTagSource): Record<string, string | numb
     Minimum_Booking_Amount__c: unit.minimumBookingAmount ?? null,
     MSP__c: unit.msp ?? null,
     Non_PLC__c: unit.nonPlc ?? null,
+    GST__c: unit.gst ?? 0,
     Bookingdate__c: unit.bookingLeadId ?? null,
     Opportunity__c: unit.opportunityLeadId ?? null,
     OwnerId: unit.ownerId ?? null,

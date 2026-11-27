@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseFilterLogic } from '@dct-crm/shared';
-import { compileListFilters, publicFields, systemViewsFor, validateFilterSet } from './listViewCatalog';
+import { compileListFilters, defaultViewKey, publicFields, systemViewsFor, validateFilterSet } from './listViewCatalog';
 
 const noon = new Date('2026-10-28T06:30:00.000Z');
 
@@ -23,6 +23,13 @@ describe('list view catalog', () => {
     expect(followUps.every((name) => !leads.includes(name) || name.startsWith('Recently Viewed'))).toBe(true);
     expect(systemViewsFor('UNIT').map((view) => view.name)).toContain('On-Hold Units');
     expect(systemViewsFor('MIS_APPROVAL').map((view) => view.name)).toContain('Pending Approvals');
+  });
+
+  it('opens the all-records view by default', () => {
+    for (const module of ['LEAD', 'FOLLOW_UP', 'SITE_VISIT', 'BOOKING', 'PROJECT', 'UNIT', 'MIS_APPROVAL'] as const) {
+      expect(systemViewsFor(module).some((view) => view.key === defaultViewKey(module))).toBe(true);
+      expect(defaultViewKey(module).endsWith(':all')).toBe(true);
+    }
   });
 
   it('rejects a filter field from another module', () => {

@@ -24,6 +24,10 @@ router.use(authenticate);
 const calendarActivityTypes = ['TASK', 'SITE_VISIT', 'FOLLOW_UP', 'SCHEDULE', 'MEMO', 'MEETING'] as const;
 const activityStatuses = ['PLANNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const;
 const activityPriorities = ['LOW', 'MEDIUM', 'HIGH'] as const;
+export const activityUpdateFields = [
+  'type', 'subject', 'description', 'leadId', 'customerId', 'siteVisitId', 'assignedToId',
+  'status', 'priority', 'location', 'meetingUrl', 'notes', 'dueDate', 'startAt', 'endAt', 'reminderAt',
+];
 
 export function calendarActivityVisibilityFilter(scope: RecordScope): Prisma.ActivityWhereInput {
   if (scope.type === 'ALL') return {};
@@ -90,7 +94,6 @@ async function validateCalendarReferences(
     customerId?: string | null;
     siteVisitId?: string | null;
   },
-  res: Response,
 ) {
   if (data.assignedToId) {
     const scope = await getHierarchyRecordScope(req.user!);
@@ -100,23 +103,20 @@ async function validateCalendarReferences(
         ? [scope.userId]
         : scope.userIds;
     if (visibleUserIds && !visibleUserIds.includes(data.assignedToId)) {
-      res.status(403).json({ success: false, error: 'Assigned user is outside your reporting hierarchy' });
-      return false;
+      return { status: 403 as const, error: 'Assigned user is outside your reporting hierarchy' };
     }
     const assignee = await prisma.user.findFirst({
       where: { id: data.assignedToId, tenantId: req.tenantId!, isActive: true },
       select: { id: true },
     });
     if (!assignee) {
-      res.status(400).json({ success: false, error: 'Assigned user must be an active user in this company' });
-      return false;
+      return { status: 400 as const, error: 'Assigned user must be an active user in this company' };
     }
   }
 
   const relatedLeadId = data.leadId ?? data.customerId;
   if (relatedLeadId && !(await canAccessLeadId(req.user!, relatedLeadId))) {
-    res.status(403).json({ success: false, error: 'You do not have access to the linked lead or customer' });
-    return false;
+    return { status: 403 as const, error: 'You do not have access to the linked lead or customer' };
   }
 
   if (data.siteVisitId) {
@@ -128,12 +128,11 @@ async function validateCalendarReferences(
       select: { id: true },
     });
     if (!siteVisit) {
-      res.status(403).json({ success: false, error: 'You do not have access to the linked site visit' });
-      return false;
+      return { status: 403 as const, error: 'You do not have access to the linked site visit' };
     }
   }
 
-  return true;
+  return null;
 }
 
 router.get('/', authorize('Activity', 'read'), async (req: AuthRequest, res: Response) => {
@@ -342,7 +341,8 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
     if (data.startAt && data.endAt && new Date(data.endAt) <= new Date(data.startAt)) {
       return res.status(400).json({ success: false, error: 'End date and time must be after the start date and time' });
     }
-    if (!(await validateCalendarReferences(req, validatedData, res))) return;
+    const referenceError = await validateCalendarReferences(req, validatedData);
+    if (referenceError) return res.status(referenceError.status).json({ success: false, error: referenceError.error });
     if ((data.type === 'NOTE' && !data.description?.trim()) || (data.type === 'MEMO' && !data.description?.trim() && !data.notes?.trim())) {
       return res.status(400).json({ success: false, error: 'Note content is required' });
     }
@@ -437,24 +437,26 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
   }
 });
 
-router.put('/:id', authorize('Activity', 'edit'), async (req: AuthRequest, res: Response) => {
-  try {
+export async function updateActivityRecord(req: AuthRequest, id: string, input: unknown, expectedType?: 'TASK') {
     const existingActivity = await prisma.activity.findFirst({
-      where: { id: req.params.id, tenantId: req.tenantId! },
+      where: { id, tenantId: req.tenantId!, ...(expectedType ? { type: expectedType } : {}) },
     });
 
     if (!existingActivity) {
-      return res.status(404).json({ success: false, error: 'Activity not found' });
+      return { status: 404 as const, error: 'Activity not found' };
     }
 
     if (!(await canAccessActivity(req.user!, existingActivity))) {
-      return res.status(403).json({ success: false, error: 'You do not have access to this activity' });
+      return { status: 403 as const, error: 'You do not have access to this activity' };
     }
 
-    const data = activitySchema.partial().parse(normalizeActivityInput(req.body));
+    const data = activitySchema.partial().parse(normalizeActivityInput(input));
+    if (expectedType && data.type !== undefined && data.type !== expectedType) {
+      return { status: 400 as const, error: 'Task activity type cannot be changed by import.' };
+    }
 
     if (data.leadId !== undefined && data.customerId !== undefined && data.leadId !== data.customerId) {
-      return res.status(400).json({ success: false, error: 'Lead and customer references must match' });
+      return { status: 400 as const, error: 'Lead and customer references must match' };
     }
     const relatedLeadId = data.leadId !== undefined ? data.leadId : data.customerId;
     const validatedData = { ...data, ...(relatedLeadId !== undefined ? { leadId: relatedLeadId } : {}) };
@@ -462,12 +464,13 @@ router.put('/:id', authorize('Activity', 'edit'), async (req: AuthRequest, res: 
     const effectiveStartAt = data.startAt === undefined ? existingActivity.startAt : data.startAt ? new Date(data.startAt) : null;
     const effectiveEndAt = data.endAt === undefined ? existingActivity.endAt : data.endAt ? new Date(data.endAt) : null;
     if ((effectiveStartAt == null) !== (effectiveEndAt == null)) {
-      return res.status(400).json({ success: false, error: 'Both start and end date/time are required for calendar activities' });
+      return { status: 400 as const, error: 'Both start and end date/time are required for calendar activities' };
     }
     if (effectiveStartAt && effectiveEndAt && effectiveEndAt <= effectiveStartAt) {
-      return res.status(400).json({ success: false, error: 'End date and time must be after the start date and time' });
+      return { status: 400 as const, error: 'End date and time must be after the start date and time' };
     }
-    if (!(await validateCalendarReferences(req, validatedData, res))) return;
+    const referenceError = await validateCalendarReferences(req, validatedData);
+    if (referenceError) return referenceError;
 
     const updateData: Record<string, unknown> = {};
     for (const field of ['type', 'subject', 'description', 'leadId', 'siteVisitId', 'assignedToId', 'status', 'priority', 'location', 'meetingUrl', 'notes'] as const) {
@@ -482,7 +485,7 @@ router.put('/:id', authorize('Activity', 'edit'), async (req: AuthRequest, res: 
     else if (data.status && existingActivity.status === 'COMPLETED') updateData.completedAt = null;
 
     const activity = await prisma.activity.update({
-      where: { id: req.params.id },
+      where: { id },
       data: updateData,
       include: {
         user: { select: { id: true, firstName: true, lastName: true } },
@@ -514,7 +517,14 @@ router.put('/:id', authorize('Activity', 'edit'), async (req: AuthRequest, res: 
       }
     });
 
-    res.json({ success: true, data: calendarActivity(activity) });
+    return { status: 200 as const, data: calendarActivity(activity) };
+}
+
+router.put('/:id', authorize('Activity', 'edit'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await updateActivityRecord(req, req.params.id, req.body);
+    if (result.status !== 200) return res.status(result.status).json({ success: false, error: result.error });
+    return res.json({ success: true, data: result.data });
   } catch (error: any) {
     if (error.name === 'ZodError') {
       return res.status(400).json({ success: false, error: error.errors[0].message });

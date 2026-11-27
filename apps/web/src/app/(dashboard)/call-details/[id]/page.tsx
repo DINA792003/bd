@@ -11,6 +11,7 @@ import { RecordPageHeader } from "@/components/crm/record-page-header";
 import { callDetailsApi } from "@/lib/api";
 import { formatDateTime } from "@/lib/date-format";
 import { useToast } from "@/hooks/use-toast";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 interface CallDetailsRecord {
   id: string;
@@ -131,33 +132,17 @@ export default function CallDetailsPage() {
       </div>
 
       <div className="grid items-start gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader className="border-b bg-muted/30 py-3">
-            <CardTitle>Call Information</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-x-8 gap-y-3 p-4 sm:grid-cols-2">
-            <DetailItem label="Call Details Name">{call.name}</DetailItem>
-            <DetailItem label="Owner">{personName(call.owner)}</DetailItem>
-            <DetailItem label="Call Type">{callTypeLabel(call.status)}</DetailItem>
-            <DetailItem label="Direction">{call.callType}</DetailItem>
-            <DetailItem label="Call From">{call.callFrom}</DetailItem>
-            <DetailItem label="Call To">{call.callTo}</DetailItem>
-            <DetailItem label="Start Time">{formatDateTime(call.startAt)}</DetailItem>
-            <DetailItem label="End Time">{formatDateTime(call.endAt)}</DetailItem>
-            <DetailItem label="Duration">
-              {typeof call.duration === "number"
-                ? `${Math.floor(call.duration / 60)}m ${call.duration % 60}s`
-                : "—"}
-            </DetailItem>
-            <DetailItem label="Status">{call.status.replaceAll("_", " ")}</DetailItem>
-            <DetailItem label="Case">{call.case?.leadNumber || (call.case ? `${call.case.firstName} ${call.case.lastName}`.trim() : "—")}</DetailItem>
-            <DetailItem label="Parent ID">{call.parentId}</DetailItem>
-            <div className="border-b pb-2 sm:col-span-2">
-              <p className="text-sm text-muted-foreground">Notes</p>
-              <p className="mt-1 whitespace-pre-wrap text-sm font-medium">{call.notes || "—"}</p>
-            </div>
-          </CardContent>
-        </Card>
+        <AssignedLayoutDetail
+          className="lg:col-span-2"
+          objectName="CallDetail"
+          data={{
+            ...call,
+            ownerName: personName(call.owner),
+            createdBy: personName(call.createdBy),
+            lastModifiedBy: personName(call.lastModifiedBy),
+            leadName,
+          }}
+        />
 
         <aside className="space-y-4">
           <Card>

@@ -54,6 +54,7 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { CompleteSiteVisitDialog, emptyCompleteSiteVisitForm, type CompleteSiteVisitForm } from "@/components/crm/complete-site-visit-dialog";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 interface SiteVisitData {
   id: string;
@@ -352,21 +353,6 @@ export default function SiteVisitDetailPage() {
   const projectName = deriveProjectName(siteVisit);
   const assignedTo = deriveAssignedTo(siteVisit);
   const visitDate = deriveVisitDate(siteVisit);
-  const visitCustomFields = siteVisit.customFields || {};
-  const leadCustomFields = siteVisit.lead?.customFields || {};
-  const minimumBudget = visitCustomFields.schedule_minimum_budget || leadCustomFields.svc_minimum_budget;
-  const maximumBudget = visitCustomFields.schedule_maximum_budget || leadCustomFields.svc_maximum_budget;
-  const propertyTypes = Array.isArray(visitCustomFields.schedule_property_type) && visitCustomFields.schedule_property_type.length
-    ? visitCustomFields.schedule_property_type
-    : Array.isArray(leadCustomFields.svc_property_type) ? leadCustomFields.svc_property_type : [];
-  const bedroomPreferences = Array.isArray(visitCustomFields.schedule_bedroom_preference) && visitCustomFields.schedule_bedroom_preference.length
-    ? visitCustomFields.schedule_bedroom_preference
-    : Array.isArray(leadCustomFields.svc_bedroom_preference) ? leadCustomFields.svc_bedroom_preference : [];
-  const callSummaryRemarks =
-    visitCustomFields.schedule_call_summary_remarks ||
-    leadCustomFields.svc_call_summary_remarks ||
-    siteVisit.notes;
-
   return (
     <div className="space-y-6">
       <RecordPageHeader
@@ -412,117 +398,18 @@ export default function SiteVisitDetailPage() {
 
       <div className="grid items-start gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
-          <Card>
-            <CardHeader className="border-b bg-muted/30 py-3">
-              <CardTitle>Site Visit Information</CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-x-8 gap-y-3 p-4 sm:grid-cols-2">
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Site Visit Number</span>
-                <span className="text-right text-sm font-medium font-mono">{siteVisit.siteVisitNumber || "—"}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Assigned To</span>
-                <span className="text-right text-sm font-medium">{assignedTo}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Project</span>
-                <span className="text-right text-sm font-medium">{projectName}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Lead</span>
-                <span className="text-right text-sm font-medium">{leadName}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Scheduled Date</span>
-                <span className="text-right text-sm font-medium">{formatDateTime(visitDate)}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Site Visit Type</span>
-                <span className="text-right text-sm font-medium">{siteVisit.visitType || "—"}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Rating</span>
-                <span className="text-right text-sm font-medium">{siteVisit.customFields?.schedule_rating || siteVisit.rating || "—"}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Transport Arrangement</span>
-                <span className="text-right text-sm font-medium">
-                  {siteVisit.customFields?.schedule_transport || (siteVisit.transportRequired == null ? "—" : siteVisit.transportRequired ? "Required" : "Not Required")}
-                </span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Minimum Budget</span>
-                <span className="text-right text-sm font-medium">{minimumBudget || "—"}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Maximum Budget</span>
-                <span className="text-right text-sm font-medium">{maximumBudget || "—"}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Property Type</span>
-                <span className="text-right text-sm font-medium">
-                  {propertyTypes.join(", ") || "—"}
-                </span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Bedroom Preference</span>
-                <span className="text-right text-sm font-medium">
-                  {bedroomPreferences.join(", ") || "—"}
-                </span>
-              </div>
-              <div className="border-b pb-2 sm:col-span-2">
-                <p className="text-sm text-muted-foreground">Call Summary/Remarks</p>
-                <p className="mt-1 whitespace-pre-wrap text-sm font-medium">
-                  {callSummaryRemarks || "—"}
-                </p>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Status</span>
-                <Badge variant={STATUS_VARIANT[status] || "default"}>{STATUS_LABEL[status] || status}</Badge>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Lead Number</span>
-                <span className="text-right text-sm font-medium font-mono">{siteVisit.lead?.leadNumber || "—"}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Scheduled By</span>
-                <span className="text-right text-sm font-medium">
-                  {siteVisit.creator
-                    ? `${siteVisit.creator.firstName} ${siteVisit.creator.lastName}${siteVisit.creator.profile?.name ? ` (${siteVisit.creator.profile.name})` : ""}`
-                    : "—"}
-                </span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Phone</span>
-                <span className="text-right text-sm font-medium">{siteVisit.lead?.phone || "—"}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Created</span>
-                <span className="text-right text-sm font-medium">{formatDateTime(siteVisit.createdAt)}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Company</span>
-                <span className="text-right text-sm font-medium">{siteVisit.lead?.company || "—"}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Last Modified</span>
-                <span className="text-right text-sm font-medium">{formatDateTime(siteVisit.updatedAt)}</span>
-              </div>
-              <div className="flex items-start justify-between gap-3 border-b pb-2">
-                <span className="text-sm text-muted-foreground">Email</span>
-                <span className="break-all text-right text-sm font-medium">{siteVisit.lead?.email || "—"}</span>
-              </div>
-              {siteVisit.previousSiteVisit && (
-                <div className="flex items-start justify-between gap-3 border-b pb-2">
-                  <span className="text-sm text-muted-foreground">Previous Visit</span>
-                  <span className="text-right text-sm font-medium font-mono">
-                    {siteVisit.previousSiteVisit.siteVisitNumber || siteVisit.previousSiteVisit.id.slice(-8).toUpperCase()}
-                  </span>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <AssignedLayoutDetail
+            objectName="SiteVisit"
+            data={{
+              ...siteVisit,
+              ...(siteVisit.customFields || {}),
+              leadName,
+              leadNumber: siteVisit.lead?.leadNumber,
+              projectName,
+              assignedTo,
+              scheduledAt: visitDate,
+            }}
+          />
 
         </div>
 

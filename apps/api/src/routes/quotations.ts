@@ -25,12 +25,15 @@ const quotationSchema = z.object({
   pricePerSqFt: z.number().positive().finite(),
   plcPerSqFt: optionalNonNegativeRate,
   discountPerSqFt: optionalNonNegativeRate,
+  paymentPlanId: z.string().min(1).optional(),
   paymentPlan: z.object({
     name: z.string().trim().min(1).max(120),
     installments: z.array(z.object({
       milestone: z.string().trim().min(1, 'Milestone name is required').max(120),
       percentage: z.number().positive('Percentage must be greater than 0').max(100, 'Percentage cannot exceed 100'),
       dueDays: z.number().int('Enter a whole number of days').min(0, 'Due days cannot be negative').max(3650, 'Due days cannot exceed 3650'),
+      description: z.string().max(300).nullish(),
+      raiseDemandEnabled: z.boolean().optional(),
     }).strict()).min(1).max(12).superRefine((installments, context) => {
       const total = Math.round(installments.reduce((sum, item) => sum + item.percentage, 0) * 100) / 100;
       if (total !== 100) {
@@ -119,7 +122,7 @@ router.post(
         }),
         prisma.unit.findFirst({
           where: { id: input.unitId, tenantId, projectId: input.projectId },
-          select: { id: true, number: true, type: true, area: true, price: true, status: true },
+          select: { id: true, number: true, type: true, area: true, price: true, status: true, gst: true },
         }),
       ]);
 
@@ -142,24 +145,50 @@ router.post(
         baseRate: input.pricePerSqFt,
         plcPerSqFt: input.plcPerSqFt,
         discountPerSqFt: input.discountPerSqFt,
+        // GST always comes from the stored unit, never from the client.
+        gstPercent: unit.gst,
       });
-      const { basePrice, plcAmount, discountAmount, finalRate, totalPrice } = pricing;
+      const { basePrice, plcAmount, discountAmount, finalRate, totalPrice, gstPercent, gstAmount } = pricing;
       if (!Object.values(pricing).every(Number.isFinite)) {
         return res.status(400).json({ success: false, error: 'Quotation price calculations must be finite' });
       }
       if (finalRate < 0) {
         return res.status(400).json({ success: false, error: 'Final rate after discount cannot be negative' });
       }
+      let selectedPlan = input.paymentPlan;
+      if (input.paymentPlanId) {
+        // A configured plan is resolved server-side so the snapshot always reflects
+        // the tenant's current active plan, never client-supplied values.
+        const template = await prisma.paymentPlanTemplate.findFirst({
+          where: { id: input.paymentPlanId, tenantId, isActive: true, availableInQuotations: true },
+          include: { milestones: { orderBy: { position: 'asc' } } },
+        });
+        if (!template) {
+          return res.status(400).json({ success: false, error: 'The selected payment plan is no longer available. Choose another plan.' });
+        }
+        selectedPlan = {
+          name: template.name,
+          installments: template.milestones.map((milestone) => ({
+            milestone: milestone.name,
+            percentage: Number(milestone.percentage),
+            dueDays: milestone.dueDays,
+            description: milestone.description,
+            raiseDemandEnabled: milestone.raiseDemandEnabled,
+          })),
+        };
+      }
       const installmentAmounts = quotationScheduleAmounts(
         totalPrice,
-        input.paymentPlan.installments.map((installment) => installment.percentage),
+        selectedPlan.installments.map((installment) => installment.percentage),
       );
       const paymentPlan = {
-        name: input.paymentPlan.name,
-        installments: input.paymentPlan.installments.map((installment, index) => ({
+        name: selectedPlan.name,
+        installments: selectedPlan.installments.map((installment, index) => ({
           milestone: installment.milestone,
           percentage: installment.percentage,
           dueDays: installment.dueDays,
+          ...(installment.description ? { description: installment.description } : {}),
+          ...(input.paymentPlanId ? { raiseDemandEnabled: installment.raiseDemandEnabled === true } : {}),
           amount: installmentAmounts[index],
         })),
       };
@@ -202,9 +231,12 @@ router.post(
             basePrice,
             plcAmount,
             discountAmount,
+            gstPercent,
+            gstAmount,
             totalPrice,
             paymentPlanName: paymentPlan.name,
             paymentPlan: paymentPlan as Prisma.InputJsonValue,
+            ...(input.paymentPlanId ? { paymentPlanTemplateId: input.paymentPlanId } : {}),
             terms: input.terms?.trim() || null,
           },
           include: {
@@ -350,6 +382,8 @@ router.get(
         basePrice: quotation.basePrice,
         plcAmount: quotation.plcAmount,
         discountAmount: quotation.discountAmount,
+        gstPercent: quotation.gstPercent,
+        gstAmount: quotation.gstAmount,
         totalPrice: quotation.totalPrice,
         paymentPlanName: quotation.paymentPlanName,
         installments: paymentInstallments(quotation.paymentPlan),

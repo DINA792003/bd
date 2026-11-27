@@ -90,6 +90,8 @@ export async function resolveAssignedLayout(
 ) {
   const object = await findObject(tenantId, objectName);
   if (!object) return null;
+  const isActive = (layout: { name: string; sections: unknown }) =>
+    parseLayoutDocument(layout.sections, layout.name).isActive;
   const table = assignments();
   if (table && profileId) {
     try {
@@ -100,7 +102,7 @@ export async function resolveAssignedLayout(
         const assigned = await prisma.pageLayout.findFirst({
           where: { id: assignment.layoutId, tenantId, objectId: object.id },
         });
-        if (assigned) return assigned;
+        if (assigned && isActive(assigned)) return assigned;
       }
     } catch (error) {
       console.error('Layout resolve failed:', error);
@@ -115,12 +117,13 @@ export async function resolveAssignedLayout(
         name: { equals: profileName.trim(), mode: 'insensitive' },
       },
     });
-    if (profileLayout) return profileLayout;
+    if (profileLayout && isActive(profileLayout)) return profileLayout;
   }
-  return prisma.pageLayout.findFirst({
+  const layouts = await prisma.pageLayout.findMany({
     where: { tenantId, objectId: object.id },
     orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
   });
+  return layouts.find(isActive) || null;
 }
 
 export async function layoutAssignmentMatrix(tenantId: string, objectName: string) {
@@ -134,7 +137,7 @@ export async function layoutAssignmentMatrix(tenantId: string, objectName: strin
     }),
     prisma.pageLayout.findMany({
       where: { tenantId, objectId: object.id },
-      select: { id: true, name: true, isDefault: true },
+      select: { id: true, name: true, isDefault: true, sections: true },
       orderBy: { name: 'asc' },
     }),
   ]);
@@ -147,14 +150,16 @@ export async function layoutAssignmentMatrix(tenantId: string, objectName: strin
       console.error('Layout assignment matrix failed:', error);
     }
   }
-  const defaultLayout = layouts.find((layout) => layout.isDefault) || layouts[0] || null;
+  const activeLayouts = layouts.filter((layout) => parseLayoutDocument(layout.sections, layout.name).isActive);
+  const activeLayoutIds = new Set(activeLayouts.map((layout) => layout.id));
+  const defaultLayout = activeLayouts.find((layout) => layout.isDefault) || activeLayouts[0] || null;
   return {
     objectName: object.name,
     recordTypes: [{ key: 'MASTER', label: 'Master' }],
     profiles,
-    layouts,
+    layouts: activeLayouts.map(({ sections: _sections, ...layout }) => layout),
     defaultLayoutId: defaultLayout?.id || null,
-    assignments: rows.map((row) => ({
+    assignments: rows.filter((row) => activeLayoutIds.has(row.layoutId)).map((row) => ({
       profileId: row.profileId,
       recordTypeKey: row.recordTypeKey || 'MASTER',
       layoutId: row.layoutId,

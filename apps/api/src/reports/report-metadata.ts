@@ -311,6 +311,7 @@ export const REPORT_OBJECTS: Record<string, ReportObject> = {
       Villa_Price__c: { label: 'Villa Price', path: 'villaPrice', type: 'number' },
       Allowed_Discountt__c: { label: 'Allowed Discountt', path: 'allowedDiscount', type: 'string' },
       Minimum_Booking_Amount__c: { label: 'Minimum Booking Amount', path: 'minimumBookingAmount', type: 'number' },
+      GST__c: { label: 'GST (%)', path: 'gst', type: 'number' },
       MSP__c: { label: 'MSP', path: 'msp', type: 'string' },
       PLC__c: { label: 'PLC', path: 'plc', type: 'string' },
       Non_PLC__c: { label: 'Non PLC', path: 'nonPlc', type: 'string' },

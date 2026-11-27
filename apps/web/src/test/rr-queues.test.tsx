@@ -24,6 +24,9 @@ vi.mock("@/lib/api", () => ({
     setMemberActive: vi.fn(),
   },
   userApi: { list: testState.listUsers },
+  objectManagerApi: {
+    getObject: vi.fn().mockResolvedValue({ data: { data: { fields: [], assignedLayout: null } } }),
+  },
 }));
 
 vi.mock("@/components/crm/user-lookup", () => ({
@@ -101,7 +104,8 @@ describe("Round Robin queue detail", () => {
   it("allows editing the displayed Lead Status field and saves it to the queue API", async () => {
     render(<RRQueueDetailsPage params={{ id: "queue-1" }} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Edit Lead Status" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Details" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     const availableStatuses = screen.getByLabelText("Lead Status available");
     fireEvent.change(availableStatuses, { target: { value: "INCOMING" } });
     fireEvent.click(screen.getByRole("button", { name: "Add Lead Status" }));

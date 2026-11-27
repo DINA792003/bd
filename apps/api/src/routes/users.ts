@@ -421,67 +421,66 @@ router.post('/', authorize('User', 'create'), async (req: AuthRequest, res: Resp
   }
 });
 
-router.put('/:id', authorize('User', 'edit'), async (req: AuthRequest, res: Response) => {
-  try {
-    rejectManagedUserFields(req.body);
+export async function updateUserRecord(tenantId: string, actorId: string, id: string, input: unknown) {
+    rejectManagedUserFields(input);
     const existingUser = await prisma.user.findFirst({
-      where: { id: req.params.id, tenantId: req.tenantId! },
+      where: { id, tenantId },
     });
 
     if (!existingUser) {
-      return res.status(404).json({ success: false, error: 'User not found' });
+      return { status: 404 as const, error: 'User not found' };
     }
 
-    const data = updateUserSchema.parse(req.body);
+    const data = updateUserSchema.parse(input);
     if (data.email !== undefined && data.email !== existingUser.email.toLowerCase()) {
       const emailInUse = await prisma.user.findFirst({
         where: {
-          tenantId: req.tenantId!,
-          id: { not: req.params.id },
+          tenantId,
+          id: { not: id },
           email: { equals: data.email, mode: 'insensitive' },
         },
         select: { id: true },
       });
       if (emailInUse) {
-        return res.status(409).json({ success: false, error: 'This email is already being used in this company.' });
+        return { status: 409 as const, error: 'This email is already being used in this company.' };
       }
     }
     const phone = resolveUserPhoneChange({
       mode: 'update',
       existingPhone: existingUser.phone,
       incomingPhone: data.phone,
-      country: await tenantCountry(req.tenantId!),
+      country: await tenantCountry(tenantId),
     });
-    if (!phone.ok) return res.status(400).json({ success: false, error: phone.error });
+    if (!phone.ok) return { status: 400 as const, error: phone.error };
 
     if (data.profileId) {
       const profile = await prisma.profile.findFirst({
-        where: { id: data.profileId, OR: [{ tenantId: req.tenantId! }, { isGlobal: true }] },
+        where: { id: data.profileId, OR: [{ tenantId }, { isGlobal: true }] },
         select: { id: true },
       });
-      if (!profile) return res.status(400).json({ success: false, error: 'Profile not found in this tenant' });
+      if (!profile) return { status: 400 as const, error: 'Profile not found in this tenant' };
     }
     const roleIds = data.roleIds ?? (data.roleId ? [data.roleId] : undefined);
     if (roleIds) {
       const uniqueRoleIds = [...new Set(roleIds)];
-      const roleCount = await prisma.role.count({ where: { id: { in: uniqueRoleIds }, tenantId: req.tenantId! } });
-      if (roleCount !== uniqueRoleIds.length) return res.status(400).json({ success: false, error: 'One or more roles were not found in this tenant' });
+      const roleCount = await prisma.role.count({ where: { id: { in: uniqueRoleIds }, tenantId } });
+      if (roleCount !== uniqueRoleIds.length) return { status: 400 as const, error: 'One or more roles were not found in this tenant' };
     }
 
     if (data.profileId !== undefined && data.profileId !== existingUser.profileId) {
-      const capacityCheck = await checkCapacityLimits(req.tenantId!, data.profileId, req.params.id);
+      const capacityCheck = await checkCapacityLimits(tenantId, data.profileId, id);
       if (!capacityCheck.allowed) {
         await prisma.auditLog.create({
           data: {
-            tenantId: req.tenantId!,
-            userId: req.user!.id,
+            tenantId,
+            userId: actorId,
             action: 'UPDATE',
             objectType: 'User',
-            objectId: req.params.id,
+            objectId: id,
             newValues: { profileId: data.profileId, reason: 'capacity_limit', error: capacityCheck.error },
           },
         });
-        return res.status(403).json({ success: false, error: capacityCheck.error });
+        return { status: 403 as const, error: capacityCheck.error || 'User capacity limit reached' };
       }
     }
 
@@ -490,7 +489,7 @@ router.put('/:id', authorize('User', 'edit'), async (req: AuthRequest, res: Resp
     if (phone.phone === undefined) delete userData.phone;
     else userData.phone = phone.phone;
     const user = await prisma.user.update({
-      where: { id: req.params.id },
+      where: { id },
       data: userData,
       select: {
         id: true,
@@ -507,22 +506,22 @@ router.put('/:id', authorize('User', 'edit'), async (req: AuthRequest, res: Resp
     });
 
     if (data.email !== undefined && data.email !== existingUser.email.toLowerCase()) {
-      await endAllUserSessions(existingUser.id, req.tenantId!, 'REVOKED');
+      await endAllUserSessions(existingUser.id, tenantId, 'REVOKED');
     }
 
     if (roleIds) {
       await prisma.$transaction(async (tx) => {
-        await tx.userRole.deleteMany({ where: { userId: req.params.id } });
+        await tx.userRole.deleteMany({ where: { userId: id } });
         if (roleIds.length > 0) {
-          await tx.userRole.createMany({ data: [...new Set(roleIds)].map((roleId) => ({ userId: req.params.id, roleId })) });
+          await tx.userRole.createMany({ data: [...new Set(roleIds)].map((roleId) => ({ userId: id, roleId })) });
         }
       });
     }
 
     await prisma.auditLog.create({
       data: {
-        tenantId: req.tenantId!,
-        userId: req.user!.id,
+        tenantId,
+        userId: actorId,
         action: 'UPDATE',
         objectType: 'User',
         objectId: user.id,
@@ -531,7 +530,14 @@ router.put('/:id', authorize('User', 'edit'), async (req: AuthRequest, res: Resp
       },
     });
 
-    res.json({ success: true, data: user });
+    return { status: 200 as const, data: user };
+}
+
+router.put('/:id', authorize('User', 'edit'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await updateUserRecord(req.tenantId!, req.user!.id, req.params.id, req.body);
+    if (result.status !== 200) return res.status(result.status).json({ success: false, error: result.error });
+    return res.json({ success: true, data: result.data });
   } catch (error: any) {
     if (error.name === 'ZodError' || error.name === 'ManagedUserFieldError') {
       return res.status(400).json({ success: false, error: error.name === 'ZodError' ? error.errors[0].message : error.message });

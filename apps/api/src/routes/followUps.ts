@@ -361,46 +361,45 @@ router.post('/', authorize('FollowUp', 'create'), async (req: AuthRequest, res: 
   }
 });
 
-router.put('/:id', authorize('FollowUp', 'edit'), async (req: AuthRequest, res: Response) => {
-  try {
+export async function updateFollowUpRecord(req: AuthRequest, id: string, input: unknown) {
     const existingFollowUp = await prisma.followUp.findFirst({
-      where: { id: req.params.id, ...followUpWriteAccessWhere(req.user!, req.tenantId!) },
+      where: { id, ...followUpWriteAccessWhere(req.user!, req.tenantId!) },
     });
 
     if (!existingFollowUp) {
-      return res.status(404).json({ success: false, error: 'Follow-up not found' });
+      return { status: 404 as const, error: 'Follow-up not found' };
     }
 
-    const data = followUpSchema.partial().parse(req.body);
+    const data = followUpSchema.partial().parse(input);
     if (data.dueDate && (data.status || existingFollowUp.status) === 'SCHEDULED') {
       const scheduleError = futureFollowUpError(data.dueDate);
-      if (scheduleError) return res.status(400).json({ success: false, error: scheduleError });
+      if (scheduleError) return { status: 400 as const, error: scheduleError };
     }
     if (data.leadId && data.leadId !== existingFollowUp.leadId && !(await canAccessLeadId(req.user!, data.leadId))) {
-      return res.status(403).json({ success: false, error: 'You do not have access to the linked lead' });
+      return { status: 403 as const, error: 'You do not have access to the linked lead' };
     }
     if (data.ownerId) {
       if (!(await userIsInReportingScope(req, data.ownerId))) {
-        return res.status(403).json({ success: false, error: 'Assigned user is outside your reporting hierarchy' });
+        return { status: 403 as const, error: 'Assigned user is outside your reporting hierarchy' };
       }
       const activeOwner = await prisma.user.findFirst({
         where: { id: data.ownerId, tenantId: req.tenantId!, isActive: true },
         select: { id: true },
       });
       if (!activeOwner) {
-        return res.status(400).json({ success: false, error: 'Assigned user is not active in this company' });
+        return { status: 400 as const, error: 'Assigned user is not active in this company' };
       }
     }
     if (data.assignedToId) {
       if (!(await userIsInReportingScope(req, data.assignedToId))) {
-        return res.status(403).json({ success: false, error: 'Assigned user is outside your reporting hierarchy' });
+        return { status: 403 as const, error: 'Assigned user is outside your reporting hierarchy' };
       }
       const activeAssignedTo = await prisma.user.findFirst({
         where: { id: data.assignedToId, tenantId: req.tenantId!, isActive: true },
         select: { id: true },
       });
       if (!activeAssignedTo) {
-        return res.status(400).json({ success: false, error: 'Assigned user is not active in this company' });
+        return { status: 400 as const, error: 'Assigned user is not active in this company' };
       }
     }
 
@@ -409,7 +408,7 @@ router.put('/:id', authorize('FollowUp', 'edit'), async (req: AuthRequest, res: 
       enquiryId: data.enquiryId === undefined ? existingFollowUp.enquiryId : data.enquiryId,
       bookingId: data.bookingId === undefined ? existingFollowUp.bookingId : data.bookingId,
     });
-    if ('error' in links) return res.status(400).json({ success: false, error: links.error });
+    if ('error' in links) return { status: 400 as const, error: links.error || 'Invalid follow-up links' };
     const updateData: any = { ...data, leadId: links.leadId, enquiryId: links.enquiryId, bookingId: links.bookingId };
     if (data.dueDate) updateData.dueDate = new Date(data.dueDate);
     if (data.status && data.status !== existingFollowUp.status && data.isSystemCancelled !== true) {
@@ -456,7 +455,7 @@ router.put('/:id', authorize('FollowUp', 'edit'), async (req: AuthRequest, res: 
         });
       }
       const updated = await tx.followUp.update({
-        where: { id: req.params.id },
+        where: { id },
         data: updateData,
         include: {
           owner: { select: { id: true, firstName: true, lastName: true } },
@@ -494,7 +493,14 @@ router.put('/:id', authorize('FollowUp', 'edit'), async (req: AuthRequest, res: 
       return updated;
     });
 
-    res.json({ success: true, data: followUp });
+    return { status: 200 as const, data: followUp };
+}
+
+router.put('/:id', authorize('FollowUp', 'edit'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await updateFollowUpRecord(req, req.params.id, req.body);
+    if (result.status !== 200) return res.status(result.status).json({ success: false, error: result.error });
+    return res.json({ success: true, data: result.data });
   } catch (error: any) {
     if (error.name === 'ZodError') {
       return res.status(400).json({ success: false, error: error.errors[0].message });

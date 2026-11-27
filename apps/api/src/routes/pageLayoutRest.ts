@@ -47,21 +47,23 @@ router.post('/', requirePermission('PROFILE_PERMISSION_MANAGE'), async (req: Aut
     const sections = req.body?.sections ?? parseLayoutDocument(null, name);
     const invalid = await validateIncomingSections(req.tenantId!, object.id, object.name, sections);
     if (invalid) return res.status(400).json({ success: false, error: invalid });
-    if (req.body?.isDefault) {
-      await prisma.pageLayout.updateMany({
-        where: { tenantId: req.tenantId!, objectId: object.id, isDefault: true },
-        data: { isDefault: false },
+    const layout = await prisma.$transaction(async (tx) => {
+      if (req.body?.isDefault) {
+        await tx.pageLayout.updateMany({
+          where: { tenantId: req.tenantId!, objectId: object.id, isDefault: true },
+          data: { isDefault: false },
+        });
+      }
+      return tx.pageLayout.create({
+        data: {
+          tenantId: req.tenantId!,
+          objectId: object.id,
+          name,
+          isDefault: req.body?.isDefault === true,
+          sections: JSON.stringify(sections),
+          createdBy: req.user!.id,
+        },
       });
-    }
-    const layout = await prisma.pageLayout.create({
-      data: {
-        tenantId: req.tenantId!,
-        objectId: object.id,
-        name,
-        isDefault: req.body?.isDefault === true,
-        sections: JSON.stringify(sections),
-        createdBy: req.user!.id,
-      },
     });
     await writeLayoutAudit(req.tenantId!, req.user?.id, 'CREATE', layout.id, null, { name, sections });
     invalidateCache(req.tenantId!, object.name);
@@ -150,20 +152,22 @@ router.put('/:id', requirePermission('PROFILE_PERMISSION_MANAGE'), async (req: A
       const invalid = await validateIncomingSections(req.tenantId!, existing.object.id, existing.object.name, req.body.sections);
       if (invalid) return res.status(400).json({ success: false, error: invalid });
     }
-    if (req.body?.isDefault === true) {
-      await prisma.pageLayout.updateMany({
-        where: { tenantId: req.tenantId!, objectId: existing.objectId, isDefault: true, id: { not: existing.id } },
-        data: { isDefault: false },
+    const layout = await prisma.$transaction(async (tx) => {
+      if (req.body?.isDefault === true) {
+        await tx.pageLayout.updateMany({
+          where: { tenantId: req.tenantId!, objectId: existing.objectId, isDefault: true, id: { not: existing.id } },
+          data: { isDefault: false },
+        });
+      }
+      return tx.pageLayout.update({
+        where: { id: existing.id },
+        data: {
+          ...(req.body?.name !== undefined && { name: String(req.body.name).trim() }),
+          ...(req.body?.isDefault !== undefined && { isDefault: req.body.isDefault === true }),
+          ...(req.body?.sections !== undefined && { sections: JSON.stringify(req.body.sections) }),
+          updatedBy: req.user!.id,
+        },
       });
-    }
-    const layout = await prisma.pageLayout.update({
-      where: { id: existing.id },
-      data: {
-        ...(req.body?.name !== undefined && { name: String(req.body.name).trim() }),
-        ...(req.body?.isDefault !== undefined && { isDefault: req.body.isDefault === true }),
-        ...(req.body?.sections !== undefined && { sections: JSON.stringify(req.body.sections) }),
-        updatedBy: req.user!.id,
-      },
     });
     await writeLayoutAudit(req.tenantId!, req.user?.id, 'UPDATE', layout.id, { name: existing.name, sections: existing.sections }, { name: layout.name, sections: layout.sections });
     invalidateCache(req.tenantId!, existing.object.name);

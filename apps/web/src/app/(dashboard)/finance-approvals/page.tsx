@@ -40,7 +40,6 @@ interface FinanceReceipt {
     leadNumber?: string | null;
     firstName?: string | null;
     lastName: string;
-    totalLandAmount?: number | null;
   };
   booking: {
     bookingNumber: string;
@@ -107,7 +106,7 @@ export default function FinanceApprovalsPage() {
       toast({
         title: decision === "APPROVE" ? "Receipt approved" : "Receipt rejected",
         description: decision === "APPROVE"
-          ? `${currency(receipt.amount)} was deducted from the Lead's Total Land Amount. Booking Amount was not changed.`
+          ? `${currency(receipt.amount)} was applied to the booking's quotation balance.`
           : "The receipt was rejected; no amount was deducted.",
       });
       await loadReceipts();
@@ -166,7 +165,7 @@ export default function FinanceApprovalsPage() {
         <div>
           <p className="text-xs font-semibold uppercase tracking-wide text-sky-700">Finance Team</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Receipt Approvals</h1>
-          <p className="mt-1 text-sm text-slate-600">Review every receipt submitted for a lead. Approved amounts reduce Total Land Amount once; Booking Amount is unchanged.</p>
+          <p className="mt-1 text-sm text-slate-600">Review submitted receipts against each booking's quotation total.</p>
         </div>
         <div className="flex items-center gap-3">
           <Badge variant="secondary">{pendingCount} pending</Badge>
@@ -241,9 +240,7 @@ export default function FinanceApprovalsPage() {
                     <div className="text-right">
                       <p className="text-lg font-semibold text-slate-900">{currency(receipt.amount)}</p>
                       <p className="text-xs text-slate-500">
-                        Total Land Amount: {receipt.lead.totalLandAmount == null
-                          ? `Not set · will initialize from quotation (${currency(receipt.booking.quotation.totalPrice)})`
-                          : currency(receipt.lead.totalLandAmount)}
+                        Quotation Total: {currency(receipt.booking.quotation.totalPrice)}
                       </p>
                     </div>
                   </div>

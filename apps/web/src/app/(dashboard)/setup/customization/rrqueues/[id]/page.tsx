@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 type Tab = "related" | "details";
 type QueueUpdate = Parameters<typeof rrQueueApi.update>[1];
@@ -228,23 +229,22 @@ function QueueDetails({ queue, options, users, editing, saving, onSave, onStartE
     <div className="sticky bottom-0 flex justify-center gap-3 border-t bg-card px-6 py-4 shadow-[0_-4px_8px_rgba(0,0,0,0.12)]"><Button variant="outline" onClick={cancelEdit} disabled={saving}>Cancel</Button><Button onClick={() => void save()} disabled={saving || !name.trim() || !projectId}>{saving ? "Saving..." : "Save"}</Button></div>
   </Card>;
 
-  return <Card className="rounded-xl border-0 bg-card shadow-sm"><CardContent className="grid gap-x-12 px-6 py-5 md:grid-cols-2">
-    <div>
-      <QueueDetailRow label="Name" onEdit={onStartEdit}>{queue.name}</QueueDetailRow>
-      <QueueDetailRow label="Project Assigned" onEdit={onStartEdit}>{queue.project?.name || renderValues(queue.projectInterested || [], options.projects)}</QueueDetailRow>
-      <QueueDetailRow label="Active" onEdit={onStartEdit}>{queue.active ? "Active" : "Inactive"}</QueueDetailRow>
-      <QueueDetailRow label="Lead Status" onEdit={onStartEdit} info>{renderValues(queue.leadStatus || [], options.statuses)}</QueueDetailRow>
-      <QueueDetailRow label="No of users" info>{queue.noOfUsers ?? 0}</QueueDetailRow>
-      <QueueDetailRow label="Lead Count" info>{queue.leadCount ?? 0}</QueueDetailRow>
-      <QueueDetailRow label="Previous id" info>{queue.previousId ?? 0}</QueueDetailRow>
-      <QueueDetailRow label="Created By">{queue.createdBy ? `${queue.createdBy.firstName} ${queue.createdBy.lastName}, ` : ""}{queue.createdAt ? new Date(queue.createdAt).toLocaleString() : "-"}</QueueDetailRow>
-    </div>
-    <div>
-      <QueueDetailRow label="Lead Source" onEdit={onStartEdit}>{renderValues(queue.leadSource || [], options.sources)}</QueueDetailRow>
-      <QueueDetailRow label="Owner" onEdit={onStartEdit}>{queue.owner ? <span className="inline-flex items-center gap-2"><UserRound className="h-5 w-5 text-muted-foreground" />{queue.owner.firstName} {queue.owner.lastName}</span> : "Unassigned"}</QueueDetailRow>
-      <QueueDetailRow label="Last Modified By">{queue.updatedBy ? `${queue.updatedBy.firstName} ${queue.updatedBy.lastName}, ` : ""}{queue.updatedAt ? new Date(queue.updatedAt).toLocaleString() : "-"}</QueueDetailRow>
-    </div>
-  </CardContent></Card>;
+  return <AssignedLayoutDetail
+    objectName="RRQueue"
+    data={{
+      ...queue,
+      projectName: queue.project?.name || renderValues(queue.projectInterested || [], options.projects),
+      ownerName: queue.owner
+        ? `${queue.owner.firstName} ${queue.owner.lastName}`.trim()
+        : "Unassigned",
+      createdByName: queue.createdBy
+        ? `${queue.createdBy.firstName} ${queue.createdBy.lastName}`.trim()
+        : "",
+      updatedByName: queue.updatedBy
+        ? `${queue.updatedBy.firstName} ${queue.updatedBy.lastName}`.trim()
+        : "",
+    }}
+  />;
 }
 
 function QueueDetailRow({ label, children, onEdit, info = false }: { label: string; children: React.ReactNode; onEdit?: () => void; info?: boolean }) {

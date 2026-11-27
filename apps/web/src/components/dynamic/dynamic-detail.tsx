@@ -14,10 +14,11 @@ import {
   Pencil,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { layoutSectionsForForm } from "@dct-crm/shared";
 
 interface PageLayout {
   name: string;
-  sections: { name: string; fields: string[] }[];
+  sections: unknown;
 }
 
 interface DynamicDetailProps {
@@ -39,6 +40,87 @@ interface DynamicDetailProps {
     objectName: string;
     foreignKey: string;
   }[];
+}
+
+export function PageLayoutSections({
+  fields,
+  layout,
+  record,
+  onEdit,
+  canUpdate = false,
+}: Pick<DynamicDetailProps, "fields" | "layout" | "record" | "onEdit" | "canUpdate">) {
+  const displayFields = fields.filter((field) => field.visible !== false);
+  const configuredSections = layout
+    ? layoutSectionsForForm(layout.sections, layout.name)
+      .filter((section) => section.showOnDetail)
+    : [];
+  const sections = configuredSections.length > 0
+    ? configuredSections
+    : [{
+        name: "Details",
+        fields: displayFields.map((field) => field.name),
+        columns: 2 as const,
+        showOnDetail: true,
+        showOnEdit: true,
+        readOnly: {},
+        required: {},
+      }];
+  const fieldsByName = new Map(displayFields.map((field) => [field.name, field]));
+  const recordData = {
+    ...(record?.customFields && typeof record.customFields === "object" ? record.customFields : {}),
+    ...(record?.data && typeof record.data === "object" ? record.data : {}),
+    ...record,
+  };
+
+  return (
+    <div className="space-y-6">
+      {sections.map((section) => {
+        const sectionFields = section.fields
+          .map((name) => fieldsByName.get(name))
+          .filter((field): field is FieldDefinition => Boolean(field));
+        if (!sectionFields.length) return null;
+        return (
+          <Card key={section.name}>
+            <CardHeader>
+              <CardTitle className="text-sm font-medium text-muted-foreground">
+                {section.name}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="pt-0">
+              <div className={section.columns === 1 ? "grid gap-x-8" : "grid gap-x-8 md:grid-cols-2"}>
+                {sectionFields.map((field) => (
+                  <div
+                    key={field.id}
+                    className={`flex min-w-0 items-start justify-between gap-3 border-b py-2 ${
+                      field.fieldType === "longText" || field.fieldType === "richText"
+                        ? "md:col-span-2"
+                        : ""
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <FieldDisplay field={field} value={recordData[field.name]} />
+                    </div>
+                    {canUpdate && onEdit && field.editable !== false && !section.readOnly[field.name] && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 shrink-0 text-muted-foreground"
+                        aria-label={`Edit ${field.label}`}
+                        onClick={onEdit}
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        );
+      })}
+    </div>
+  );
 }
 
 export function DynamicDetail({
@@ -87,108 +169,6 @@ export function DynamicDetail({
     );
   }
 
-  const displayFields = fields.filter(
-    (f) =>
-      f.visible &&
-      !["id", "is_active", "created_by", "updated_at"].includes(f.name)
-  );
-
-  let parsedSections: { name: string; fields: string[] }[] = [];
-  if (layout?.sections) {
-    if (Array.isArray(layout.sections)) {
-      parsedSections = layout.sections;
-    } else if (typeof layout.sections === "string") {
-      try {
-        const parsed = JSON.parse(layout.sections);
-        if (Array.isArray(parsed)) {
-          parsedSections = parsed;
-        }
-      } catch (e) {
-        console.warn("Failed to parse layout sections:", e);
-      }
-    }
-  }
-
-  const sections = parsedSections.length > 0 ? parsedSections : [
-    {
-      name: "Details",
-      fields: displayFields.filter(
-        (f) =>
-          !["record_number", "owner", "created_at"].includes(f.name)
-      ).map((f) => f.name),
-    },
-    {
-      name: "System Information",
-      fields: ["record_number", "owner", "created_at"],
-    },
-  ];
-
-  const systemFields = fields.filter(
-    (f) =>
-      f.isSystemField ||
-      ["record_number", "owner", "created_by", "created_at", "updated_at"].includes(f.name)
-  );
-
-  const customFields = fields.filter(
-    (f) =>
-      !f.isSystemField &&
-      !["id", "record_number", "owner", "created_by", "created_at", "updated_at", "is_active"].includes(f.name)
-  );
-
-  const getFieldByName = (name: string) =>
-    displayFields.find((field) => field.name === name);
-
-  const renderSection = (section: { name: string; fields: string[] }) => {
-    const sectionFields = section.fields
-      .map(getFieldByName)
-      .filter((f): f is FieldDefinition => !!f && !f.isSystemField);
-
-    if (sectionFields.length === 0) return null;
-
-    return (
-      <Card key={section.name}>
-        <CardHeader>
-          <CardTitle className="text-sm font-medium text-muted-foreground">
-            {section.name}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="pt-0">
-          <div className="grid gap-x-8 md:grid-cols-2">
-            {sectionFields.map((field) => (
-              <div
-                key={field.id}
-                className={`flex min-w-0 items-start justify-between gap-3 border-b py-2 ${
-                  field.fieldType === "longText" || field.fieldType === "richText"
-                    ? "md:col-span-2"
-                    : ""
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <FieldDisplay
-                    field={field}
-                    value={record.data?.[field.name] ?? record[field.name]}
-                  />
-                </div>
-                {canUpdate && onEdit && field.editable !== false && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 shrink-0 text-muted-foreground"
-                    aria-label={`Edit ${field.label}`}
-                    onClick={onEdit}
-                  >
-                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                )}
-              </div>
-            ))}
-          </div>
-        </CardContent>
-      </Card>
-    );
-  };
-
   const recordTitle =
     record.data?.name ||
     record.data?.title ||
@@ -231,7 +211,7 @@ export function DynamicDetail({
         </TabsList>
 
         <TabsContent value="details" className="space-y-6">
-          {sections.map((section) => renderSection(section))}
+          <PageLayoutSections fields={fields} layout={layout} record={record} onEdit={onEdit} canUpdate={canUpdate} />
         </TabsContent>
 
         {relatedLists && relatedLists.length > 0 && (

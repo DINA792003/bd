@@ -35,6 +35,7 @@ export const projectSchema = projectFields.refine(coordinatesArePaired, {
 export const updateProjectSchema = projectFields.partial().refine(coordinatesArePaired, {
   message: 'Latitude and longitude must be provided together',
 });
+export const projectUpdateFields = Object.keys(projectFields.shape);
 const projectMapUrlSchema = z.object({ url: z.string().url().max(2048) });
 const projectGeocodeSchema = z.object({
   latitude: z.number().finite().min(-90).max(90),
@@ -55,6 +56,41 @@ function withLocationUrl<T extends { latitude: unknown; longitude: unknown; mapU
       ? projectMapUrl(latitude, longitude)
       : null),
   };
+}
+
+export async function updateProjectRecord(tenantId: string, userId: string, id: string, input: unknown) {
+  const data = updateProjectSchema.parse(input);
+  const existing = await prisma.project.findFirst({ where: { id, tenantId } });
+  if (!existing) return null;
+
+  const existingLatitude = existing.latitude == null ? null : Number(existing.latitude);
+  const existingLongitude = existing.longitude == null ? null : Number(existing.longitude);
+  const latitude = data.latitude === undefined ? existingLatitude : data.latitude;
+  const longitude = data.longitude === undefined ? existingLongitude : data.longitude;
+  const coordinatesChanged = data.latitude !== undefined &&
+    (data.latitude !== existingLatitude || data.longitude !== existingLongitude);
+  const locationFieldsChanged = data.address !== undefined || data.city !== undefined || data.state !== undefined;
+  const shouldResolveLocation = coordinatesChanged ||
+    (latitude != null && longitude != null && locationFieldsChanged);
+  const location = shouldResolveLocation
+    ? await resolveLocationForProjectWrite(latitude, longitude, existing.address, existing.city, existing.state)
+    : null;
+
+  const project = await prisma.project.update({
+    where: { id },
+    data: {
+      ...data,
+      ...(location && {
+        address: location.address,
+        city: location.city,
+        state: location.state,
+        mapUrl: location.mapUrl,
+      }),
+      updatedAt: new Date(),
+    },
+  });
+  await auditLog(tenantId, userId, 'UPDATE', 'Project', id, null, data);
+  return { project: withLocationUrl(project), warning: location?.warning };
 }
 
 router.get('/', authenticate, authorizeAny([['Project', 'read'], ['SiteVisit', 'create']]), async (req: AuthRequest, res: Response) => {
@@ -150,6 +186,8 @@ const quoteUnitSelect = {
   area: true,
   price: true,
   status: true,
+  gst: true,
+  plc: true,
 } as const;
 
 function presentQuoteUnit(unit: {
@@ -161,6 +199,8 @@ function presentQuoteUnit(unit: {
   area: number | null;
   price: number | null;
   status: string;
+  gst: number;
+  plc: string | null;
 }) {
   const classified = classifyQuoteUnit(unit.type);
   return { ...unit, propertyType: classified.propertyType, configuration: classified.configuration };
@@ -310,43 +350,11 @@ router.put('/:id', authenticate, authorize('Project', 'edit'), async (req: AuthR
   try {
     const { tenantId, id: userId } = req.user!;
     const { id } = req.params;
-    const data = updateProjectSchema.parse(req.body);
-
-    const existing = await prisma.project.findFirst({ where: { id, tenantId } });
-    if (!existing) {
+    const result = await updateProjectRecord(tenantId, userId, id, req.body);
+    if (!result) {
       return res.status(404).json({ success: false, error: 'Project not found' });
     }
-
-    const existingLatitude = existing.latitude == null ? null : Number(existing.latitude);
-    const existingLongitude = existing.longitude == null ? null : Number(existing.longitude);
-    const latitude = data.latitude === undefined ? existingLatitude : data.latitude;
-    const longitude = data.longitude === undefined ? existingLongitude : data.longitude;
-    const coordinatesChanged = data.latitude !== undefined &&
-      (data.latitude !== existingLatitude || data.longitude !== existingLongitude);
-    const locationFieldsChanged = data.address !== undefined || data.city !== undefined || data.state !== undefined;
-    const shouldResolveLocation = coordinatesChanged ||
-      (latitude != null && longitude != null && locationFieldsChanged);
-    const location = shouldResolveLocation
-      ? await resolveLocationForProjectWrite(latitude, longitude, existing.address, existing.city, existing.state)
-      : null;
-
-    const project = await prisma.project.update({
-      where: { id },
-      data: {
-        ...data,
-        ...(location && {
-          address: location.address,
-          city: location.city,
-          state: location.state,
-          mapUrl: location.mapUrl,
-        }),
-        updatedAt: new Date(),
-      },
-    });
-
-    await auditLog(tenantId, userId, 'UPDATE', 'Project', id, null, data);
-
-    res.json({ success: true, data: withLocationUrl(project), warning: location?.warning });
+    res.json({ success: true, data: result.project, warning: result.warning });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ success: false, error: 'Validation failed', details: error.errors });

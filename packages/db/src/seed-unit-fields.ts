@@ -29,6 +29,7 @@ function describe(sourceType: string) {
   }
   if (sourceType === 'Picklist') return { fieldType: 'picklist', maxLength: undefined as number | undefined, editable: true, readOnly: false };
   if (sourceType === 'Date/Time') return { fieldType: 'dateTime', maxLength: undefined as number | undefined, editable: true, readOnly: false };
+  if (sourceType === 'Percent(5, 2)') return { fieldType: 'percentage', maxLength: undefined as number | undefined, precision: 5, scale: 2, editable: true, readOnly: false };
   const sized = /^(Currency|Number|Text)\((\d+)(?:,\s*(\d+))?\)$/.exec(sourceType);
   if (sized?.[1] === 'Text') return { fieldType: 'text', maxLength: Number(sized[2]), editable: true, readOnly: false };
   if (sized?.[1] === 'Currency') return { fieldType: 'currency', maxLength: undefined as number | undefined, precision: Number(sized[2]), scale: sized[3] ? Number(sized[3]) : 0, editable: true, readOnly: false };
@@ -78,6 +79,7 @@ export async function seedUnitFieldsForTenant(
         ? `Calculated from the unit record. Salesforce type: ${sourceType}.`
         : `Salesforce type: ${sourceType}.`,
       required,
+      defaultValue: name === 'GST__c' ? '0' : undefined,
       maxLength: described.maxLength,
       precision: 'precision' in described ? described.precision : undefined,
       scale: 'scale' in described ? described.scale : undefined,

@@ -235,6 +235,7 @@ export interface QuotationPricingInput {
   baseRate: number;
   plcPerSqFt?: number | null;
   discountPerSqFt?: number | null;
+  gstPercent?: number | null;
 }
 
 export function calculateQuotationPricing(input: QuotationPricingInput) {
@@ -242,6 +243,10 @@ export function calculateQuotationPricing(input: QuotationPricingInput) {
   const discountPerSqFt = input.discountPerSqFt ?? 0;
   const rateAfterPlc = input.baseRate + plcPerSqFt;
   const finalRate = rateAfterPlc - discountPerSqFt;
+  const amountBeforeGst = input.area * finalRate;
+  const gstPercent = input.gstPercent != null && Number.isFinite(input.gstPercent) && input.gstPercent > 0 ? input.gstPercent : 0;
+  // GST applies once to the post-discount amount; a 0% or empty rate leaves the total untouched.
+  const gstAmount = gstPercent > 0 ? Math.round(amountBeforeGst * gstPercent / 100 * 100) / 100 : 0;
   return {
     basePrice: input.area * input.baseRate,
     plcAmount: input.area * plcPerSqFt,
@@ -249,7 +254,10 @@ export function calculateQuotationPricing(input: QuotationPricingInput) {
     originalTotalAmount: input.area * rateAfterPlc,
     discountAmount: input.area * discountPerSqFt,
     finalRate,
-    totalPrice: input.area * finalRate,
+    amountBeforeGst,
+    gstPercent,
+    gstAmount,
+    totalPrice: amountBeforeGst + gstAmount,
   };
 }
 
@@ -794,3 +802,4 @@ export * from './booking-object';
 export * from './quote-unit-facets';
 export * from './list-view-logic';
 export * from './page-layout';
+export * from './payment-plan';

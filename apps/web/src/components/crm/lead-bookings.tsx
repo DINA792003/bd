@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { PdfDocumentPreview, type PdfPreviewDocument } from "@/components/crm/pdf-document-preview";
 import { useToast } from "@/hooks/use-toast";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 type JsonFields = Record<string, string | number | boolean | null | undefined>;
 
@@ -55,6 +56,8 @@ export interface BookingRecord {
     basePrice: number;
     plcAmount: number;
     discountAmount: number;
+    gstPercent?: number;
+    gstAmount?: number;
     totalPrice: number;
     paymentPlanName: string;
     paymentPlan: { installments?: { milestone: string; percentage: number; dueMonths?: number; dueDays?: number }[] };
@@ -392,6 +395,8 @@ function bookingDetailFallbacks(booking: BookingRecord): Record<string, unknown>
     basePrice: booking.quotation.basePrice,
     plcAmount: booking.quotation.plcAmount,
     discountAmount: booking.quotation.discountAmount,
+    gstPercent: booking.quotation.gstPercent ?? 0,
+    gstAmount: booking.quotation.gstAmount ?? 0,
     totalPrice: booking.quotation.totalPrice,
     paymentPlanName: booking.quotation.paymentPlanName,
     projectAddress: [booking.project.address, booking.project.city].filter(Boolean).join(", "),
@@ -578,19 +583,27 @@ export function BookingDetailsBody({ booking, onSaved }: { booking: BookingRecor
     sections.set(field.section, [...(sections.get(field.section) || []), field]);
   }
 
+  if (!editing) {
+    return (
+      <div className="space-y-4">
+        <div className="flex justify-end">
+          <Button type="button" size="sm" variant="outline" onClick={startEditing}>Edit Details</Button>
+        </div>
+        <AssignedLayoutDetail
+          objectName="Booking"
+          data={{ ...booking, ...details, ...fallbacks }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex justify-end gap-2">
-        {editing ? (
-          <>
-            <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setEditing(false)}>Cancel</Button>
-            <Button type="button" size="sm" disabled={saving} onClick={() => void saveDetails()}>
-              {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}Save Details
-            </Button>
-          </>
-        ) : (
-          <Button type="button" size="sm" variant="outline" onClick={startEditing}>Edit Details</Button>
-        )}
+        <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setEditing(false)}>Cancel</Button>
+        <Button type="button" size="sm" disabled={saving} onClick={() => void saveDetails()}>
+          {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}Save Details
+        </Button>
       </div>
 
       {[...sections].map(([section, fields]) => (

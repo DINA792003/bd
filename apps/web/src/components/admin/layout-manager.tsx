@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import api, { objectManagerApi } from "@/lib/api";
-import { emptyLayoutDocument, ensureRequiredFields, layoutSectionsForForm, type LayoutDocument } from "@dct-crm/shared";
+import { emptyLayoutDocument, ensureRequiredFields, layoutSectionsForForm, parseLayoutDocument, type LayoutDocument } from "@dct-crm/shared";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -255,7 +255,9 @@ export default function LayoutManager({ objectName, fields }: LayoutManagerProps
                     <TableCell>{sections.length}</TableCell>
                     <TableCell>{totalFields}</TableCell>
                     <TableCell>
-                      {layout.isDefault ? (
+                      {!parseLayoutDocument(layout.sections, layout.name).isActive ? (
+                        <Badge variant="outline">Inactive</Badge>
+                      ) : layout.isDefault ? (
                         <Badge variant="default" className="bg-green-600">
                           <Star className="h-3 w-3 mr-1" />
                           Default

@@ -8,6 +8,7 @@ import { rrQueueApi, userApi } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 type Tab = "related" | "details";
 const MEMBER_USER_TYPES = ["Pre Sales", "Sales", "Post Sales", "Recovery", "Channel Partner", "SVC", "CRM"] as const;
@@ -152,7 +153,7 @@ export default function RRMemberDetailsPage({ params }: { params: { id: string; 
           <button className={`border-b-2 px-3 py-2 text-sm ${tab === "details" ? "border-primary text-primary" : "border-transparent text-muted-foreground"}`} onClick={() => setTab("details")}>Details</button>
         </div>
 
-        {tab === "details" && (
+        {tab === "details" && editing && (
           <Card className="mt-4 border-0 shadow-none">
             {editing && <div className="px-6 pt-4 text-right text-sm text-muted-foreground"><span className="text-destructive">*</span> = Required Information</div>}
             <CardContent className="grid gap-x-12 gap-y-0 px-0 md:grid-cols-2">
@@ -213,6 +214,18 @@ export default function RRMemberDetailsPage({ params }: { params: { id: string; 
             </CardContent>
             {editing && <div className="sticky bottom-0 flex justify-center gap-3 border-t bg-card px-6 py-4 shadow-[0_-4px_8px_rgba(0,0,0,0.12)]"><Button variant="outline" onClick={cancelEditing} disabled={saving}>Cancel</Button><Button onClick={() => void saveChanges()} disabled={saving || !canSaveSelection}>{saving ? "Saving..." : "Save"}</Button></div>}
           </Card>
+        )}
+        {tab === "details" && !editing && (
+          <AssignedLayoutDetail
+            className="mt-4"
+            objectName="RRQueueMember"
+            data={{
+              ...member,
+              name: memberName,
+              userName,
+              queueName: member.rrQueue?.name,
+            }}
+          />
         )}
       </section>
     </div>

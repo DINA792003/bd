@@ -26,6 +26,7 @@ vi.mock('../middleware/auth', () => ({
 
 vi.mock('../middleware/authorization', () => ({
   authorize: () => (_req: any, _res: any, next: any) => next(),
+  authorizeAny: () => (_req: any, _res: any, next: any) => next(),
 }));
 
 import projectsRouter from './projects';

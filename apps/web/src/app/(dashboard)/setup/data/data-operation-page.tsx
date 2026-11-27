@@ -1,16 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Download, FileSpreadsheet, Upload, XCircle } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, ChevronLeft, Copy, Download, FileSpreadsheet, HelpCircle, Search, Upload, XCircle } from "lucide-react";
 import { useAuth } from "@/contexts/auth-context";
 import { dataAdministrationApi, objectDefinitionApi } from "@/lib/api";
 import { buildImportRowOutcomes, summarizeImportResult, type ImportFeedback } from "@/lib/data-import-result";
 import {
   buildMappedImportRows,
+  getImportMappingIssue,
+  getImportDataWarnings,
   getCsvColumns,
   parseCsvPreviewAsync,
   serializeCsv,
   suggestCsvFieldMappings,
+  serializeTsv,
 } from "@/lib/data-import-csv";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,13 +23,19 @@ import { filterImportRows, getImportAssignmentLabel, getPageCount, getPageNumber
 const MAX_IMPORT_RECORDS = 100_000;
 const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
 
+function validImportLimit(value: string, maximum: number): number | null {
+  if (!/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= maximum ? parsed : null;
+}
+
 export default function DataOperationPage({ mode }: { mode: "import" | "update" | "export" }) {
   const { hasEffectivePermission, hasFullAccess, isAdmin, isSuperAdmin } = useAuth();
   const { toast } = useToast();
   const permission = mode === "import" ? "DATA_IMPORT" : mode === "update" ? "DATA_UPDATE" : "DATA_EXPORT";
   const allowed = hasFullAccess || hasEffectivePermission(permission);
   const isUpdateMode = mode === "update";
-  const [objects, setObjects] = useState<{ name: string; label: string; isActive?: boolean }[]>([]);
+  const [objects, setObjects] = useState<{ name: string; label: string; isActive?: boolean; objectType?: string }[]>([]);
   const [fields, setFields] = useState<{ name: string; label: string; required?: boolean; fieldType?: string }[]>([]);
   const [objectName, setObjectName] = useState("");
   const [selectedFields, setSelectedFields] = useState<string[]>([]);
@@ -54,8 +63,11 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   } | null>(null);
   const [importRows, setImportRows] = useState<{
     index: number;
-    status: "success" | "failed";
+    status: "queued" | "processing" | "success" | "failed" | "cancelled";
     error?: string;
+    safeToRetry?: boolean;
+    id?: string;
+    action?: string;
     values: string[];
     sourceRowNumber: number;
     leadNumber?: string;
@@ -72,16 +84,48 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   const [previewPage, setPreviewPage] = useState(0);
   const [previewPageInput, setPreviewPageInput] = useState("1");
   const [previewFilter, setPreviewFilter] = useState("");
+  const [visibleStatuses, setVisibleStatuses] = useState({ queued: true, processing: true, success: true, failed: true, cancelled: true });
   const [parsingCsv, setParsingCsv] = useState(false);
   const [leadImportProfiles, setLeadImportProfiles] = useState<Array<{ status: string; userType: string; profileNames: string[] }>>([]);
   const [bookedBucketProfileStatus, setBookedBucketProfileStatus] = useState<{ isActive: boolean; ownerCount: number } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const cancelQueuedRef = useRef(false);
+  const lastRunRef = useRef<{ objectName: string; action: "insert" | "update" } | null>(null);
   const [metadataLoading, setMetadataLoading] = useState(true);
+  const [fieldsLoading, setFieldsLoading] = useState(false);
+  const [apiType, setApiType] = useState("standard");
+  const [action, setAction] = useState<"insert" | "update">(isUpdateMode ? "update" : "insert");
+  const [batchSizeInput, setBatchSizeInput] = useState("200");
+  const [threadsInput, setThreadsInput] = useState("6");
+  const batchSize = validImportLimit(batchSizeInput, 1000);
+  const threads = validImportLimit(threadsInput, 10);
+  const [customHeaders, setCustomHeaders] = useState("");
+  const [objectOpen, setObjectOpen] = useState(false);
+  const [fieldReferenceOpen, setFieldReferenceOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const csvColumns = useMemo(() => getCsvColumns(parsedCsv.rows, hasHeaderRow), [hasHeaderRow, parsedCsv.rows]);
   const csvDataRows = hasHeaderRow ? parsedCsv.rows.slice(1) : parsedCsv.rows;
-  const mappedFields = [...new Set(Object.values(columnMappings).filter(Boolean))];
+  const mappedFields = [...new Set(Object.values(columnMappings).filter((value) => value && !value.startsWith("_")))];
+  const matchingObjects = useMemo(() => {
+    const query = objectName.trim().toLowerCase();
+    return query ? objects.filter((object) => `${object.name} ${object.label}`.toLowerCase().includes(query)) : objects;
+  }, [objectName, objects]);
+  const mappingIssues = useMemo(
+    () => csvColumns.map((column, index) => getImportMappingIssue(column, columnMappings[index] || "", fields)),
+    [columnMappings, csvColumns, fields],
+  );
+  const dataWarnings = useMemo(() => getImportDataWarnings(parsedCsv.rows, hasHeaderRow), [hasHeaderRow, parsedCsv.rows]);
+  const invalidMappingCount = mappingIssues.filter(Boolean).length;
+  const statusCounts = useMemo(() => importRows.reduce((counts, row) => {
+    counts[row.status] += 1;
+    return counts;
+  }, { queued: 0, processing: 0, success: 0, failed: 0, cancelled: 0 }), [importRows]);
+  const validObject = objects.some((object) => object.name.toLowerCase() === objectName.trim().toLowerCase());
   const parseCsvInput = (content: string) => {
     const requestId = ++parseRequestRef.current;
+    setImportRows([]);
+    setImportFeedback(null);
     setCsv(content);
     setCsvError("");
     setParsingCsv(true);
@@ -121,24 +165,6 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     };
   };
 
-  const applyImportRows = (
-    result: Parameters<typeof summarizeImportResult>[1],
-    sourceRows: string[][],
-    sourceHeaders: string[],
-    sourceHasHeaderRow: boolean,
-  ) => {
-    const outcomes = buildImportRowOutcomes(sourceRows.length, result);
-    setResultHeaders(sourceHeaders);
-    setImportRows(outcomes.map((outcome) => ({
-      ...outcome,
-      values: sourceRows[outcome.index] || [],
-      sourceRowNumber: outcome.index + (sourceHasHeaderRow ? 2 : 1),
-    })));
-    setResultTab(outcomes.some((outcome) => outcome.status === "failed") ? "failed" : "success");
-    setResultPage(0);
-    setResultFilter("");
-  };
-
   useEffect(() => {
     objectDefinitionApi.list().then((response) => {
       const available = (response.data.data || []).filter((object: { name: string; label: string; isActive?: boolean }) => object.isActive !== false);
@@ -149,13 +175,40 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   }, [toast]);
 
   useEffect(() => {
-    if (!objectName) {
+    const knownObject = objects.find((object) => object.name.toLowerCase() === objectName.trim().toLowerCase());
+    if (!objectName || !knownObject) {
       setFields([]);
       setSelectedFields([]);
+      setFieldsLoading(false);
       return;
     }
-    objectDefinitionApi.fields(objectName).then((response) => {
-      const available = (response.data.data || []).filter((field: { name: string; label: string; required?: boolean; isActive?: boolean; isSystemField?: boolean }) => field.isActive !== false && field.isSystemField !== true);
+    let active = true;
+    setFieldsLoading(true);
+    setFields([]);
+    setSelectedFields([]);
+    objectDefinitionApi.fields(knownObject.name).then((response) => {
+      if (!active) return;
+      const available = (response.data.data || []).filter((field: { name: string; label: string; required?: boolean; isActive?: boolean; isSystemField?: boolean }) =>
+        field.isActive !== false && field.isSystemField !== true
+        && !(action === "update" && objectName.trim().toLowerCase() === "enquiry" && field.name === "attributes"));
+      if (action === "update" && (["project", "unit", "user", "followup", "sitevisit", "activity", "task", "calldetail", "enquiry"].includes(objectName.trim().toLowerCase()) || objects.some((object) => object.name.toLowerCase() === objectName.trim().toLowerCase() && object.objectType === "custom"))) {
+        const idIndex = available.findIndex((field: { name: string }) => field.name === "id");
+        if (idIndex < 0) available.push({ name: "id", label: "Record ID", fieldType: "text", required: true });
+        else available[idIndex] = { ...available[idIndex], required: true };
+      }
+      if (action === "update" && objectName.trim().toLowerCase() === "activity") {
+        const activityFields = [
+          ["type", "Activity Type"], ["subject", "Subject"], ["description", "Description"],
+          ["leadId", "Lead ID"], ["siteVisitId", "Site Visit ID"], ["assignedToId", "Assigned User ID"],
+          ["status", "Status"], ["priority", "Priority"], ["location", "Location"],
+          ["meetingUrl", "Meeting URL"], ["notes", "Notes"], ["dueDate", "Due Date"],
+          ["startAt", "Start Date/Time"], ["endAt", "End Date/Time"], ["reminderAt", "Reminder Date/Time"],
+        ] as const;
+        const known = new Set(available.map((field: { name: string }) => field.name));
+        for (const [name, label] of activityFields) {
+          if (!known.has(name)) available.push({ name, label, fieldType: "text", required: false });
+        }
+      }
       if (objectName.trim().toLowerCase() === "lead") {
         if (!available.some((field: { name: string }) => field.name === "status")) {
           available.push({ name: "status", label: "Lead Status", fieldType: "text", required: false });
@@ -175,11 +228,13 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
       setFields(available);
       setSelectedFields(available.filter((field: { name: string; label: string; required?: boolean; isActive?: boolean; isSystemField?: boolean }) => field.required).map((field: { name: string }) => field.name));
     }).catch((error: any) => {
+      if (!active) return;
       setFields([]);
       setSelectedFields([]);
       toast({ title: "Unable to load fields", description: error?.response?.data?.error || "Try again.", variant: "destructive" as any });
-    });
-  }, [objectName, toast]);
+    }).finally(() => { if (active) setFieldsLoading(false); });
+    return () => { active = false; };
+  }, [action, objectName, objects, toast]);
 
   useEffect(() => {
     setColumnMappings(suggestCsvFieldMappings(csvColumns, fields));
@@ -202,7 +257,11 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     });
   }, [isAdmin, isSuperAdmin, mode, objectName, toast]);
 
-  const runImport = async () => {
+  const runImport = async (retry = false) => {
+    if (batchSize === null || threads === null) {
+      toast({ title: "Invalid import settings", description: "Enter a batch size from 1 to 1000 and threads from 1 to 10.", variant: "destructive" });
+      return;
+    }
     if (csvError) {
       toast({ title: "Invalid CSV", description: csvError, variant: "destructive" as any });
       return;
@@ -239,24 +298,129 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     const submittedRows = csvDataRows.map((row) => [...row]);
     const submittedHeaders = [...csvColumns];
     const submittedHasHeaderRow = hasHeaderRow;
+    if (retry && (lastRunRef.current?.objectName !== objectName || lastRunRef.current.action !== action)) {
+      toast({ title: "Cannot retry", description: "Select the original object and action before retrying.", variant: "destructive" });
+      return;
+    }
+    const selectedIndexes = retry
+      ? importRows.filter((row) => row.status === "failed" && row.safeToRetry).map((row) => row.index)
+      : submittedRows.map((_, index) => index);
+    if (!selectedIndexes.length) return;
+    const selectedSet = new Set(selectedIndexes);
     try {
       setLoading(true);
+      setCancelling(false);
+      cancelQueuedRef.current = false;
+      setObjectOpen(false);
       setImportFeedback(null);
       setImportJobSummary(null);
       setBookedBucketImportSummary(null);
-      setImportRows([]);
-      const response = isUpdateMode
-        ? await dataAdministrationApi.update(objectName, { fields: mappedFields, csv: serializeCsv(mappedRows) })
-        : await dataAdministrationApi.import(objectName, mappedFields, serializeCsv(mappedRows));
-      const outcome = summarizeImportResult(objectName, response.data, isUpdateMode ? "update" : "import");
-      setImportFeedback(outcome);
-      setImportJobSummary(response.data.data?.job || null);
-      setBookedBucketImportSummary(response.data.data?.assignmentSummary?.bookedBucket || null);
-      applyImportRows(response.data, submittedRows, submittedHeaders, submittedHasHeaderRow);
+      lastRunRef.current = { objectName, action };
+      setImportRows(retry
+        ? (current) => current.map((row) => selectedSet.has(row.index)
+          ? { ...row, status: "queued", error: undefined, safeToRetry: false }
+          : row)
+        : submittedRows.map((values, index) => ({
+          index,
+          status: "queued",
+          values,
+          sourceRowNumber: index + (submittedHasHeaderRow ? 2 : 1),
+        })));
+      const headerLines = customHeaders.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const requestHeaders = Object.fromEntries(headerLines.flatMap((line) => {
+        const separator = line.indexOf(":");
+        if (separator < 1) return [];
+        const name = line.slice(0, separator).trim();
+        return name.toLowerCase().startsWith("x-") ? [[name, line.slice(separator + 1).trim()]] : [];
+      }));
+      const dataRows = mappedRows.slice(1);
+      const batches = Array.from({ length: Math.ceil(selectedIndexes.length / batchSize) }, (_, index) => ({
+        indexes: selectedIndexes.slice(index * batchSize, (index + 1) * batchSize),
+      }));
+      const batchResults = new Array<{
+        payload: any;
+        error?: string;
+      }>(batches.length);
+      let nextBatch = 0;
+      const workers = Array.from({ length: Math.min(threads, batches.length) }, async () => {
+        while (true) {
+          if (cancelQueuedRef.current) return;
+          const batchIndex = nextBatch;
+          nextBatch += 1;
+          if (batchIndex >= batches.length) return;
+          const batch = batches[batchIndex];
+          const batchIndexes = new Set(batch.indexes);
+          setImportRows((current) => current.map((row) =>
+            batchIndexes.has(row.index)
+              ? { ...row, status: "processing" }
+              : row,
+          ));
+          try {
+            const batchCsv = serializeCsv([mappedRows[0], ...batch.indexes.map((index) => dataRows[index])]);
+            const response = action === "update"
+              ? await dataAdministrationApi.update(objectName, {
+                  fields: mappedFields,
+                  csv: batchCsv,
+                }, requestHeaders)
+              : await dataAdministrationApi.import(objectName, mappedFields, batchCsv, requestHeaders);
+            batchResults[batchIndex] = { payload: response.data };
+          } catch (error: any) {
+            const message = error?.response?.data?.error || error.message || "The import request failed.";
+            batchResults[batchIndex] = {
+              payload: { ...error?.response?.data, success: false, error: message },
+              error: message,
+            };
+          }
+          const batchResult = batchResults[batchIndex];
+          const outcomes = buildImportRowOutcomes(batch.indexes.length, batchResult.payload);
+          const outcomesByIndex = new Map(outcomes.map((outcome) => [batch.indexes[outcome.index], outcome]));
+          setImportRows((current) => current.map((row) => {
+            const outcome = outcomesByIndex.get(row.index);
+            return outcome ? { ...row, ...outcome, index: row.index } : row;
+          }));
+        }
+      });
+      await Promise.all(workers);
+      const allRowResults = batchResults.flatMap((result, batchIndex) =>
+        buildImportRowOutcomes(batches[batchIndex].indexes.length, result.payload)
+          .map((row) => ({ ...row, index: batches[batchIndex].indexes[row.index] })),
+      );
+      const allErrors = allRowResults.filter((row) => row.status === "failed")
+        .map((row) => ({ index: row.index, error: row.error }));
+      const success = allRowResults.some((row) => row.status === "success");
+      const result = {
+        success,
+        data: {
+          count: batchResults.reduce((sum, batch) => sum + (batch.payload?.data?.count || 0), 0),
+          created: batchResults.reduce((sum, batch) => sum + (batch.payload?.data?.created ?? (action === "insert" ? batch.payload?.data?.count : 0) ?? 0), 0),
+          updated: batchResults.reduce((sum, batch) => sum + (batch.payload?.data?.updated || 0), 0),
+          linkedEnquiries: batchResults.reduce((sum, batch) => sum + (batch.payload?.data?.linkedEnquiries || 0), 0),
+          errors: allErrors,
+          rowResults: allRowResults,
+        },
+      };
+      const outcome = summarizeImportResult(objectName, result, action === "update" ? "update" : "import");
+      const cancelledCount = cancelQueuedRef.current
+        ? batches.slice(nextBatch).reduce((sum, batch) => sum + batch.indexes.length, 0)
+        : 0;
+      const finalOutcome = cancelledCount
+        ? {
+            ...outcome,
+            ...(outcome.kind === "success" ? { kind: "partial" as const, title: action === "update" ? "Update partially complete" : "Import partially complete" } : {}),
+            description: `${outcome.description} ${cancelledCount} queued row${cancelledCount === 1 ? " was" : "s were"} cancelled before submission.`,
+          }
+        : outcome;
+      setImportFeedback(finalOutcome);
+      setImportJobSummary(batchResults.length === 1 ? batchResults[0].payload?.data?.job || null : null);
+      setBookedBucketImportSummary(batchResults.find((batch) => batch?.payload?.data?.assignmentSummary?.bookedBucket)?.payload.data.assignmentSummary.bookedBucket || null);
+      setResultHeaders(submittedHeaders);
+      setResultTab(allErrors.length ? "failed" : "success");
+      setResultPage(0);
+      setResultFilter("");
       toast({
-        title: outcome.title,
-        description: outcome.description,
-        variant: outcome.kind === "success" ? "success" : outcome.kind === "error" ? "destructive" : "default",
+        title: finalOutcome.title,
+        description: finalOutcome.description,
+        variant: finalOutcome.kind === "success" ? "success" : finalOutcome.kind === "error" ? "destructive" : "default",
       });
     } catch (error: any) {
       const description = error?.response?.data?.error || error.message || "The import request failed.";
@@ -265,17 +429,27 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
       setBookedBucketImportSummary(responseData.data?.assignmentSummary?.bookedBucket || null);
       const outcome: ImportFeedback = { kind: "error", title: "Import failed", description };
       setImportFeedback(outcome);
-      applyImportRows(responseData, submittedRows, submittedHeaders, submittedHasHeaderRow);
+      setResultHeaders(submittedHeaders);
+      setImportRows((current) => current.map((row) =>
+        row.status === "processing" || row.status === "queued"
+          ? { ...row, status: "failed", error: description }
+          : row,
+      ));
+      setResultTab("failed");
+      setResultPage(0);
+      setResultFilter("");
       toast({ title: outcome.title, description: outcome.description, variant: "destructive" as any });
     } finally {
       setLoading(false);
+      setCancelling(false);
     }
   };
 
   const requiredFields = fields.filter((field) => field.required);
   const activeSelectedFields = mappedFields;
-  const missingRequiredFields = requiredFields.filter((field) => !activeSelectedFields.includes(field.name));
-  if (isUpdateMode && objectName.trim().toLowerCase() === "lead") {
+  const missingRequiredFields = (action === "update" ? requiredFields.filter((field) => field.name === "id") : requiredFields)
+    .filter((field) => !activeSelectedFields.includes(field.name));
+  if (action === "update" && objectName.trim().toLowerCase() === "lead") {
     for (const [name, label] of [
       ["originalSubmissionId", "Original Submission ID (Enquiry source-system key)"],
       ["source", "Lead Source"],
@@ -322,42 +496,47 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     const resultPageCount = getPageCount(visibleResultRows.length);
     const pagedResultRows = paginateRows(visibleResultRows, resultPage);
     const filteredPreviewRows = filterImportRows(
-      csvDataRows.map((row, index) => ({ row, index })),
+      csvDataRows.map((row, index) => ({ row, index, outcome: importRows[index] }))
+        .filter((item) => !item.outcome || visibleStatuses[item.outcome.status]),
       previewFilter,
-      (item) => [...item.row, ...Object.values(getRoutingPreview(item.row))],
+      (item) => [...item.row, item.outcome?.status, item.outcome?.error, item.outcome?.id, item.outcome?.action],
     );
     const previewPageCount = getPageCount(filteredPreviewRows.length);
     const pagedPreviewRows = paginateRows(filteredPreviewRows, previewPage);
-    const importDisabled = loading || parsingCsv || metadataLoading || !objectName || !csv || !mappedFields.length || missingRequiredFields.length > 0 || Boolean(csvError);
+    const updateSupported = ["lead", "project", "unit", "user", "followup", "sitevisit", "activity", "task", "calldetail", "enquiry"].includes(objectName.trim().toLowerCase()) || objects.some((object) =>
+      object.name.toLowerCase() === objectName.trim().toLowerCase() && object.objectType === "custom",
+    );
+    const importDisabled = loading || parsingCsv || metadataLoading || fieldsLoading || batchSize === null || threads === null || !validObject || !csv || !mappedFields.length || (action === "update" && (!updateSupported || missingRequiredFields.length > 0)) || invalidMappingCount > 0 || Boolean(csvError);
+    const copyRows = () => [
+      [...previewHeaders, "__Status", "__Id", "__Action", "__Errors"],
+      ...csvDataRows.map((row, index) => {
+        const outcome = importRows[index];
+        return [
+          ...previewHeaders.map((_, columnIndex) => row[columnIndex] || ""),
+          outcome ? outcome.status === "success" ? "Succeeded" : outcome.status[0].toUpperCase() + outcome.status.slice(1) : "",
+          outcome?.id || "",
+          outcome?.action || "",
+          outcome?.error || "",
+        ];
+      }),
+    ];
 
-    return <div className="-mx-4 -mt-4 min-h-[calc(100vh-3.5rem)] bg-[#eaf6ff] text-slate-800">
-      <div className="flex min-h-12 items-center justify-between bg-[#07356c] px-5 py-2 text-white">
+    return <div className="-mx-4 -mt-4 min-h-[calc(100vh-3.5rem)] bg-[#d8a5b3] text-slate-800">
+      <div className="flex min-h-14 items-center justify-between bg-[#132a5c] px-5 py-2 text-white">
         <div className="flex items-center gap-3">
-          <span className="grid h-7 w-7 place-items-center rounded bg-white/15"><FileSpreadsheet className="h-4 w-4" /></span>
-          <div className="text-sm font-semibold tracking-wide">{isUpdateMode ? "Data Update" : "Data Import"}</div>
+          <a href="/home" className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-3 text-xs font-semibold text-[#132a5c] hover:bg-blue-50">
+            <span aria-hidden="true">⌂</span> DCT CRM
+          </a>
+          <div className="text-sm font-semibold">{isUpdateMode ? "Data Update" : "Data Import"}</div>
         </div>
-        {bookedBucketProfileStatus && (
-          <p className={`mb-3 flex items-start gap-2 rounded-md px-3 py-2 text-xs ${
-            !bookedBucketProfileStatus.isActive || bookedBucketProfileStatus.ownerCount === 0
-              ? "bg-amber-50 text-amber-900"
-              : "bg-emerald-50 text-emerald-800"
-          }`}>
-            {(!bookedBucketProfileStatus.isActive || bookedBucketProfileStatus.ownerCount === 0) && <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
-            <span>
-              Booked Bucket · {bookedBucketProfileStatus.ownerCount} active owner{bookedBucketProfileStatus.ownerCount === 1 ? "" : "s"}
-              {!bookedBucketProfileStatus.isActive
-                ? " · Inactive; imported Booked leads will not move until activated."
-                : bookedBucketProfileStatus.ownerCount === 0
-                  ? " · Admin fallback will be used."
-                  : ""}
-            </span>
-          </p>
-        )}
-        <span className="hidden text-xs text-blue-100 sm:block">{isUpdateMode ? "Review and apply bulk updates to existing CRM records" : "Import CSV records into your CRM"}</span>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => setHelpOpen(true)} aria-label="Open data import help" className="grid h-8 w-8 place-items-center rounded-full bg-white/10 hover:bg-white/20"><HelpCircle className="h-4 w-4" /></button>
+          <span className="grid h-8 w-8 place-items-center rounded-full bg-white text-xs font-semibold text-[#132a5c]">DC</span>
+        </div>
       </div>
 
       <div className="space-y-3 p-3 sm:p-4">
-        {isUpdateMode && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        {action === "update" && objectName.trim().toLowerCase() === "lead" && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           Lead updates require an explicitly mapped Enquiry Original Submission ID and configured Lead Source. Blank cells preserve existing values; contact details are never used as match keys.
         </div>}
         {importFeedback && <div role="status" aria-live="polite" className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${
@@ -479,22 +658,43 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
           </div>}
         </section>}
         <div className="grid gap-3 xl:grid-cols-2">
-          <section className="rounded-2xl bg-white p-4 shadow-sm">
+          <section className="relative rounded-2xl bg-white p-4 shadow-sm">
             <div className="mb-4">
               <h2 className="text-sm font-semibold text-slate-700">{isUpdateMode ? "Configure Update" : "Configure Import"}</h2>
               <p className="mt-1 text-xs text-slate-500">{isUpdateMode ? "Choose the CRM object and upload a CSV that updates existing records." : "Choose the CRM object and provide your CSV data."}</p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <label htmlFor="data-object" className="text-xs font-medium text-slate-600">Object</label>
-                <select id="data-object" value={objectName} onChange={(event) => setObjectName(event.target.value)} disabled={metadataLoading} className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
-                  <option value="">{metadataLoading ? "Loading objects..." : "Select an object"}</option>
-                  {objects.map((object) => <option key={object.name} value={object.name}>{object.label} ({object.name})</option>)}
+                <label htmlFor="api-type" className="text-xs font-medium text-slate-600">API Type</label>
+                <select id="api-type" value={apiType} disabled={loading} onChange={(event) => setApiType(event.target.value)} className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm">
+                  <option value="standard">Enterprise (default)</option>
+                  <option value="admin">Admin / Raw</option>
                 </select>
               </div>
               <div className="space-y-1.5">
-                <label htmlFor="data-csv" className="text-xs font-medium text-slate-600">CSV file</label>
-                <Input id="data-csv" type="file" accept=".csv,text/csv" className="h-10 rounded-lg border-slate-300 bg-white text-xs file:mr-2 file:rounded-md file:border-0 file:bg-blue-50 file:px-2 file:py-1 file:text-xs file:font-medium file:text-blue-700" onChange={(event) => {
+                <label htmlFor="import-action" className="text-xs font-medium text-slate-600">Action</label>
+                <select id="import-action" value={action} disabled={loading} onChange={(event) => setAction(event.target.value as "insert" | "update")} className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm">
+                  <option value="insert">Insert</option>
+                  <option value="update" disabled={!hasEffectivePermission("DATA_UPDATE") && !hasFullAccess}>Update</option>
+                </select>
+              </div>
+            </div>
+            {apiType === "admin" && <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">Admin / Raw requests are sent with explicit CRM headers. Database constraints still apply.</p>}
+            <div className="mt-3 space-y-1.5">
+              <label htmlFor="data-object" className="text-xs font-medium text-slate-600">Object</label>
+              <div className="relative flex gap-2">
+                <input id="data-object" autoComplete="off" value={objectName} disabled={loading} onFocus={() => setObjectOpen(true)} onChange={(event) => { setObjectName(event.target.value); setObjectOpen(true); }} onBlur={() => setTimeout(() => setObjectOpen(false), 120)} placeholder={metadataLoading ? "Loading objects..." : "Select an object"} className="h-9 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                <button type="button" disabled={loading} aria-label="Show all objects" onClick={() => setObjectOpen((open) => !open)} className="grid h-9 w-9 place-items-center rounded-full border border-slate-300 text-blue-700 hover:bg-blue-50"><Search className="h-4 w-4" /></button>
+                {objectOpen && <div className="absolute left-0 right-11 top-10 z-30 max-h-56 overflow-auto rounded-md bg-slate-900 py-1 text-sm text-white shadow-xl">
+                  {matchingObjects.length ? matchingObjects.map((object) => <button key={object.name} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => { setObjectName(object.name); setObjectOpen(false); }} className="block w-full px-3 py-1.5 text-left hover:bg-blue-700">{object.name}<span className="ml-2 text-xs text-slate-300">{object.label}</span></button>) : <p className="px-3 py-2 text-xs text-rose-200">Unknown object</p>}
+                </div>}
+              </div>
+              {objectName && !validObject && <p className="text-xs text-rose-600">Unknown object</p>}
+            </div>
+            <div className="mt-3 grid grid-cols-[minmax(0,1fr)_110px_90px] gap-3">
+              <div className="space-y-1.5">
+                <label htmlFor="data-csv" className="text-xs font-medium text-slate-600">Data</label>
+                <Input id="data-csv" type="file" disabled={loading} accept=".csv,.tsv,text/csv,text/tab-separated-values" className="h-9 rounded-md text-xs file:mr-2 file:rounded-md file:border-0 file:bg-blue-50 file:px-2 file:py-1 file:text-xs file:text-blue-700" onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = "";
                   if (!file) return;
@@ -502,16 +702,28 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                     setCsvError("CSV files are limited to 25 MB.");
                     return;
                   }
-                  file.text().then(parseCsvInput).catch(() => setCsvError("Could not read this CSV file. Please choose another file."));
+                  file.text().then(parseCsvInput).catch(() => setCsvError("Could not read this data file. Please choose another file."));
                 }} />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="batch-size" className="text-xs font-medium text-slate-600">Batch size</label>
+                <input id="batch-size" type="number" min={1} max={1000} step={1} value={batchSizeInput} onChange={(event) => setBatchSizeInput(event.target.value)} disabled={loading} aria-invalid={batchSize === null} aria-describedby={batchSize === null ? "batch-size-error" : undefined} className="h-9 w-full rounded-md border border-slate-300 px-3 text-sm" />
+                {batchSize === null && <p id="batch-size-error" className="text-xs text-rose-700">Enter a whole number from 1 to 1000.</p>}
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="threads" className="text-xs font-medium text-slate-600">Threads</label>
+                <input id="threads" type="number" min={1} max={10} step={1} value={threadsInput} onChange={(event) => setThreadsInput(event.target.value)} disabled={loading} aria-invalid={threads === null} aria-describedby={threads === null ? "threads-error" : undefined} className="h-9 w-full rounded-md border border-slate-300 px-3 text-sm" />
+                {threads === null && <p id="threads-error" className="text-xs text-rose-700">Enter a whole number from 1 to 10.</p>}
               </div>
             </div>
             <div className="mt-4 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <label htmlFor="data-csv-paste" className="text-xs font-medium text-slate-600">Paste CSV data</label>
               <label className="flex items-center gap-2 text-xs text-slate-600">
-              <input type="checkbox" checked={hasHeaderRow} onChange={(event) => {
+              <input type="checkbox" disabled={loading} checked={hasHeaderRow} onChange={(event) => {
                 const includesHeaders = event.target.checked;
+                setImportRows([]);
+                setImportFeedback(null);
                 setHasHeaderRow(includesHeaders);
                 hasHeaderRowRef.current = includesHeaders;
                 setPreviewPage(0);
@@ -521,7 +733,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
               First row contains column headers
             </label>
             </div>
-              <textarea id="data-csv-paste" value={csv} onChange={(event) => {
+              <textarea id="data-csv-paste" value={csv} disabled={loading} onChange={(event) => {
                 const value = event.target.value;
                 if (new Blob([value]).size > MAX_IMPORT_BYTES) {
                   parseRequestRef.current += 1;
@@ -533,9 +745,19 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
               }} placeholder={"Paste CSV with field API names in the first row\nfirstName,lastName,phone"} className="min-h-24 w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs leading-5 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100" />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                 <span>{parsingCsv ? "Parsing CSV without blocking the page..." : csv ? `${csvDataRows.length} data row${csvDataRows.length === 1 ? "" : "s"} detected` : "Map your CSV columns to CRM API fields below."}</span>
-                {csv && <button type="button" onClick={() => { parseRequestRef.current += 1; setParsingCsv(false); setCsv(""); setParsedCsv({ rows: [], error: "" }); setCsvError(""); setPreviewPage(0); }} className="font-medium text-blue-700 hover:underline">Clear data</button>}
+                {csv && <button type="button" disabled={loading} onClick={() => { parseRequestRef.current += 1; setParsingCsv(false); setCsv(""); setParsedCsv({ rows: [], error: "" }); setCsvError(""); setPreviewPage(0); setImportRows([]); setImportFeedback(null); }} className="font-medium text-blue-700 hover:underline">Clear data</button>}
               </div>
               {csvError && <p role="alert" className="text-xs text-rose-700">{csvError}</p>}
+              {dataWarnings.map((warning) => <p key={warning} className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900">{warning}</p>)}
+            </div>
+            <div className="mt-3 space-y-1.5">
+              <label htmlFor="custom-headers" className="text-xs font-medium text-slate-600">Custom Headers</label>
+              <textarea id="custom-headers" value={customHeaders} onKeyDown={(event) => {
+                if (event.key === "ArrowDown" && !customHeaders.trim()) {
+                  event.preventDefault();
+                  setCustomHeaders("X-Allow-Duplicates: true\nX-All-Or-None: true");
+                }
+              }} onChange={(event) => setCustomHeaders(event.target.value)} placeholder="Press ↓ for suggestions" className="min-h-16 w-full resize-y rounded-md border border-slate-300 px-3 py-2 font-mono text-xs placeholder:font-sans" />
             </div>
           </section>
           <section className="rounded-2xl bg-white p-4 shadow-sm">
@@ -547,60 +769,92 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
               {objectName && <span className="rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700">{mappedHeaders} mapped</span>}
             </div>
             {!objectName ? <div className="grid min-h-40 place-items-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 text-center text-xs text-slate-500">Choose an object to load its fields.</div>
-              : fields.length === 0 ? <div className="grid min-h-40 place-items-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 text-center text-xs text-slate-500">{metadataLoading ? "Loading fields..." : "No importable fields are available."}</div>
+              : fields.length === 0 ? <div className="grid min-h-40 place-items-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 text-center text-xs text-slate-500">{metadataLoading || fieldsLoading ? "Loading fields..." : "No importable fields are available."}</div>
                 : csvColumns.length === 0
                   ? <div className="grid min-h-40 place-items-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 text-center text-xs text-slate-500">Upload or paste CSV data to map its columns to CRM fields.</div>
                   : <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
                     {csvColumns.map((column, index) => {
                       const mappedField = columnMappings[index] || "";
                       const sample = csvDataRows[0]?.[index];
-                      return <div key={`${index}-${column}`} className="grid gap-2 rounded-lg border border-slate-200 bg-white p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] sm:items-center">
+                      const issue = mappingIssues[index];
+                      const skipped = mappedField.startsWith("_");
+                      return <div key={`${index}-${column}`} className="grid gap-2 rounded-lg border border-slate-200 bg-white p-2.5 sm:grid-cols-[minmax(0,.9fr)_minmax(0,1.25fr)_auto] sm:items-center">
                         <div className="min-w-0">
                           <p className="truncate text-xs font-medium text-slate-700">{column}</p>
-                          <p className="truncate text-[10px] text-slate-500">{hasHeaderRow ? `CSV header${sample ? ` · example: ${sample}` : ""}` : `Column ${index + 1}${sample ? ` · example: ${sample}` : ""}`}</p>
+                          <p className="truncate text-[10px] text-slate-500">{sample || (hasHeaderRow ? "CSV header" : `Column ${index + 1}`)}</p>
                         </div>
-                        <select aria-label={`Map ${column} to CRM field`} value={mappedField} onChange={(event) => setColumnMappings((current) => ({ ...current, [index]: event.target.value }))} className="h-9 min-w-0 rounded-md border border-slate-300 bg-white px-2 text-xs focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
-                          <option value="">Do not import this column</option>
-                          {fields.map((field) => {
-                            const usedElsewhere = Object.entries(columnMappings).some(([mappedIndex, name]) => Number(mappedIndex) !== index && name === field.name);
-                            return <option key={field.name} value={field.name} disabled={usedElsewhere}>{field.label} ({field.name}) · {field.required ? "Required" : "Optional"}</option>;
-                          })}
-                        </select>
+                        <div className="relative min-w-0">
+                          <select aria-label={`Map ${column} to CRM field`} disabled={loading} value={skipped ? "" : mappedField} onChange={(event) => setColumnMappings((current) => ({ ...current, [index]: event.target.value }))} className={`h-9 w-full min-w-0 rounded-md border bg-white px-2 pr-20 text-xs focus:outline-none focus:ring-2 ${issue ? "border-rose-500 focus:border-rose-500 focus:ring-rose-100" : "border-slate-300 focus:border-blue-500 focus:ring-blue-100"}`}>
+                            <option value="">{skipped ? `_${column}` : column}</option>
+                            {fields.map((field) => {
+                              const usedElsewhere = Object.entries(columnMappings).some(([mappedIndex, name]) => Number(mappedIndex) !== index && name === field.name);
+                              return <option key={field.name} value={field.name} disabled={usedElsewhere}>{field.name}</option>;
+                            })}
+                          </select>
+                          {issue && <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-medium text-rose-600">{issue}</span>}
+                        </div>
+                        <button type="button" disabled={loading} onClick={() => setColumnMappings((current) => ({ ...current, [index]: skipped ? "" : `_${column}` }))} className={`rounded-full border px-3 py-1 text-[11px] font-medium ${skipped ? "border-slate-300 text-slate-500" : "border-blue-500 text-blue-700"}`}>{skipped ? "Unskip" : "Skip"}</button>
                       </div>;
                     })}
                 </div>}
             {missingRequiredFields.length > 0 && <p role="alert" className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              Map these required CRM fields to a CSV column to continue: <strong>{missingRequiredLabels.join(", ")}</strong>.
+              {action === "update" ? "Map these required CRM fields to continue:" : "Missing required CRM fields; rows may fail:"} <strong>{missingRequiredLabels.join(", ")}</strong>.
             </p>}
+            {action === "update" && validObject && !updateSupported && <p role="alert" className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">Bulk updates are not yet supported for this standard object.</p>}
+            <button type="button" onClick={() => setFieldReferenceOpen(true)} aria-label="Open field reference" className="absolute -right-3 top-1/2 grid h-9 w-7 -translate-y-1/2 place-items-center rounded-l-full bg-white text-slate-500 shadow"><ChevronLeft className="h-4 w-4" /></button>
           </section>
         </div>
 
-        <section className="flex flex-col gap-4 rounded-2xl bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between">
+        <section className="flex flex-col gap-3 rounded-2xl bg-white p-3 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={runImport} disabled={importDisabled} className="h-9 rounded-full bg-blue-600 px-5 text-xs hover:bg-blue-700">
-              <Upload className="h-4 w-4" />{loading ? (isUpdateMode ? "Updating..." : "Importing...") : (isUpdateMode ? "Run Update" : "Run Import")}
+            <Button onClick={() => void runImport()} disabled={importDisabled} className="h-9 rounded-full bg-blue-600 px-5 text-xs hover:bg-blue-700">
+              <Upload className="h-4 w-4" />{loading ? "Processing..." : `Run ${action === "update" ? "Update" : "Insert"}`}
             </Button>
-            <span className="text-[11px] text-slate-500">Up to {MAX_IMPORT_RECORDS.toLocaleString()} records per import</span>
+            <Button type="button" variant="outline" size="sm" disabled={!loading || cancelling || statusCounts.queued === 0} onClick={() => {
+              cancelQueuedRef.current = true;
+              setCancelling(true);
+              setImportRows((current) => current.map((row) => row.status === "queued"
+                ? { ...row, status: "cancelled", error: "Cancelled before submission." }
+                : row));
+            }} className="rounded-full text-xs">{cancelling ? "Cancelling..." : "Cancel Queued"}</Button>
+            <Button type="button" variant="outline" size="sm" disabled={importDisabled || !importRows.some((row) => row.status === "failed" && row.safeToRetry) || lastRunRef.current?.objectName !== objectName || lastRunRef.current?.action !== action} onClick={() => void runImport(true)} className="rounded-full text-xs">Retry Failed</Button>
+            <Button type="button" variant="outline" size="sm" disabled={!csvDataRows.length} onClick={() => void navigator.clipboard.writeText(serializeTsv(copyRows()))} className="rounded-full text-xs"><Copy className="h-3.5 w-3.5" />Copy (Excel format)</Button>
+            <Button type="button" variant="outline" size="sm" disabled={!csvDataRows.length} onClick={() => void navigator.clipboard.writeText(serializeCsv(copyRows()))} className="rounded-full text-xs"><Copy className="h-3.5 w-3.5" />Copy (CSV)</Button>
           </div>
-          <div className="grid grid-cols-3 gap-3 text-center sm:min-w-[300px]">
-            <div className="rounded-lg bg-blue-50 px-3 py-2"><div className="text-base font-semibold text-blue-800">{csvDataRows.length}</div><div className="text-[10px] text-slate-500">Rows ready</div></div>
-            <div className="rounded-lg bg-emerald-50 px-3 py-2"><div className="text-base font-semibold text-emerald-800">{mappedHeaders}</div><div className="text-[10px] text-slate-500">Fields in CSV</div></div>
-            <div className="rounded-lg bg-amber-50 px-3 py-2"><div className="text-base font-semibold text-amber-800">{requiredFields.length}</div><div className="text-[10px] text-slate-500">Required fields</div></div>
+          {importRows.some((row) => row.status === "failed" && !row.safeToRetry) && <p className="text-xs text-amber-700">Some failed rows cannot be retried safely because the server did not confirm that they were left unchanged.</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            {(["queued", "processing", "success", "failed", "cancelled"] as const).map((status) => <label key={status} className="inline-flex items-center gap-1 text-xs text-slate-600">
+              <input type="checkbox" checked={visibleStatuses[status]} onChange={(event) => { setVisibleStatuses((current) => ({ ...current, [status]: event.target.checked })); setPreviewPage(0); }} className="accent-blue-600" />
+              {statusCounts[status]} {status === "success" ? "Succeeded" : status[0].toUpperCase() + status.slice(1)}
+            </label>)}
+            <Button type="button" variant="outline" size="sm" className="ml-auto rounded-full text-xs" onClick={() => void navigator.clipboard.writeText(JSON.stringify({ importConfig: { apiType, action, objectName, batchSize, threads, customHeaders, mapping: columnMappings } }, null, 2))}>Copy Options</Button>
+            <Button type="button" variant="outline" size="sm" disabled={loading || invalidMappingCount === 0} className="rounded-full text-xs" onClick={() => setColumnMappings((current) => {
+              const next = { ...current };
+              csvColumns.forEach((column, index) => { if (mappingIssues[index]) next[index] = `_${column}`; });
+              return next;
+            })}>Skip all unknown fields</Button>
           </div>
         </section>
 
         <section className="min-h-36 overflow-hidden rounded-2xl bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
             <div>
-              <h2 className="text-sm font-semibold text-slate-700">Data Preview</h2>
+              <h2 className="text-sm font-semibold text-slate-700">Results Grid</h2>
               <p className="mt-0.5 text-[11px] text-slate-500">{previewRows.length ? `Showing ${Math.min(previewPage * IMPORT_PAGE_SIZE + 1, filteredPreviewRows.length)}–${Math.min((previewPage + 1) * IMPORT_PAGE_SIZE, filteredPreviewRows.length)} of ${filteredPreviewRows.length.toLocaleString()} matching records (${csvDataRows.length.toLocaleString()} total)` : "Your CSV preview will appear here."}</p>
             </div>
             {csv && <div className="flex items-center gap-2"><Input aria-label="Filter preview rows" value={previewFilter} onChange={(event) => { setPreviewFilter(event.target.value); setPreviewPage(0); }} placeholder="Filter rows" className="h-8 max-w-48 text-xs" /><span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-medium text-slate-600">{previewHeaders.length} columns</span></div>}
           </div>
           {previewRows.length > 0 ? <div aria-label="CSV data preview rows" className="max-h-[55vh] overscroll-contain overflow-auto">
             <table className="w-full min-w-max border-collapse text-left text-xs">
-              <thead className="sticky top-0 bg-slate-50 text-slate-600"><tr><th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">CSV row</th>{previewHeaders.map((header, index) => <th key={`${header}-${index}`} className="border-b border-r border-slate-200 px-3 py-2 font-semibold last:border-r-0">{header || `Column ${index + 1}`}</th>)}<th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">Lead status</th><th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">Assignment plan</th></tr></thead>
-              <tbody>{pagedPreviewRows.map(({ row, index }) => <tr key={index} className="even:bg-slate-50/70"><td className="border-b border-r border-slate-100 px-3 py-2 text-slate-600">{index + (hasHeaderRow ? 2 : 1)}</td>{previewHeaders.map((header, columnIndex) => <td key={`${header}-${columnIndex}`} className="max-w-64 truncate border-b border-r border-slate-100 px-3 py-2 text-slate-600 last:border-r-0">{row[columnIndex] || <span className="text-slate-300">—</span>}</td>)}<td className="border-b border-r border-slate-100 px-3 py-2 text-slate-600">{getRoutingPreview(row).status}</td><td className="border-b border-r border-slate-100 px-3 py-2 text-slate-600">{getRoutingPreview(row).assignment}</td></tr>)}</tbody>
+              <thead className="sticky top-0 bg-slate-50 text-slate-600"><tr><th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">Row</th>{previewHeaders.map((header, index) => <th key={`${header}-${index}`} className="border-b border-r border-slate-200 px-3 py-2 font-semibold">{header || `Column ${index + 1}`}</th>)}{["__Status", "__Id", "__Action", "__Errors"].map((header) => <th key={header} className="border-b border-r border-slate-200 px-3 py-2 font-semibold">{header}</th>)}</tr></thead>
+              <tbody>{pagedPreviewRows.map(({ row, index, outcome }) => <tr key={index}>
+                <td className="border-b border-r border-slate-100 px-3 py-2 text-slate-600">{index + (hasHeaderRow ? 2 : 1)}</td>
+                {previewHeaders.map((header, columnIndex) => <td key={`${header}-${columnIndex}`} className="max-w-64 truncate border-b border-r border-slate-100 px-3 py-2 text-slate-600">{row[columnIndex] || <span className="text-slate-300">—</span>}</td>)}
+                <td className="border-b border-r border-slate-100 px-3 py-2">{outcome ? outcome.status === "success" ? "Succeeded" : outcome.status[0].toUpperCase() + outcome.status.slice(1) : ""}</td>
+                <td className="border-b border-r border-slate-100 px-3 py-2">{outcome?.id || ""}</td>
+                <td className="border-b border-r border-slate-100 px-3 py-2">{outcome?.action || ""}</td>
+                <td className="max-w-lg whitespace-normal border-b border-slate-100 px-3 py-2 text-rose-700">{outcome?.error || ""}</td>
+              </tr>)}</tbody>
             </table>
           </div> : <div className="grid min-h-24 place-items-center px-4 text-center text-xs text-slate-400">Choose a CSV file or paste CSV data to preview records.</div>}
           {csv && filteredPreviewRows.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-2 text-xs text-slate-500">
@@ -620,6 +874,18 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
             </div>
           </div>}
         </section>
+        {fieldReferenceOpen && <aside className="fixed inset-y-0 right-0 z-50 w-full max-w-sm border-l bg-white shadow-2xl">
+          <div className="flex items-center justify-between border-b px-4 py-3"><h2 className="font-semibold">Field Reference</h2><button type="button" aria-label="Close field reference" onClick={() => setFieldReferenceOpen(false)} className="text-xl leading-none">×</button></div>
+          <div className="h-[calc(100%-53px)] overflow-auto p-3">
+            {!objectName ? <p className="text-sm text-slate-500">Choose an object first.</p> : fields.map((field) => <div key={field.name} className="border-b py-2"><p className="font-mono text-xs font-semibold text-blue-700">{field.name}</p><p className="text-xs text-slate-600">{field.label} · {field.fieldType || "text"} · {field.required ? "Required" : "Optional"}</p></div>)}
+          </div>
+        </aside>}
+        {helpOpen && <div className="fixed inset-0 z-50 bg-slate-950/40" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setHelpOpen(false); }}>
+          <aside className="ml-auto h-full w-full max-w-lg bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Data Import help</h2><button type="button" onClick={() => setHelpOpen(false)} aria-label="Close help" className="text-2xl">×</button></div>
+            <div className="mt-5 space-y-3 text-sm leading-6 text-slate-600"><p>Paste tab-separated rows from Excel or comma-separated CSV. The first row is used as column headers.</p><p>Map every column to a CRM field or use <strong>Skip</strong>. Invalid and unknown mappings must be fixed or skipped before Run is enabled. Project, Unit, User, FollowUp, SiteVisit, Activity, Task and custom-object updates require a record ID; blank values leave existing fields unchanged.</p><p>Use Batch size and Threads to control request size and parallelism. Select Run to start processing rows. Cancel Queued does not stop requests already in progress.</p><p>Retry Failed only sends rows the server confirms were not saved. Connection failures and other uncertain outcomes must be checked before submitting again.</p><p>Relationship values continue to use the CRM&apos;s supported owner ID or email import fields.</p></div>
+          </aside>
+        </div>}
       </div>
     </div>;
   }

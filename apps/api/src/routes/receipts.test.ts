@@ -736,12 +736,14 @@ describe('receipts API', () => {
     expect((await getFinanceApprovals()).status).toBe(200);
   });
 
-  it('deducts a Finance-approved receipt from the Lead once without changing Booking Amount', async () => {
+  it('does not cap a Finance receipt by the Lead Total Land Amount', async () => {
     authenticateAsFinanceReviewer();
+    database.leadLandAmountFind.mockResolvedValue({ id: 'lead-a', totalLandAmount: 10000 });
     database.receiptFindFirst.mockResolvedValue({
       id: 'receipt-a',
       receiptNumber: 'RC-2026-000001',
       leadId: 'lead-a',
+      bookingId: 'booking-a',
       amount: 25000,
       approvalStatus: 'PENDING_APPROVAL',
       approvalStage: 'FINANCE',
@@ -750,9 +752,18 @@ describe('receipts API', () => {
 
     const response = await reviewFinanceReceipt('receipt-a', { decision: 'APPROVE', note: 'Verified' });
     expect(response.status).toBe(200);
-    expect(database.leadLandAmountUpdateMany).toHaveBeenCalledWith({
-      where: { id: 'lead-a', tenantId: 'tenant-a', totalLandAmount: 75000 },
-      data: { totalLandAmount: 50000 },
+    expect(database.leadLandAmountUpdateMany).not.toHaveBeenCalled();
+    expect(database.receiptAggregate).toHaveBeenCalledWith({
+      where: {
+        tenantId: 'tenant-a',
+        bookingId: 'booking-a',
+        approvalStatus: { in: ['APPROVED', 'ISSUED'] },
+      },
+      _sum: { amount: true },
+    });
+    expect(database.refundRequestAggregate).toHaveBeenCalledWith({
+      where: { tenantId: 'tenant-a', bookingId: 'booking-a', status: 'APPROVED' },
+      _sum: { amount: true },
     });
     expect(database.receiptUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
@@ -771,13 +782,14 @@ describe('receipts API', () => {
     expect(database.bookingUpdateMany).not.toHaveBeenCalled();
   });
 
-  it('initializes an unset Lead Total Land Amount from the quotation and deducts the approved receipt', async () => {
+  it('uses the quotation total for Finance approval', async () => {
     authenticateAsFinanceReviewer();
     database.leadLandAmountFind.mockResolvedValue({ id: 'lead-a', totalLandAmount: null });
     database.receiptFindFirst.mockResolvedValue({
       id: 'receipt-a',
       receiptNumber: 'RC-2026-000001',
       leadId: 'lead-a',
+      bookingId: 'booking-a',
       amount: 25000,
       approvalStatus: 'PENDING_APPROVAL',
       approvalStage: 'FINANCE',
@@ -787,21 +799,19 @@ describe('receipts API', () => {
     const response = await reviewFinanceReceipt('receipt-a', { decision: 'APPROVE' });
 
     expect(response.status).toBe(200);
-    expect(database.leadLandAmountUpdateMany).toHaveBeenCalledWith({
-      where: { id: 'lead-a', tenantId: 'tenant-a', totalLandAmount: null },
-      data: { totalLandAmount: 75000 },
-    });
+    expect(database.leadLandAmountUpdateMany).not.toHaveBeenCalled();
     expect(database.receiptUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ approvalStatus: 'APPROVED' }),
     }));
   });
 
-  it('does not approve when both the Lead Total Land Amount and quotation total are missing', async () => {
+  it('does not approve when the quotation total is missing', async () => {
     authenticateAsFinanceReviewer();
     database.leadLandAmountFind.mockResolvedValue({ id: 'lead-a', totalLandAmount: null });
     database.receiptFindFirst.mockResolvedValue({
       id: 'receipt-a',
       leadId: 'lead-a',
+      bookingId: 'booking-a',
       amount: 25000,
       approvalStatus: 'PENDING_APPROVAL',
       approvalStage: 'FINANCE',
@@ -811,7 +821,6 @@ describe('receipts API', () => {
     const response = await reviewFinanceReceipt('receipt-a', { decision: 'APPROVE' });
 
     expect(response.status).toBe(409);
-    expect(database.leadLandAmountUpdateMany).not.toHaveBeenCalled();
     expect(database.receiptUpdateMany).not.toHaveBeenCalled();
   });
 
@@ -854,20 +863,21 @@ describe('receipts API', () => {
     expect(database.receiptUpdateMany).not.toHaveBeenCalled();
   });
 
-  it('does not approve when the receipt amount exceeds Total Land Amount', async () => {
+  it('does not approve when the receipt amount exceeds the remaining quotation balance', async () => {
     authenticateAsFinanceReviewer();
-    database.leadLandAmountFind.mockResolvedValue({ id: 'lead-a', totalLandAmount: 10000 });
     database.receiptFindFirst.mockResolvedValue({
       id: 'receipt-a',
       leadId: 'lead-a',
+      bookingId: 'booking-a',
       amount: 25000,
       approvalStatus: 'PENDING_APPROVAL',
       approvalStage: 'FINANCE',
+      booking: { quotation: { totalPrice: 60000 } },
     });
+    database.receiptAggregate.mockResolvedValue({ _sum: { amount: 50000 } });
 
     const response = await reviewFinanceReceipt('receipt-a', { decision: 'APPROVE' });
     expect(response.status).toBe(409);
-    expect(database.leadLandAmountUpdateMany).not.toHaveBeenCalled();
     expect(database.receiptUpdateMany).not.toHaveBeenCalled();
   });
 

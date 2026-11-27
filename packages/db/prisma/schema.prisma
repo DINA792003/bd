@@ -79,6 +79,7 @@ model Tenant {
   enquiries                Enquiry[]
   siteVisits               SiteVisit[]
   quotations               Quotation[]
+  paymentPlanTemplates     PaymentPlanTemplate[]
   bookings                 Booking[]
   bookingRefundRequests    BookingRefundRequest[]
   receipts                 Receipt[]
@@ -1218,6 +1219,41 @@ enum QuotationStatus {
   CONFIRMED
 }
 
+model PaymentPlanTemplate {
+  id                     String                      @id @default(cuid())
+  tenantId               String
+  tenant                 Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name                   String                      @db.VarChar(120)
+  description            String?                     @db.VarChar(500)
+  isActive               Boolean                     @default(false)
+  isDefault              Boolean                     @default(false)
+  availableInQuotations  Boolean                     @default(true)
+  createdById            String?
+  updatedById            String?
+  milestones             PaymentPlanMilestone[]
+  quotations             Quotation[]
+  createdAt              DateTime                    @default(now())
+  updatedAt              DateTime                    @updatedAt
+
+  @@unique([tenantId, name])
+  @@index([tenantId, isActive])
+}
+
+model PaymentPlanMilestone {
+  id          String              @id @default(cuid())
+  planId      String
+  plan        PaymentPlanTemplate @relation(fields: [planId], references: [id], onDelete: Cascade)
+  position    Int
+  name        String              @db.VarChar(120)
+  percentage  Decimal             @db.Decimal(5, 2)
+  dueDays     Int                 @default(0)
+  description String?             @db.VarChar(300)
+  raiseDemandEnabled Boolean       @default(false)
+
+  @@unique([planId, position])
+  @@unique([planId, name])
+}
+
 model Quotation {
   id              String          @id @default(cuid())
   tenantId        String
@@ -1246,9 +1282,13 @@ model Quotation {
   basePrice       Float
   plcAmount       Float           @default(0)
   discountAmount  Float           @default(0)
+  gstPercent      Float           @default(0)
+  gstAmount       Float           @default(0)
   totalPrice      Float
   paymentPlanName String
   paymentPlan     Json
+  paymentPlanTemplateId String?
+  paymentPlanTemplate   PaymentPlanTemplate? @relation(fields: [paymentPlanTemplateId], references: [id], onDelete: Restrict)
   booking         Booking?
   terms           String?
   confirmedAt     DateTime        @default(now())
@@ -1260,6 +1300,7 @@ model Quotation {
   @@index([tenantId, leadId, createdAt])
   @@index([tenantId, siteVisitId])
   @@index([tenantId, unitId])
+  @@index([paymentPlanTemplateId])
 }
 
 enum BookingStage {
@@ -1605,6 +1646,7 @@ model Unit {
   msp                  String?    @db.VarChar(255)
   plc                  String?    @db.VarChar(255)
   nonPlc               String?    @db.VarChar(255)
+  gst                  Float      @default(0)
   registrationDate     DateTime?
   status               UnitStatus @default(AVAILABLE)
   ownerId              String?

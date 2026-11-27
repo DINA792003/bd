@@ -6,9 +6,9 @@ import { useParams } from "next/navigation";
 import { ArrowLeft, Inbox } from "lucide-react";
 import { enquiryApi } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { RecordPageHeader } from "@/components/crm/record-page-header";
 import { formatDateTime } from "@/lib/date-format";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 type EnquiryDetail = {
   id: string;
@@ -61,15 +61,6 @@ function formatLeadTypeLabel(leadType?: string | null) {
   }
 }
 
-function DetailField({ label, value }: { label: string; value?: React.ReactNode }) {
-  return (
-    <div className="grid gap-1 border-b py-3 sm:grid-cols-[190px_1fr] sm:items-start">
-      <dt className="text-sm text-muted-foreground">{label}</dt>
-      <dd className="break-words text-sm font-medium">{value || "—"}</dd>
-    </div>
-  );
-}
-
 export default function EnquiryDetailPage() {
   const params = useParams<{ id: string }>();
   const enquiryId = params.id;
@@ -101,35 +92,6 @@ export default function EnquiryDetailPage() {
 
   const leadName = [enquiry.lead.firstName, enquiry.lead.lastName].filter(Boolean).join(" ");
   const leadPath = `/leads/${enquiry.lead.id}`;
-  const fields = [
-    ["Related Enquiry", enquiry.enquiryNumber],
-    ["Lead ID", enquiry.lead.leadNumber || enquiry.lead.id],
-    ["Lead", <Link key="lead" className="text-primary hover:underline" href={leadPath}>{leadName || enquiry.lead.company}</Link>],
-    ["Lead Type", formatLeadTypeLabel(enquiry.leadType)],
-    ["Enquiry Type", enquiry.enquiryType.replaceAll("_", " ")],
-    ["Enquiry Source", enquiry.source],
-    ["Sub Source", enquiry.subSource],
-    ["Medium", enquiry.medium],
-    ["Campaign", enquiry.campaign],
-    ["Sub Campaign", enquiry.subCampaign],
-    ["Allocated Project", enquiry.project?.name],
-    ["Country Code", enquiry.countryCode],
-    ["Phone", enquiry.phone],
-    ["Secondary Country Code", enquiry.secondaryCountryCode],
-    ["Secondary Phone", enquiry.secondaryPhone],
-    ["Tertiary Phone", enquiry.tertiaryPhone],
-    ["Email", enquiry.email],
-    ["Secondary Email", enquiry.secondaryEmail],
-    ["Tertiary Email", enquiry.tertiaryEmail],
-    ["Description", enquiry.description],
-    ["Channel Partner", enquiry.channelPartner],
-    ["Enquiry Date", displayDate(enquiry.enquiryDate)],
-    ["Created By", personName(enquiry.createdBy)],
-    ["Created Date", displayDate(enquiry.createdAt)],
-    ["Last Modified By", personName(enquiry.lastModifiedBy)],
-    ["Last Modified Date", displayDate(enquiry.updatedAt)],
-  ] as const;
-
   return (
     <div className="space-y-6">
       <RecordPageHeader
@@ -139,14 +101,18 @@ export default function EnquiryDetailPage() {
         backHref={leadPath}
         icon={<Inbox className="h-5 w-5" aria-hidden="true" />}
       />
-      <Card>
-        <CardHeader><CardTitle>Details</CardTitle></CardHeader>
-        <CardContent>
-          <dl className="grid gap-x-10 md:grid-cols-2">
-            {fields.map(([label, value]) => <DetailField key={label} label={label} value={value} />)}
-          </dl>
-        </CardContent>
-      </Card>
+      <AssignedLayoutDetail
+        objectName="Enquiry"
+        data={{
+          ...enquiry,
+          leadNumber: enquiry.lead.leadNumber,
+          leadName,
+          enquirySource: enquiry.source,
+          projectName: enquiry.project?.name,
+          createdBy: personName(enquiry.createdBy),
+          lastModifiedBy: personName(enquiry.lastModifiedBy),
+        }}
+      />
     </div>
   );
 }

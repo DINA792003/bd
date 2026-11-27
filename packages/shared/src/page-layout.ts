@@ -366,7 +366,9 @@ export function layoutSectionsForForm(raw: unknown, name = 'Layout'): LayoutForm
     .map((section) => {
       const fields = section.items
         .filter((item) => item.type === 'field' && item.fieldApiName)
-        .sort((a, b) => a.row - b.row || a.column - b.column)
+        .sort((a, b) => section.tabOrder === 'top-down'
+          ? a.column - b.column || a.row - b.row
+          : a.row - b.row || a.column - b.column)
         .map((item) => item.fieldApiName as string);
       return {
         name: section.title,

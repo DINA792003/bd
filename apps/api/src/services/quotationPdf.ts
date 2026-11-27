@@ -74,6 +74,8 @@ export interface QuotationPdfInput {
   basePrice: number;
   plcAmount: number;
   discountAmount: number;
+  gstPercent?: number | null;
+  gstAmount?: number | null;
   totalPrice: number;
   paymentPlanName?: string | null;
   installments: QuotationPdfInstallment[];
@@ -278,6 +280,9 @@ function drawBody(document: PDFKit.PDFDocument, input: QuotationPdfInput) {
   const rateAfterPlc = input.pricePerSqFt + plcRate;
   const finalRate = rateAfterPlc - discountRate;
   const subtotal = input.basePrice + input.plcAmount;
+  const gstPercent = input.gstPercent ?? 0;
+  const gstAmount = input.gstAmount ?? 0;
+  const gstApplies = gstPercent > 0 && gstAmount > 0;
   const priceRows: Array<[string, string, string]> = [
     ['Base price', `${areaLabel} × ${rate} / sq ft`, inr(input.basePrice)],
     ['Rate after PLC', `${rate} + ${inr(plcRate)} / sq ft`, `${inr(rateAfterPlc)} / sq ft`],
@@ -285,7 +290,13 @@ function drawBody(document: PDFKit.PDFDocument, input: QuotationPdfInput) {
     ['Original total amount', 'Area × rate after PLC', inr(subtotal)],
     ['Total discount', `${areaLabel} × ${inr(discountRate)} / sq ft`, input.discountAmount > 0 ? `-${inr(input.discountAmount)}` : inr(0)],
     ['Final rate after discount', `${inr(rateAfterPlc)} - ${inr(discountRate)} / sq ft`, `${inr(finalRate)} / sq ft`],
-    ['Taxes', 'No tax configuration is available', 'Not included'],
+    ...(gstApplies
+      ? [
+          ['Amount before GST', 'Area × final rate', inr(input.totalPrice - gstAmount)] as [string, string, string],
+          ['GST percentage', 'Configured on the unit', `${gstPercent}%`] as [string, string, string],
+          ['GST amount', `${inr(input.totalPrice - gstAmount)} × ${gstPercent}%`, inr(gstAmount)] as [string, string, string],
+        ]
+      : [['Taxes', 'No tax configuration is available', 'Not included'] as [string, string, string]]),
   ];
   drawTable(document, priceColumns, [
     ...priceRows.map((row, index) => ({
@@ -295,7 +306,7 @@ function drawBody(document: PDFKit.PDFDocument, input: QuotationPdfInput) {
     {
       cells: [
         { text: 'Final payable amount', bold: true },
-        { text: 'Area × final rate', bold: true },
+        { text: gstApplies ? 'Amount before GST + GST' : 'Area × final rate', bold: true },
         { text: inr(input.totalPrice), bold: true },
       ],
       fill: NAVY,

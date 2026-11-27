@@ -821,12 +821,12 @@ export const objectDefinitionApi = {
 
 // Data Administration API
 export const dataAdministrationApi = {
-  import: (objectName: string, fields: string[], csv: string) =>
-    api.post<ApiResponse>('/api/data-administration/import', { objectName, fields, csv }),
+  import: (objectName: string, fields: string[], csv: string, headers?: Record<string, string>) =>
+    api.post<ApiResponse>('/api/data-administration/import', { objectName, fields, csv }, { headers }),
   leadImportProfiles: () =>
     api.get<ApiResponse>('/api/data-administration/import/lead-status-profiles'),
-  update: (objectName: string, payload: Record<string, any>) =>
-    api.post<ApiResponse>('/api/data-administration/update', { objectName, ...payload }),
+  update: (objectName: string, payload: Record<string, any>, headers?: Record<string, string>) =>
+    api.post<ApiResponse>('/api/data-administration/update', { objectName, ...payload }, { headers }),
   export: (objectName: string, params?: Record<string, any>) =>
     api.get(`/api/data-administration/export/${objectName}`, {
       params,
@@ -1260,6 +1260,14 @@ export const profileSecurityApi = {
 export const companySettingsApi = {
   get: () => api.get<ApiResponse>('/api/setup/company-settings'),
   update: (data: any) => api.put<ApiResponse>('/api/setup/company-settings', data),
+};
+
+export const paymentPlanApi = {
+  available: () => api.get<ApiResponse>('/api/setup/payment-plans/available'),
+  list: () => api.get<ApiResponse>('/api/setup/payment-plans'),
+  create: (data: Record<string, unknown>) => api.post<ApiResponse>('/api/setup/payment-plans', data),
+  update: (id: string, data: Record<string, unknown>) => api.put<ApiResponse>(`/api/setup/payment-plans/${id}`, data),
+  remove: (id: string) => api.delete<ApiResponse>(`/api/setup/payment-plans/${id}`),
 };
 
 export const leadStatusSettingsApi = {

@@ -13,7 +13,6 @@ import { LogOut } from "lucide-react";
 import { useAuth } from "@/contexts/auth-context";
 import { impersonationMeta } from "@/lib/api";
 import { ImpersonationBanner } from "@/components/crm/impersonation-banner";
-import { PhoneRequiredBanner } from "@/components/crm/phone-required-banner";
 import { BizcallDialpadDock } from "@/components/crm/bizcall-dialpad-dock";
 
 function UserImpersonationBanner() {
@@ -121,7 +120,6 @@ function DashboardShell({
       <AuthProvider>
         <main className="min-w-0 max-w-full overflow-x-clip bg-background p-2">
           <ImpersonationBanner />
-          <PhoneRequiredBanner />
           <React.Suspense fallback={<div className="min-h-[40vh]" aria-hidden="true" />}>
             {children}
           </React.Suspense>
@@ -143,7 +141,6 @@ function DashboardShell({
             <ImpersonationBanner />
             {!hideBreadcrumb && <Breadcrumb className="mb-3" />}
             <UserImpersonationBanner />
-            <PhoneRequiredBanner />
             <DashboardAccessGuard>
               <React.Suspense fallback={<div className={companiesApiConsole ? "lg:min-h-0 lg:flex-1" : "min-h-[40vh]"} aria-hidden="true" />}>
                 <div className={companiesApiConsole ? "lg:min-h-0 lg:flex-1" : ""}>

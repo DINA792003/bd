@@ -63,6 +63,7 @@ const columns: ColumnDef<Unit>[] = [
       </Link>
     ),
   },
+  { accessorKey: "number", id: "unitNumber", header: "Unit Number", cell: ({ row }) => row.original.number || "—" },
   {
     id: "project",
     header: "Project",

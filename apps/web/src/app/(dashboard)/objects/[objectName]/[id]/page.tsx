@@ -27,6 +27,7 @@ interface ObjectMetadata {
   objectType: string;
   fields: FieldDefinition[];
   layouts: any[];
+  assignedLayout?: any;
 }
 
 export default function ObjectDetailPage() {
@@ -118,7 +119,7 @@ export default function ObjectDetailPage() {
         objectLabel={metadata.label}
         pluralLabel={metadata.pluralLabel}
         fields={metadata.fields}
-        layout={metadata.layouts?.[0]}
+        layout={metadata.assignedLayout}
         record={record}
         isLoading={isRecordLoading}
         onEdit={handleEdit}

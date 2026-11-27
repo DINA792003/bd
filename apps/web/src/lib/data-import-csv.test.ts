@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   buildMappedImportRows,
   getCsvColumns,
+  getImportMappingIssue,
+  getImportDataWarnings,
   parseCsvPreview,
   parseCsvPreviewAsync,
   serializeCsv,
+  serializeTsv,
   suggestCsvFieldMappings,
 } from "./data-import-csv";
 
@@ -87,5 +90,27 @@ describe("parseCsvPreview", () => {
       true,
       { 0: "project", 1: "project" },
     )).toThrow("The project field is mapped to more than one CSV column.");
+  });
+
+  it("ignores skipped columns and reports reference mapping errors", () => {
+    const fields = [{ name: "Username", label: "Username" }];
+    expect(getImportMappingIssue("S.No", "", fields)).toBe("Invalid field name");
+    expect(getImportMappingIssue("Domain", "", fields)).toBe("Unknown field");
+    expect(getImportMappingIssue("Service Password", "", fields)).toBe("Invalid field name");
+    expect(getImportMappingIssue("Domain", "_Domain", fields)).toBe("");
+    expect(serializeCsv(buildMappedImportRows([["Domain", "Name"], ["x.com", "A"]], true, { 0: "_Domain" }))).toBe("\n");
+    expect(serializeTsv([["a", "b"], ["c", "d"]])).toBe("a\tb\nc\td");
+  });
+
+  it("warns about spreadsheet data-quality problems", () => {
+    expect(getImportDataWarnings([
+      ["Username", "Username", "Phone"],
+      ["a", "b", "9.1924E+11"],
+      ["short"],
+    ], true)).toEqual([
+      "Duplicate column header: Username.",
+      "1 row has a different number of columns than the header.",
+      "Column Phone looks like Excel converted numbers to scientific notation; precision may be lost.",
+    ]);
   });
 });
