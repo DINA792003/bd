@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { withRaiseDemandFlags } from './raiseDemand';
 
 const findMany = vi.hoisted(() => vi.fn());
 vi.mock('@dct-crm/db', () => ({ prisma: { paymentPlanTemplate: { findMany } } }));
 
-import { withRaiseDemandFlags } from './raiseDemand';
 
 const installments = [
   { milestone: 'Booking', amount: 100, raiseDemandEnabled: false },

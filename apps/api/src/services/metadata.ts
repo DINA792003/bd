@@ -265,6 +265,38 @@ export async function getAllFieldDefinitions(tenantId: string, objectId: string,
   ]);
 }
 
+export async function getPicklistFieldConfiguration(
+  tenantId: string,
+  objectName: string,
+  fieldName: string,
+) {
+  const field = await prisma.fieldDefinition.findFirst({
+    where: {
+      tenantId,
+      name: fieldName,
+      object: {
+        is: {
+          tenantId,
+          name: { equals: objectName, mode: 'insensitive' },
+        },
+      },
+    },
+    include: {
+      picklistValues: {
+        where: { isActive: true },
+        orderBy: { displayOrder: 'asc' },
+      },
+    },
+  });
+  if (!field || (field.fieldType !== 'picklist' && field.fieldType !== 'multiPicklist')) return null;
+  const defaultOption = field.picklistValues.find((option) => option.isDefault);
+  const configuredDefault = field.picklistValues.find((option) => option.value === field.defaultValue);
+  return {
+    defaultValue: defaultOption?.value ?? configuredDefault?.value ?? field.picklistValues[0]?.value,
+    values: field.picklistValues,
+  };
+}
+
 export async function getPageLayout(tenantId: string, objectId: string, layoutName?: string) {
   const where: any = { tenantId, objectId };
   if (layoutName) {

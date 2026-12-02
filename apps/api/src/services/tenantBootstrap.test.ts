@@ -172,10 +172,14 @@ describe('bootstrapTenant', () => {
       'RRQueue',
       'RRQueueMember',
     ]);
-    expect(tx.fieldDefinition.updateMany).toHaveBeenCalledWith({
-      where: { tenantId: 'new-tenant', objectId: 'object-5' },
-      data: { isCustomField: true, isStandardField: false },
-    });
+    expect(tx.fieldDefinition.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        tenantId: 'new-tenant',
+        objectId: 'object-5',
+        name: { in: expect.arrayContaining(['bookingNumber', 'bookingStage', 'bookingAmount']) },
+      }),
+      data: { isCustomField: false, isStandardField: true, isNativeField: true },
+    }));
     expect(tx.sequence.createMany).toHaveBeenCalledWith({
       data: ['LEAD', 'SITE_VISIT', 'FOLLOW_UP', 'ENQUIRY'].map((type) => ({
         tenantId: 'new-tenant',
@@ -240,6 +244,18 @@ describe('bootstrapTenant', () => {
     const leadFirstName = seededFields.find((field) => field.name === 'firstName' && field.label === 'First Name');
     const leadId = seededFields.find((field) => field.name === 'id' && field.label === 'Lead ID');
     const bookingAmount = seededFields.find((field) => field.name === 'bookingAmount');
+    const bookingFields = seededFields.filter((field) => field.objectId === 'object-5');
+    expect(bookingFields.map((field) => field.name)).toEqual(expect.arrayContaining([
+      'id',
+      'tenantId',
+      'leadId',
+      'quotationId',
+      'projectId',
+      'unitId',
+      'cancellationStatus',
+      'details',
+      'firstApplicant',
+    ]));
     expect(leadFirstName).toMatchObject({
       editable: true,
       isCustomField: true,
@@ -254,8 +270,17 @@ describe('bootstrapTenant', () => {
     });
     expect(bookingAmount).toMatchObject({
       editable: false,
-      isCustomField: true,
-      isStandardField: false,
+      isCustomField: false,
+      isStandardField: true,
+      isNativeField: true,
+      isSystemField: true,
+    });
+    expect(bookingFields.find((field) => field.name === 'cancellationStatus')).toMatchObject({
+      isCustomField: false,
+      isStandardField: true,
+      isNativeField: true,
+      isSystemField: true,
+      editable: false,
     });
   });
 });

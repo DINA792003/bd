@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import projectsRouter from './projects';
 
 const database = vi.hoisted(() => ({
   projectFindMany: vi.fn(),
@@ -29,7 +30,6 @@ vi.mock('../middleware/authorization', () => ({
   authorizeAny: () => (_req: any, _res: any, next: any) => next(),
 }));
 
-import projectsRouter from './projects';
 
 const servers: Server[] = [];
 

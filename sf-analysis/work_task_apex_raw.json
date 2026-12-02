@@ -1,0 +1,12 @@
+[
+ {
+  "file": "classes/LeadHistoryActivityControllerTest.cls",
+  "line": 40,
+  "method": "testGetData",
+  "var": "new Task",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Task task = new Task( Subject = 'Test Task', ActivityDate = Date.today(), WhoId = ld11.Id, Status = 'Completed', Description='tet' )",
+  "conditions": []
+ }
+]

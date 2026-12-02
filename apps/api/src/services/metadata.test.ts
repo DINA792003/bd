@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getAllFieldDefinitions, getRoleHierarchyUserIds } from './metadata';
 
 const database = vi.hoisted(() => ({
   fieldFindMany: vi.fn(),
@@ -23,7 +24,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { getAllFieldDefinitions, getRoleHierarchyUserIds } from './metadata';
 
 beforeEach(() => {
   vi.clearAllMocks();

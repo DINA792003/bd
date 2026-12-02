@@ -28,23 +28,30 @@ interface Milestone {
   dueDays: string;
   description: string;
   raiseDemandEnabled: boolean;
+  corpusFundAtHandover: boolean;
 }
 
 interface PlanRecord {
   id: string;
   name: string;
   description?: string | null;
+  bookingAdvanceAmount?: number | null;
+  corpusFundAmount?: number | null;
+  corpusFundGstApplicable?: boolean;
   isActive: boolean;
   isDefault: boolean;
   availableInQuotations: boolean;
   quotationCount?: number;
-  milestones: Array<{ name: string; percentage: number; dueDays: number; description?: string | null; raiseDemandEnabled?: boolean }>;
+  milestones: Array<{ name: string; percentage: number; dueDays: number | null; dueText?: string | null; description?: string | null; raiseDemandEnabled?: boolean; corpusFundAtHandover?: boolean }>;
 }
 
 interface PlanDraft {
   id?: string;
   name: string;
   description: string;
+  bookingAdvanceAmount: string;
+  corpusFundAmount: string;
+  corpusFundGstApplicable: boolean;
   isActive: boolean;
   isDefault: boolean;
   availableInQuotations: boolean;
@@ -63,12 +70,16 @@ const newMilestone = (partial: Partial<Milestone> = {}): Milestone => ({
   dueDays: "0",
   description: "",
   raiseDemandEnabled: false,
+  corpusFundAtHandover: false,
   ...partial,
 });
 
 const emptyDraft = (): PlanDraft => ({
   name: "",
   description: "",
+  bookingAdvanceAmount: "",
+  corpusFundAmount: "",
+  corpusFundGstApplicable: false,
   isActive: false,
   isDefault: false,
   availableInQuotations: true,
@@ -79,40 +90,68 @@ const draftFromPlan = (plan: PlanRecord): PlanDraft => ({
   id: plan.id,
   name: plan.name,
   description: plan.description ?? "",
+  bookingAdvanceAmount: plan.bookingAdvanceAmount == null ? "" : String(plan.bookingAdvanceAmount),
+  corpusFundAmount: plan.corpusFundAmount == null ? "" : String(plan.corpusFundAmount),
+  corpusFundGstApplicable: plan.corpusFundGstApplicable === true,
   isActive: plan.isActive,
   isDefault: plan.isDefault,
   availableInQuotations: plan.availableInQuotations,
   milestones: plan.milestones.map((milestone) => newMilestone({
     name: milestone.name,
     percentage: String(milestone.percentage),
-    dueDays: String(milestone.dueDays),
+    dueDays: milestone.dueText || (milestone.dueDays == null ? "" : String(milestone.dueDays)),
     description: milestone.description ?? "",
     raiseDemandEnabled: milestone.raiseDemandEnabled === true,
+    corpusFundAtHandover: milestone.corpusFundAtHandover === true,
   })),
 });
 
 const toPayload = (draft: PlanDraft) => ({
   name: draft.name.trim(),
   description: draft.description.trim() || null,
+  bookingAdvanceAmount: draft.bookingAdvanceAmount.trim() === "" ? null : Number(draft.bookingAdvanceAmount),
+  corpusFundAmount: draft.corpusFundAmount.trim() === "" ? null : Number(draft.corpusFundAmount),
+  corpusFundGstApplicable: draft.corpusFundGstApplicable,
   isActive: draft.isActive,
   isDefault: draft.isDefault,
   availableInQuotations: draft.availableInQuotations,
   milestones: draft.milestones.map((milestone) => ({
     name: milestone.name.trim(),
     percentage: milestone.percentage.trim() === "" ? Number.NaN : Number(milestone.percentage),
-    dueDays: milestone.dueDays.trim() === "" ? Number.NaN : Number(milestone.dueDays),
+    dueDays: milestone.dueDays.trim() === "" ? Number.NaN : Number.isNaN(Number(milestone.dueDays)) ? null : Number(milestone.dueDays),
+    dueText: milestone.dueDays.trim() !== "" && Number.isNaN(Number(milestone.dueDays)) ? milestone.dueDays.trim() : null,
     description: milestone.description.trim() || null,
     raiseDemandEnabled: milestone.raiseDemandEnabled,
+    corpusFundAtHandover: milestone.corpusFundAtHandover,
   })),
 });
 
-function PlanPreview({ milestones }: { milestones: Array<{ name: string; percentage: number }> }) {
+function PlanPreview({
+  milestones,
+  bookingAdvanceAmount,
+  corpusFundAmount,
+}: {
+  milestones: Array<{ name: string; percentage: number }>;
+  bookingAdvanceAmount?: number | null;
+  corpusFundAmount?: number | null;
+}) {
   const valid = milestones.filter((milestone) => Number.isFinite(milestone.percentage));
-  const amounts = quotationScheduleAmounts(SAMPLE_AMOUNT, valid.map((milestone) => milestone.percentage));
+  const advance = bookingAdvanceAmount ?? 0;
+  const remaining = Math.max(0, Math.round((SAMPLE_AMOUNT - advance) * 100) / 100);
+  const amounts = quotationScheduleAmounts(remaining, valid.map((milestone) => milestone.percentage));
   const total = paymentPlanTotal(valid);
+  const milestoneTotal = amounts.reduce((sum, amount) => sum + amount, 0);
   return (
     <div className="rounded-lg border bg-slate-50 p-3 text-sm">
-      <p className="mb-2 text-xs font-medium text-slate-500">Preview on {formatInr(SAMPLE_AMOUNT)}</p>
+      <p className="mb-2 text-xs font-medium text-slate-500">Non-Villa example total · {formatInr(SAMPLE_AMOUNT)}</p>
+      <div className="mb-2 flex justify-between text-xs text-slate-600">
+        <span>Booking Advance</span>
+        <span>{formatInr(advance)}</span>
+      </div>
+      <div className="mb-2 flex justify-between text-xs text-slate-600">
+        <span>Remaining for milestones</span>
+        <span>{formatInr(remaining)}</span>
+      </div>
       <ul className="space-y-1">
         {valid.map((milestone, index) => (
           <li key={index} className="flex justify-between gap-4">
@@ -122,8 +161,16 @@ function PlanPreview({ milestones }: { milestones: Array<{ name: string; percent
         ))}
       </ul>
       <div className={`mt-2 flex justify-between border-t pt-2 font-semibold ${isPaymentPlanTotalExact(valid) ? "text-emerald-700" : "text-rose-600"}`}>
-        <span>Total · {total}%</span>
-        <span>{formatInr(amounts.reduce((sum, amount) => sum + amount, 0))}</span>
+        <span>Milestones · {total}%</span>
+        <span>{formatInr(milestoneTotal)}</span>
+      </div>
+      <div className="mt-1 flex justify-between font-semibold text-slate-900">
+        <span>Total Payment Plan Amount</span>
+        <span>{formatInr(advance + milestoneTotal)}</span>
+      </div>
+      <div className="mt-1 flex justify-between border-t pt-2 font-semibold text-slate-900">
+        <span>Corpus Fund Amount</span>
+        <span>{corpusFundAmount == null ? "Not set" : formatInr(corpusFundAmount)}</span>
       </div>
     </div>
   );
@@ -198,10 +245,13 @@ export default function PaymentPlansPage() {
       await paymentPlanApi.update(plan.id, {
         name: next.name,
         description: next.description ?? null,
+        bookingAdvanceAmount: next.bookingAdvanceAmount ?? null,
+        corpusFundAmount: next.corpusFundAmount ?? null,
+        corpusFundGstApplicable: next.corpusFundGstApplicable === true,
         isActive: next.isActive,
         isDefault: next.isDefault,
         availableInQuotations: next.availableInQuotations,
-        milestones: next.milestones.map(({ name, percentage, dueDays, description, raiseDemandEnabled }) => ({ name, percentage, dueDays, description: description ?? null, raiseDemandEnabled: raiseDemandEnabled === true })),
+        milestones: next.milestones.map(({ name, percentage, dueDays, dueText, description, raiseDemandEnabled, corpusFundAtHandover }) => ({ name, percentage, dueDays, dueText: dueText ?? null, description: description ?? null, raiseDemandEnabled: raiseDemandEnabled === true, corpusFundAtHandover: corpusFundAtHandover === true })),
       });
       await load();
     } catch (error: any) {
@@ -235,7 +285,7 @@ export default function PaymentPlansPage() {
         <div className="mt-5 flex items-start justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold tracking-tight text-[#075d91]">Payment Plans</h1>
-            <p className="mt-2 max-w-2xl text-[#1479a8]">Configure the payment plans offered in the Quotation Builder. Each plan's milestones must total exactly 100% before it can be activated.</p>
+              <p className="mt-2 max-w-2xl text-[#1479a8]">Milestone percentages must total 100%. For new Villa quotations, percentages apply to the Villa cost before GST and the Booking Advance is deducted from the first milestone. Other property types use the remaining balance.</p>
           </div>
           <Button onClick={() => { setFormError(""); setDraft(emptyDraft()); }}><Plus className="mr-2 h-4 w-4" />New plan</Button>
         </div>
@@ -259,7 +309,7 @@ export default function PaymentPlansPage() {
                   <Badge variant={plan.isActive ? "secondary" : "outline"}>{plan.isActive ? "Active" : "Inactive"}</Badge>
                 </div>
               </div>
-              <PlanPreview milestones={plan.milestones} />
+              <PlanPreview milestones={plan.milestones} bookingAdvanceAmount={plan.bookingAdvanceAmount} corpusFundAmount={plan.corpusFundAmount} />
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
                 <label className="flex items-center gap-2">
                   <Switch checked={plan.isActive} onCheckedChange={(checked) => void saveFlags(plan, { isActive: checked })} aria-label={`Activate ${plan.name}`} />
@@ -299,6 +349,21 @@ export default function PaymentPlansPage() {
                 </div>
               </div>
 
+              <div className="space-y-1">
+                <Label htmlFor="plan-booking-advance">Booking Advance Amount (Token Advance Amount)</Label>
+                <Input
+                  id="plan-booking-advance"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={draft.bookingAdvanceAmount}
+                  onChange={(event) => setDraft({ ...draft, bookingAdvanceAmount: event.target.value })}
+                  placeholder="Enter amount in ₹"
+                />
+                <p className="text-xs text-slate-500">Leave blank to use the selected Unit&apos;s Booking Advance.</p>
+              </div>
+
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <Label>Milestones</Label>
@@ -307,10 +372,10 @@ export default function PaymentPlansPage() {
                   </Button>
                 </div>
                 {draft.milestones.map((milestone, index) => (
-                  <div key={milestone.key} className="grid gap-2 rounded-lg border p-2 sm:grid-cols-[1fr_90px_90px_auto]">
+                  <div key={milestone.key} className="grid gap-2 rounded-lg border p-2 sm:grid-cols-[1fr_90px_1fr_auto]">
                     <Input aria-label={`Milestone ${index + 1} name`} placeholder="Milestone name" value={milestone.name} maxLength={120} onChange={(event) => updateMilestone(milestone.key, { name: event.target.value })} />
                     <Input aria-label={`Milestone ${index + 1} percentage`} placeholder="%" inputMode="decimal" value={milestone.percentage} onChange={(event) => updateMilestone(milestone.key, { percentage: event.target.value })} />
-                    <Input aria-label={`Milestone ${index + 1} due days`} placeholder="Due days" inputMode="numeric" value={milestone.dueDays} onChange={(event) => updateMilestone(milestone.key, { dueDays: event.target.value })} />
+                    <Input aria-label={`Milestone ${index + 1} due days or text`} placeholder="Days or due text" maxLength={300} value={milestone.dueDays} onChange={(event) => updateMilestone(milestone.key, { dueDays: event.target.value })} />
                     <div className="flex gap-1">
                       <Button type="button" size="icon" variant="ghost" aria-label="Move up" disabled={index === 0} onClick={() => moveMilestone(index, -1)}><ArrowUp className="h-4 w-4" /></Button>
                       <Button type="button" size="icon" variant="ghost" aria-label="Move down" disabled={index === draft.milestones.length - 1} onClick={() => moveMilestone(index, 1)}><ArrowDown className="h-4 w-4" /></Button>
@@ -318,14 +383,31 @@ export default function PaymentPlansPage() {
                     </div>
                     <Textarea className="min-h-[40px] sm:col-span-4" aria-label={`Milestone ${index + 1} condition`} placeholder="Payment description or condition (optional)" maxLength={300} value={milestone.description} onChange={(event) => updateMilestone(milestone.key, { description: event.target.value })} />
                     <label className="flex items-center gap-2 text-sm sm:col-span-4">
-                      <Switch checked={milestone.raiseDemandEnabled} onCheckedChange={(checked) => updateMilestone(milestone.key, { raiseDemandEnabled: checked })} aria-label={`Enable Raise Demand for milestone ${index + 1}`} />
-                      Enable Raise Demand
+                      <Switch checked={milestone.raiseDemandEnabled} onCheckedChange={(checked) => updateMilestone(milestone.key, { raiseDemandEnabled: checked })} aria-label={`Demand Raise for milestone ${index + 1}`} />
+                      Demand Raise
                     </label>
                   </div>
                 ))}
+                <p className="text-xs text-slate-500">Enter days for a calculated due date, or text such as “7 days from the date of demand raise”. Text does not calculate a due date.</p>
               </div>
 
-              <PlanPreview milestones={draftPayload.milestones} />
+              <div className="space-y-1">
+                <Label htmlFor="plan-corpus-fund">Corpus Fund Amount</Label>
+                <Input
+                  id="plan-corpus-fund"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={draft.corpusFundAmount}
+                  onChange={(event) => setDraft({ ...draft, corpusFundAmount: event.target.value })}
+                  placeholder="Enter amount in ₹"
+                />
+                <p className="text-xs text-slate-500">Existing plan reference amount. Villa quotations use the selected Unit&apos;s Corpus Fund instead.</p>
+              </div>
+              <p className="text-xs text-slate-500">New Villa quotations include the Unit&apos;s Corpus Fund separately, without GST or a due date. Existing quotations are unchanged.</p>
+
+              <PlanPreview milestones={draftPayload.milestones} bookingAdvanceAmount={draftPayload.bookingAdvanceAmount} corpusFundAmount={draftPayload.corpusFundAmount} />
 
               <div className="flex flex-wrap gap-6 text-sm">
                 <label className="flex items-center gap-2"><Switch checked={draft.isActive} onCheckedChange={(checked) => setDraft({ ...draft, isActive: checked, isDefault: checked ? draft.isDefault : false })} />Active</label>

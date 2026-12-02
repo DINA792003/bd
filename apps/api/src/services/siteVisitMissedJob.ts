@@ -1,7 +1,8 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@dct-crm/db';
 import { DEFAULT_CRM_TIMEZONE, getCRMDayBounds, resolveCRMTimezone } from '@dct-crm/shared';
-import { tagLeadSiteVisitEvents } from './leadEventTagging';
+import { applySalesforceRuleWrites, siteVisitStatusRuleWrites } from './salesforceLeadRules';
+import { applySalesforceSiteVisitRuleWrites, normalizeAwaitedSiteVisits, siteVisitStatusFieldRuleWrites } from './salesforceSiteVisitRules';
 import { getTenantTimezone } from './tenantTimezone';
 
 export const CRM_TIMEZONE = DEFAULT_CRM_TIMEZONE;
@@ -68,7 +69,20 @@ export async function normalizeOverdueSiteVisits(
       });
       if (updated.count === 0) continue;
       updatedCount += updated.count;
-      await tagLeadSiteVisitEvents(tx, { tenantId, leadId: visit.leadId });
+      await applySalesforceSiteVisitRuleWrites(tx, {
+        tenantId,
+        siteVisitId: visit.id,
+        event: 'site visit status changed to MISSED',
+        expectedStatus: 'MISSED',
+        writes: siteVisitStatusFieldRuleWrites('MISSED'),
+      });
+      // Flow Is_SV_Completed_Update_in_Lead: visit status changed to MISSED -> Is_SV_Completed__c = false
+      await applySalesforceRuleWrites(tx, {
+        tenantId,
+        leadId: visit.leadId,
+        event: 'site visit status changed to MISSED',
+        writes: siteVisitStatusRuleWrites('MISSED'),
+      });
       await tx.auditLog.create({
         data: {
           tenantId,
@@ -101,6 +115,7 @@ export async function markMissedSiteVisits(now = new Date()): Promise<void> {
       const timeZone = resolveCRMTimezone(tenant.timezone);
       const previousDate = lastCompletedDateByTenant.get(tenant.id) ?? null;
       const decision = missedJobDecision(now, previousDate, timeZone);
+      await normalizeAwaitedSiteVisits(tenant.id, now);
       if (!decision.run) continue;
       await normalizeOverdueSiteVisits(tenant.id, now, timeZone);
       lastCompletedDateByTenant.set(tenant.id, decision.dateKey);

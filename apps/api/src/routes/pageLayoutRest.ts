@@ -149,7 +149,7 @@ router.put('/:id', requirePermission('PROFILE_PERMISSION_MANAGE'), async (req: A
     });
     if (!existing) return res.status(404).json({ success: false, error: 'Layout not found' });
     if (req.body?.sections !== undefined) {
-      const invalid = await validateIncomingSections(req.tenantId!, existing.object.id, existing.object.name, req.body.sections);
+      const invalid = await validateIncomingSections(req.tenantId!, existing.object.id, existing.object.name, req.body.sections, existing.sections);
       if (invalid) return res.status(400).json({ success: false, error: invalid });
     }
     const layout = await prisma.$transaction(async (tx) => {

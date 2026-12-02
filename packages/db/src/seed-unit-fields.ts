@@ -2,13 +2,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Prisma, PrismaClient } from '@prisma/client';
 
-type UnitFieldRow = [string, string, string, boolean, string];
+type UnitFieldRow = [string, string, string, boolean, string, boolean?, boolean?];
 
 const rows = JSON.parse(
   readFileSync(join(__dirname, 'salesforce-unit-fields.json'), 'utf8'),
 ) as UnitFieldRow[];
 
-const statusValues = ['AVAILABLE', 'RESERVED', 'BOOKED', 'HOLD', 'SOLD', 'BLOCKED'];
+const statusValues = ['AVAILABLE', 'RESERVED', 'BOOKED', 'REGISTERED', 'HOLD', 'SOLD', 'BLOCKED'];
 const typeValues = ['Apartment', 'Plot', 'Villa'];
 
 const picklists: Record<string, string[]> = {
@@ -18,6 +18,7 @@ const picklists: Record<string, string[]> = {
 
 function describe(sourceType: string) {
   if (sourceType === 'Auto Number') return { fieldType: 'text', maxLength: 80, editable: false, readOnly: true };
+  if (sourceType === 'Date') return { fieldType: 'date', maxLength: undefined as number | undefined, editable: true, readOnly: false };
   if (sourceType.startsWith('Formula')) {
     const inner = sourceType.replace(/^Formula \((.+)\)$/, '$1');
     const fieldType = inner === 'Currency' ? 'currency' : inner === 'Number' ? 'number' : 'text';
@@ -66,7 +67,7 @@ export async function seedUnitFieldsForTenant(
     select: { id: true },
   });
 
-  const definitions = rows.map(([label, name, sourceType, required], index) => {
+  const definitions = rows.map(([label, name, sourceType, required, , isNativeField = false, visible = true], index) => {
     const described = describe(sourceType);
     return {
       tenantId,
@@ -77,28 +78,64 @@ export async function seedUnitFieldsForTenant(
       description: sourceType,
       helpText: described.readOnly
         ? `Calculated from the unit record. Salesforce type: ${sourceType}.`
-        : `Salesforce type: ${sourceType}.`,
+        : isNativeField
+          ? 'Captured from the quotation when MIS and Finance approvals are complete.'
+          : `Salesforce type: ${sourceType}.`,
       required,
       defaultValue: name === 'GST__c' ? '0' : undefined,
       maxLength: described.maxLength,
       precision: 'precision' in described ? described.precision : undefined,
       scale: 'scale' in described ? described.scale : undefined,
       lookupObject: 'lookupObject' in described ? described.lookupObject : undefined,
-      visible: true,
-      editable: described.editable,
+      visible,
+      editable: isNativeField ? false : described.editable,
       isActive: true,
-      isSystemField: name === 'Name' || name === 'CreatedById' || name === 'LastModifiedById',
-      isCustomField: name.endsWith('__c') || name === 'OwnerId',
-      isStandardField: !name.endsWith('__c') && name !== 'OwnerId',
+      isSystemField: isNativeField || name === 'Name' || name === 'CreatedById' || name === 'LastModifiedById',
+      isCustomField: !isNativeField && (name.endsWith('__c') || name === 'OwnerId'),
+      isStandardField: !isNativeField && !name.endsWith('__c') && name !== 'OwnerId',
+      isNativeField,
       searchable: true,
       sortable: !described.readOnly,
-      filterable: described.fieldType === 'picklist' || described.fieldType === 'dateTime',
+      filterable: described.fieldType === 'picklist' || described.fieldType === 'date' || described.fieldType === 'dateTime',
       displayOrder: index,
       createdBy,
       updatedBy: createdBy,
     };
   });
   const created = await tx.fieldDefinition.createMany({ data: definitions, skipDuplicates: true });
+
+  const fieldUpdates = new Map([
+    ['Unit_Type__c', { label: 'Type', fieldType: 'picklist' }],
+    ['Main_Door_Facing__c', {
+      label: 'Facing',
+      fieldType: 'picklist',
+      description: 'Picklist',
+      helpText: 'Facing values are sourced from existing Unit records and managed in the field picklist.',
+      searchable: true,
+      sortable: true,
+      filterable: true,
+    }],
+    ['Buildup_Area__c', {
+      label: 'Villa Buildup Area (Sq. Ft.)',
+      fieldType: 'number',
+      precision: 18,
+      scale: 2,
+      description: 'Number(18, 2)',
+      helpText: 'Villa buildup area used with common buildup area to calculate total saleable area.',
+    }],
+    ['Registration_Date__c', {
+      fieldType: 'date',
+      description: 'Date',
+      helpText: 'Date the unit was registered.',
+      filterable: true,
+    }],
+  ]);
+  for (const [name, data] of fieldUpdates) {
+    await tx.fieldDefinition.updateMany({
+      where: { tenantId, objectId: object.id, name },
+      data,
+    });
+  }
 
   const fields = await tx.fieldDefinition.findMany({
     where: { tenantId, objectId: object.id, name: { in: Object.keys(picklists) } },
@@ -122,7 +159,38 @@ export async function seedUnitFieldsForTenant(
     }
   }
 
-  const standardSections = ['Unit Information', 'Area', 'Pricing', 'System']
+  const facingField = await tx.fieldDefinition.findFirst({
+    where: { tenantId, objectId: object.id, name: 'Main_Door_Facing__c' },
+    select: { id: true },
+  });
+  if (facingField) {
+    const units = await tx.unit.findMany({ where: { tenantId }, select: { customFields: true } });
+    const facingValues = new Set(
+      units
+        .map((unit) => unit.customFields && typeof unit.customFields === 'object' && !Array.isArray(unit.customFields)
+          ? (unit.customFields as Record<string, unknown>).Main_Door_Facing__c
+          : null)
+        .filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+        .map((value) => value.trim()),
+    );
+    for (const [displayOrder, value] of [...facingValues].sort().entries()) {
+      await tx.picklistValue.upsert({
+        where: { fieldId_value: { fieldId: facingField.id, value } },
+        create: {
+          tenantId,
+          fieldId: facingField.id,
+          label: value,
+          value,
+          isActive: true,
+          isDefault: false,
+          displayOrder,
+        },
+        update: { isActive: true, displayOrder },
+      });
+    }
+  }
+
+  const standardSections = ['Unit Information', 'Villa Details', 'Area', 'Pricing', 'Approved Quotation Pricing', 'System']
     .map((name) => ({
       name,
       fields: rows.filter((row) => row[4] === name).map((row) => row[1]),

@@ -3,6 +3,9 @@ import type { NextFunction, Request, Response } from 'express';
 import type { Server } from 'http';
 import { randomUUID } from 'crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { prisma } from '@dct-crm/db';
+import reports, { reportFolderRouter } from './reports';
+import { reportFolderSharingRouter, reportPrincipalRouter } from './reportFolderSharing';
 
 vi.unmock('@dct-crm/db');
 const actors = vi.hoisted(() => new Map<string, { id: string; tenantId: string; isSuperAdmin: boolean }>());
@@ -22,9 +25,6 @@ vi.mock('../middleware/permissions', () => ({
   },
 }));
 
-import { prisma } from '@dct-crm/db';
-import reports, { reportFolderRouter } from './reports';
-import { reportFolderSharingRouter, reportPrincipalRouter } from './reportFolderSharing';
 
 const configuredUrl = process.env.REPORT_SHARING_TEST_DATABASE_URL;
 const enabled = Boolean(configuredUrl);

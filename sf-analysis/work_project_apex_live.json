@@ -1,0 +1,216 @@
+[
+ {
+  "file": "classes/AllProject_MobileAPI.cls",
+  "line": 169,
+  "method": "getAllprojectDetail",
+  "var": "pr",
+  "field": "projectId",
+  "op": "=",
+  "statement": "pr.projectId = p.Project_Id__c",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Project__c p : projectList)"
+  ]
+ },
+ {
+  "file": "classes/AllProject_MobileAPI.cls",
+  "line": 170,
+  "method": "getAllprojectDetail",
+  "var": "pr",
+  "field": "projectName",
+  "op": "=",
+  "statement": "pr.projectName = p.Project__c",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Project__c p : projectList)"
+  ]
+ },
+ {
+  "file": "classes/AllProject_MobileAPI.cls",
+  "line": 171,
+  "method": "getAllprojectDetail",
+  "var": "pr",
+  "field": "plotSize",
+  "op": "=",
+  "statement": "pr.plotSize = p.Starting_Area_Range__c + ' to ' + p.Ending_Area_Range__c",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Project__c p : projectList)"
+  ]
+ },
+ {
+  "file": "classes/AllProject_MobileAPI.cls",
+  "line": 172,
+  "method": "getAllprojectDetail",
+  "var": "pr",
+  "field": "minConfiguration",
+  "op": "=",
+  "statement": "pr.minConfiguration = string.valueof(p.Starting_Area_Range__c)",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Project__c p : projectList)"
+  ]
+ },
+ {
+  "file": "classes/AllProject_MobileAPI.cls",
+  "line": 173,
+  "method": "getAllprojectDetail",
+  "var": "pr",
+  "field": "maxConfiguration",
+  "op": "=",
+  "statement": "pr.maxConfiguration = string.valueof(p.Ending_Area_Range__c)",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Project__c p : projectList)"
+  ]
+ },
+ {
+  "file": "classes/AllProject_MobileAPI.cls",
+  "line": 174,
+  "method": "getAllprojectDetail",
+  "var": "pr",
+  "field": "projectCity",
+  "op": "=",
+  "statement": "pr.projectCity = p.Project_City__c",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Project__c p : projectList)"
+  ]
+ },
+ {
+  "file": "classes/AllProject_MobileAPI.cls",
+  "line": 177,
+  "method": "getAllprojectDetail",
+  "var": "pr",
+  "field": "projectImage",
+  "op": "=",
+  "statement": "pr.projectImage = docToDistUrl.get(docId)",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Project__c p : projectList)",
+   "if (projectToDocMap.containsKey(p.Id))"
+  ]
+ },
+ {
+  "file": "classes/AllProject_MobileAPI.cls",
+  "line": 179,
+  "method": "getAllprojectDetail",
+  "var": "pr",
+  "field": "projectImage",
+  "op": "=",
+  "statement": "pr.projectImage = ''",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Project__c p : projectList)",
+   "else [i.e. NOT: if (projectToDocMap.containsKey(p.Id))]"
+  ]
+ },
+ {
+  "file": "classes/MyWallet_MobileAPI.cls",
+  "line": 106,
+  "method": "getMyWalletProjectDetail",
+  "var": "pr",
+  "field": "unitNumber",
+  "op": "=",
+  "statement": "pr.unitNumber = p.Name",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Plot__c p : unitlist)"
+  ]
+ },
+ {
+  "file": "classes/MyWallet_MobileAPI.cls",
+  "line": 107,
+  "method": "getMyWalletProjectDetail",
+  "var": "pr",
+  "field": "projectId",
+  "op": "=",
+  "statement": "pr.projectId = p.Project__r.Project_Id__c",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Plot__c p : unitlist)"
+  ]
+ },
+ {
+  "file": "classes/MyWallet_MobileAPI.cls",
+  "line": 108,
+  "method": "getMyWalletProjectDetail",
+  "var": "pr",
+  "field": "projectName",
+  "op": "=",
+  "statement": "pr.projectName = p.Project__r.Name",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Plot__c p : unitlist)"
+  ]
+ },
+ {
+  "file": "classes/MyWallet_MobileAPI.cls",
+  "line": 109,
+  "method": "getMyWalletProjectDetail",
+  "var": "pr",
+  "field": "plotArea",
+  "op": "=",
+  "statement": "pr.plotArea = p.Plot_Land_Area__c != null ? String.valueOf(p.Plot_Land_Area__c) : ''",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Plot__c p : unitlist)"
+  ]
+ },
+ {
+  "file": "classes/MyWallet_MobileAPI.cls",
+  "line": 110,
+  "method": "getMyWalletProjectDetail",
+  "var": "pr",
+  "field": "status",
+  "op": "=",
+  "statement": "pr.status = p.Status__c",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Plot__c p : unitlist)"
+  ]
+ },
+ {
+  "file": "classes/MyWallet_MobileAPI.cls",
+  "line": 115,
+  "method": "getMyWalletProjectDetail",
+  "var": "pr",
+  "field": "projectImage",
+  "op": "=",
+  "statement": "pr.projectImage = docToDistUrl.get(docId)",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Plot__c p : unitlist)",
+   "if (projectToDocMap.containsKey(p.Project__c))"
+  ]
+ },
+ {
+  "file": "classes/MyWallet_MobileAPI.cls",
+  "line": 117,
+  "method": "getMyWalletProjectDetail",
+  "var": "pr",
+  "field": "projectImage",
+  "op": "=",
+  "statement": "pr.projectImage = ''",
+  "conditions": [
+   "try",
+   "if(!cmList.isEmpty())",
+   "for (Plot__c p : unitlist)",
+   "else [i.e. NOT: if (projectToDocMap.containsKey(p.Project__c))]"
+  ]
+ }
+]

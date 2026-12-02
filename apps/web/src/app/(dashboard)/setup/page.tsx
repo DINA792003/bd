@@ -11,6 +11,7 @@ import {
   FileKey2,
   GitBranch,
   Globe,
+  Image,
   KeyRound,
   LayoutTemplate,
   Phone,
@@ -68,8 +69,9 @@ const groups = [
   },
   {
     title: "Data Administration",
-    description: "Prepare the system for data operations.",
+    description: "Manage data tools and document branding.",
     items: [
+      { label: "Banner", href: "/setup/data/banner", icon: Image },
       { label: "Data Import", href: "/setup/data/import", icon: ClipboardList },
       { label: "Data Update", href: "/setup/data/update", icon: ArrowRight },
     ],

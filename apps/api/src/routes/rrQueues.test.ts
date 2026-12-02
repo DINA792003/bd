@@ -1,6 +1,7 @@
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '@dct-crm/db';
+import rrQueuesRouter from './rrQueues';
 
 vi.mock('@dct-crm/db', () => ({
   prisma: {
@@ -22,7 +23,6 @@ vi.mock('../middleware/auth', () => ({
   },
 }));
 
-import rrQueuesRouter from './rrQueues';
 
 const servers: Array<ReturnType<ReturnType<typeof express>['listen']>> = [];
 

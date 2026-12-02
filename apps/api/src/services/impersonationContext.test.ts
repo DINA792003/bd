@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { impersonationStore, installImpersonationAuditStamp } from './impersonationContext';
 
 const mocks = vi.hoisted(() => ({ use: vi.fn() }));
 vi.mock('@dct-crm/db', () => ({ prisma: { $use: mocks.use } }));
 
-import { impersonationStore, installImpersonationAuditStamp } from './impersonationContext';
 
 describe('impersonation audit context', () => {
   beforeEach(() => {

@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
+import { moveLeadToBookedBucket } from './bookedBucket';
 
 const mocks = vi.hoisted(() => ({
   fallbackUser: vi.fn(),
   createOwnerHistory: vi.fn(),
   appendLeadProcessNote: vi.fn(),
+  cancelScheduledFollowUps: vi.fn(async () => 0),
 }));
 
 vi.mock('@dct-crm/db', () => ({
@@ -12,8 +14,8 @@ vi.mock('@dct-crm/db', () => ({
 }));
 vi.mock('./ownerHistory', () => ({ createOwnerHistory: mocks.createOwnerHistory }));
 vi.mock('./leadNotes', () => ({ appendLeadProcessNote: mocks.appendLeadProcessNote }));
+vi.mock('./salesforceFollowUpRules', () => ({ cancelScheduledFollowUpsForRecoveryOrBooked: mocks.cancelScheduledFollowUps }));
 
-import { moveLeadToBookedBucket } from './bookedBucket';
 
 function makeLead(ownerId = 'previous-owner') {
   return {
@@ -115,6 +117,12 @@ describe('moveLeadToBookedBucket', () => {
       tx,
     );
     expect(operations.notification.create).toHaveBeenCalledOnce();
+    // Salesforce SLeadTrigger after update: Lead moved to Booked cancels its Scheduled follow-ups
+    expect(mocks.cancelScheduledFollowUps).toHaveBeenCalledWith(tx, {
+      tenantId: 'tenant-a',
+      leadId: 'lead-a',
+      event: 'lead booked',
+    });
   });
 
   it('uses the administrator fallback when the active bucket has no owners', async () => {

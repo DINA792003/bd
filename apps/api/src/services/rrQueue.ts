@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { prisma } from '@dct-crm/db';
 import { createOwnerHistory } from './ownerHistory';
 import { moveScheduledChildrenToLeadOwner } from './leadReopenLifecycle';
+import { applySalesforceRuleWrites, roundRobinRuleWrites } from './salesforceLeadRules';
 
 export type RRClient = Prisma.TransactionClient | PrismaClient;
 export type RRMemberUserType = 'Pre Sales' | 'Sales' | 'Post Sales' | 'Recovery' | 'Channel Partner' | 'SVC' | 'CRM';
@@ -677,6 +678,13 @@ export async function assignLeadToProjectRoundRobinInTransaction(
       rrQueueId: queue.id,
       ...(params.leadStatus ? { status: params.leadStatus as typeof lead.status } : {}),
     },
+  });
+  // Salesforce RoundRobinHandler stamps the Lead when it sets the owner (RoundRobinHandler.cls:44-48, 398-401).
+  await applySalesforceRuleWrites(tx, {
+    tenantId: params.tenantId,
+    leadId: lead.id,
+    event: `lead assigned by ${params.userType} round robin`,
+    writes: roundRobinRuleWrites(params.userType, { actorId: params.actorId, now: new Date() }),
   });
   if (lead.ownerId !== member.userId) {
     await moveScheduledChildrenToLeadOwner(tx, {

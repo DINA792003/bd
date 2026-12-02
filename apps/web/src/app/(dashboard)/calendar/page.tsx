@@ -67,6 +67,8 @@ interface CalendarActivity {
   type: string;
   start: string;
   end: string;
+  dueOnly?: boolean;
+  dueDate?: string | null;
   status: ActivityStatus;
   priority: ActivityPriority;
   assignedTo?: string | null;
@@ -79,6 +81,11 @@ interface CalendarActivity {
   customerId?: string | null;
   lead?: { id: string; firstName?: string | null; lastName: string; company?: string } | null;
 }
+
+type TaskRelationship =
+  | { state: "visible"; type: "Project" | "Unit"; id: string; label: string }
+  | { state: "restricted" | "migration-required" }
+  | null;
 
 interface CalendarOptions {
   users: Array<{ id: string; firstName: string; lastName: string }>;
@@ -186,6 +193,12 @@ function displayDateTime(value: string): string {
   return Number.isFinite(date.getTime()) ? format(date, "EEE, MMM d, yyyy · h:mm a") : "Not scheduled";
 }
 
+function activityCalendarDate(activity: CalendarActivity): Date {
+  return activity.dueOnly && activity.dueDate
+    ? new Date(`${activity.dueDate.slice(0, 10)}T12:00:00`)
+    : new Date(activity.start);
+}
+
 function ActivityEvent({
   activity,
   compact = false,
@@ -199,12 +212,12 @@ function ActivityEvent({
 }) {
   const type = getType(activity);
   const TypeIcon = activityTypeOptions.find((option) => option.value === type)?.icon || FileText;
-  const time = activity.start ? format(new Date(activity.start), "h:mm a") : "";
+  const time = activity.dueOnly ? "Due" : activity.start ? format(new Date(activity.start), "h:mm a") : "";
   return (
     <div
       role="button"
       tabIndex={0}
-      draggable
+      draggable={!activity.dueOnly}
       aria-label={`${getTypeLabel(type)}: ${activity.title}, ${time}`}
       onClick={(event) => {
         event.stopPropagation();
@@ -232,7 +245,7 @@ function ActivityEvent({
         {time}
       </span>
       <span className="truncate">{activity.title}</span>
-      {!compact && onResizeStart && activity.status !== "COMPLETED" && (
+      {!activity.dueOnly && !compact && onResizeStart && activity.status !== "COMPLETED" && (
         <button
           type="button"
           aria-label={`Resize ${activity.title}`}
@@ -280,6 +293,9 @@ export default function CalendarPage() {
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [dialogMode, setDialogMode] = React.useState<"create" | "edit" | "details">("create");
   const [activeActivity, setActiveActivity] = React.useState<CalendarActivity | null>(null);
+  const [taskRelationship, setTaskRelationship] = React.useState<TaskRelationship | undefined>(undefined);
+  const [taskRelationshipError, setTaskRelationshipError] = React.useState("");
+  const [taskRelationshipLoading, setTaskRelationshipLoading] = React.useState(false);
   const [form, setForm] = React.useState<ActivityFormValues>(() => makeFormValues(null));
   const [saving, setSaving] = React.useState(false);
   const [resizePreview, setResizePreview] = React.useState<{ id: string; end: string } | null>(null);
@@ -312,6 +328,9 @@ export default function CalendarPage() {
         activityApi.list({
           start: calendarStart.toISOString(),
           end: calendarEnd.toISOString(),
+          includeDueTasks: true,
+          dueStart: localDateValue(calendarStart),
+          dueEnd: localDateValue(calendarEnd),
           search: search || undefined,
           activity_type: selectedTypes.length < activityTypeOptions.length ? selectedTypes.join(",") : undefined,
           status: selectedStatuses.length < statusOptions.length ? selectedStatuses.join(",") : undefined,
@@ -346,6 +365,23 @@ export default function CalendarPage() {
       });
   }, [toast]);
 
+  React.useEffect(() => {
+    if (!dialogOpen || dialogMode !== "details" || !activeActivity || getType(activeActivity) !== "TASK") return;
+    let active = true;
+    setTaskRelationship(undefined);
+    setTaskRelationshipError("");
+    setTaskRelationshipLoading(true);
+    activityApi.get(activeActivity.id)
+      .then((response) => {
+        if (active) setTaskRelationship(response.data.data?.taskRelationship);
+      })
+      .catch((error) => {
+        if (active) setTaskRelationshipError(error?.response?.data?.error || "Unable to load the Task relationship.");
+      })
+      .finally(() => { if (active) setTaskRelationshipLoading(false); });
+    return () => { active = false; };
+  }, [dialogOpen, dialogMode, activeActivity?.id, activeActivity?.activityType, activeActivity?.type]);
+
   const changeDate = (direction: -1 | 1) => {
     setSelectedDate((current) => view === "month"
       ? addMonths(current, direction)
@@ -364,6 +400,9 @@ export default function CalendarPage() {
   };
 
   const openDetails = (activity: CalendarActivity) => {
+    setTaskRelationship(undefined);
+    setTaskRelationshipError("");
+    setTaskRelationshipLoading(getType(activity) === "TASK");
     setActiveActivity(activity);
     setDialogMode("details");
     setDialogOpen(true);
@@ -416,7 +455,7 @@ export default function CalendarPage() {
   };
 
   const startResize = (event: React.PointerEvent<HTMLButtonElement>, activity: CalendarActivity) => {
-    if (!canEdit) return;
+    if (!canEdit || activity.dueOnly) return;
     event.preventDefault();
     event.stopPropagation();
     const startY = event.clientY;
@@ -442,7 +481,7 @@ export default function CalendarPage() {
     event.preventDefault();
     const id = event.dataTransfer.getData("text/activity-id");
     const activity = activities.find((item) => item.id === id);
-    if (!activity || !canEdit) return;
+    if (!activity || !canEdit || activity.dueOnly) return;
     const start = new Date(activity.start);
     const nextStart = new Date(day);
     nextStart.setHours(hour === undefined ? start.getHours() : hour, hour === undefined ? start.getMinutes() : 0, 0, 0);
@@ -561,6 +600,7 @@ export default function CalendarPage() {
           <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">Workspace</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">CRM Calendar</h1>
           <p className="mt-1 text-sm text-muted-foreground">A shared view of the work and customer moments ahead.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Summary counts scheduled activities. Due-only Tasks use their UTC due date.</p>
         </div>
         <Button onClick={() => openCreate()} disabled={!canCreate}>
           <Plus className="h-4 w-4" />
@@ -693,7 +733,7 @@ export default function CalendarPage() {
                     </div>
                     <div className="grid grid-cols-7">
                       {days.map((day) => {
-                        const dayActivities = visibleActivities.filter((item) => isSameDay(new Date(item.start), day));
+                        const dayActivities = visibleActivities.filter((item) => isSameDay(activityCalendarDate(item), day));
                         return (
                           <div
                             key={day.toISOString()}
@@ -737,6 +777,15 @@ export default function CalendarPage() {
                         </button>
                       ))}
                     </div>
+                    <div className="grid border-b" style={{ gridTemplateColumns: `minmax(2.75rem, 3.25rem) repeat(${days.length}, minmax(0, 1fr))` }}>
+                      <div className="px-1 py-2 text-right text-[10px] text-muted-foreground">Due</div>
+                      {days.map((day) => (
+                        <div key={day.toISOString()} className="space-y-1 border-l p-1">
+                          {visibleActivities.filter((activity) => activity.dueOnly && isSameDay(activityCalendarDate(activity), day))
+                            .map((activity) => <ActivityEvent key={activity.id} activity={activity} compact onOpen={openDetails} />)}
+                        </div>
+                      ))}
+                    </div>
                     <div className="grid" style={{ gridTemplateColumns: `minmax(2.75rem, 3.25rem) repeat(${days.length}, minmax(0, 1fr))` }}>
                       <div className="select-none">
                         {Array.from({ length: 24 }, (_, hour) => (
@@ -745,7 +794,7 @@ export default function CalendarPage() {
                       </div>
                       {days.map((day) => {
                         const dayEvents = visibleActivities
-                          .filter((activity) => isSameDay(new Date(activity.start), day))
+                          .filter((activity) => !activity.dueOnly && isSameDay(new Date(activity.start), day))
                           .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
                         const eventLanes: Array<{ activity: CalendarActivity; lane: number; laneCount: number }> = [];
                         let group: Array<{ activity: CalendarActivity; lane: number; end: number }> = [];
@@ -838,10 +887,24 @@ export default function CalendarPage() {
                 </div>
               </div>
               <div className="space-y-5 px-6 py-5">
-                <DetailItem label="Date & time" value={`${displayDateTime(activeActivity.start)} – ${format(new Date(activeActivity.end), "h:mm a")}`} icon={CalendarDays} />
+                {activeActivity.dueOnly && activeActivity.dueDate
+                  ? <DetailItem label="Due date (UTC)" value={format(activityCalendarDate(activeActivity), "MMM d, yyyy")} icon={CalendarDays} />
+                  : <DetailItem label="Date & time" value={`${displayDateTime(activeActivity.start)} – ${format(new Date(activeActivity.end), "h:mm a")}`} icon={CalendarDays} />}
+                {activeActivity.dueOnly && canEdit && <p className="text-xs text-muted-foreground">Use Data Update to edit a due-only Task.</p>}
                 <DetailItem label="Assigned to" value={assignedUserName(activeActivity)} icon={Users} />
                 <DetailItem label="Created by" value={activeActivity.createdBy || "—"} icon={Users} />
                 <DetailItem label="Related lead / customer" value={relatedName(activeActivity)} icon={Users} />
+                {getType(activeActivity) === "TASK" && taskRelationshipLoading && <DetailItem label="Related To" value="Loading..." />}
+                {getType(activeActivity) === "TASK" && taskRelationshipError && <p role="alert" className="text-sm text-destructive">{taskRelationshipError}</p>}
+                {getType(activeActivity) === "TASK" && !taskRelationshipLoading && taskRelationship?.state === "visible" && (
+                  <DetailItem label="Related To" value={`${taskRelationship.type}: ${taskRelationship.label}`} />
+                )}
+                {getType(activeActivity) === "TASK" && !taskRelationshipLoading && taskRelationship?.state === "restricted" && (
+                  <DetailItem label="Related To" value="You do not have access to the related record." />
+                )}
+                {getType(activeActivity) === "TASK" && !taskRelationshipLoading && taskRelationship?.state === "migration-required" && (
+                  <DetailItem label="Related To" value="Project and Unit relationships require a database migration." />
+                )}
                 <DetailItem label="Location" value={activeActivity.location || "—"} icon={MapPin} />
                 {meetingUrl && (
                   <a
@@ -863,7 +926,7 @@ export default function CalendarPage() {
                   {canDelete && <Button type="button" variant="destructive" onClick={() => void deleteActivity()}>Delete</Button>}
                   {canEdit && activeActivity.status !== "COMPLETED" && <Button type="button" variant="outline" onClick={() => void markCompleted()}><Check className="h-4 w-4" /> Mark complete</Button>}
                 </div>
-                {canEdit && <Button type="button" onClick={() => openEdit(activeActivity)}>Edit activity</Button>}
+                {canEdit && !activeActivity.dueOnly && <Button type="button" onClick={() => openEdit(activeActivity)}>Edit activity</Button>}
               </DialogFooter>
             </>
           ) : (

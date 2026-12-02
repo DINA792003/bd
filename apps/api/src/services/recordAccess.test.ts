@@ -1,4 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  canAccessLead,
+  canEditLead,
+  getHierarchyRecordScope,
+  getLeadRecordScope,
+  getReportRecordAccessClause,
+  getScopeClause,
+  leadScopeClause,
+  resolveReportShowMe,
+} from './recordAccess';
 
 const db = vi.hoisted(() => ({
   auditLogFindFirst: vi.fn(),
@@ -32,16 +42,6 @@ vi.mock('./effectivePermissions', () => ({
   },
 }));
 
-import {
-  canAccessLead,
-  canEditLead,
-  getHierarchyRecordScope,
-  getLeadRecordScope,
-  getReportRecordAccessClause,
-  getScopeClause,
-  leadScopeClause,
-  resolveReportShowMe,
-} from './recordAccess';
 
 describe('owner-scoped record access', () => {
   const user = { id: 'user-a', tenantId: 'tenant-a' };

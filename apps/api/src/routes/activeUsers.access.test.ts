@@ -1,6 +1,8 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { generateToken } from '../middleware/auth';
+import activeUsersRouter from './activeUsers';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'active-users-access-secret';
 
@@ -23,8 +25,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { generateToken } from '../middleware/auth';
-import activeUsersRouter from './activeUsers';
 
 const servers: Server[] = [];
 

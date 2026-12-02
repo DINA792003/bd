@@ -19,15 +19,20 @@ function requireAdministrator(req: AuthRequest, res: Response, next: NextFunctio
 const planSchema = z.object({
   name: z.string().trim().min(1, 'Plan name is required').max(120, 'Plan name cannot exceed 120 characters'),
   description: z.string().trim().max(500, 'Description cannot exceed 500 characters').nullish(),
+  bookingAdvanceAmount: z.number().finite().min(0).nullish(),
+  corpusFundAmount: z.number().finite().min(0).nullish(),
+  corpusFundGstApplicable: z.boolean().default(false),
   isActive: z.boolean(),
   isDefault: z.boolean().default(false),
   availableInQuotations: z.boolean().default(true),
   milestones: z.array(z.object({
     name: z.string(),
     percentage: z.number({ invalid_type_error: 'Percentage must be a number' }),
-    dueDays: z.number({ invalid_type_error: 'Due days must be a number' }),
+    dueDays: z.number({ invalid_type_error: 'Due days must be a number' }).nullable(),
+    dueText: z.string().max(300).nullish(),
     description: z.string().nullish(),
     raiseDemandEnabled: z.boolean().default(false),
+    corpusFundAtHandover: z.boolean().default(false),
   }).strict()).max(50),
 }).strict();
 
@@ -39,6 +44,9 @@ function serializePlan(plan: PlanWithMilestones & { _count?: { quotations: numbe
     id: plan.id,
     name: plan.name,
     description: plan.description,
+    bookingAdvanceAmount: plan.bookingAdvanceAmount == null ? null : Number(plan.bookingAdvanceAmount),
+    corpusFundAmount: plan.corpusFundAmount == null ? null : Number(plan.corpusFundAmount),
+    corpusFundGstApplicable: plan.corpusFundGstApplicable,
     isActive: plan.isActive,
     isDefault: plan.isDefault,
     availableInQuotations: plan.availableInQuotations,
@@ -52,8 +60,10 @@ function serializePlan(plan: PlanWithMilestones & { _count?: { quotations: numbe
       name: milestone.name,
       percentage: Number(milestone.percentage),
       dueDays: milestone.dueDays,
+      dueText: milestone.dueText,
       description: milestone.description,
       raiseDemandEnabled: milestone.raiseDemandEnabled,
+      corpusFundAtHandover: milestone.corpusFundAtHandover,
     })),
   };
 }
@@ -68,12 +78,16 @@ function parsePlan(body: unknown) {
     ...data,
     name: data.name.trim(),
     description: data.description?.trim() || null,
+    bookingAdvanceAmount: data.bookingAdvanceAmount ?? null,
+    corpusFundAmount: data.corpusFundAmount ?? null,
     milestones: data.milestones.map((milestone) => ({
       name: milestone.name.trim(),
       percentage: milestone.percentage,
       dueDays: milestone.dueDays,
+      dueText: milestone.dueText?.trim() || null,
       description: milestone.description?.trim() || null,
       raiseDemandEnabled: milestone.raiseDemandEnabled,
+      corpusFundAtHandover: milestone.corpusFundAtHandover,
     })),
   };
   const errors = validatePaymentPlan(normalized);
@@ -122,18 +136,23 @@ router.get('/available', async (req: AuthRequest, res: Response) => {
     res.json({
       success: true,
       data: plans.map((plan) => {
-        const { id, name, description, isDefault, milestones } = serializePlan(plan);
+        const { id, name, description, bookingAdvanceAmount, corpusFundAmount, corpusFundGstApplicable, isDefault, milestones } = serializePlan(plan);
         return {
           id,
           name,
           description,
+          bookingAdvanceAmount,
+          corpusFundAmount,
+          corpusFundGstApplicable,
           isDefault,
           installments: milestones.map((milestone) => ({
             milestone: milestone.name,
             percentage: milestone.percentage,
             dueDays: milestone.dueDays,
+            dueText: milestone.dueText,
             description: milestone.description,
             raiseDemandEnabled: milestone.raiseDemandEnabled,
+            corpusFundAtHandover: milestone.corpusFundAtHandover,
           })),
         };
       }),
@@ -174,6 +193,9 @@ router.post('/', requireAdministrator, async (req: AuthRequest, res: Response) =
           tenantId,
           name: input.name,
           description: input.description,
+          bookingAdvanceAmount: input.bookingAdvanceAmount,
+          corpusFundAmount: input.corpusFundAmount,
+          corpusFundGstApplicable: input.corpusFundGstApplicable,
           isActive: input.isActive,
           isDefault: input.isDefault,
           availableInQuotations: input.availableInQuotations,
@@ -219,6 +241,9 @@ router.put('/:id', requireAdministrator, async (req: AuthRequest, res: Response)
         data: {
           name: input.name,
           description: input.description,
+          bookingAdvanceAmount: input.bookingAdvanceAmount,
+          corpusFundAmount: input.corpusFundAmount,
+          corpusFundGstApplicable: input.corpusFundGstApplicable,
           isActive: input.isActive,
           isDefault: input.isDefault,
           availableInQuotations: input.availableInQuotations,

@@ -2,6 +2,8 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import telephonyDialpadRouter from './telephonyDialpad';
+import { prisma } from '@dct-crm/db';
 
 const routeMocks = vi.hoisted(() => ({
   userId: 'user-test',
@@ -72,9 +74,11 @@ vi.mock('../services/callLogStatus', () => ({
 vi.mock('../services/leadNotes', () => ({
   appendLeadProcessNote: routeMocks.appendNote,
 }));
+vi.mock('../services/salesforceCallDetailRules', () => ({
+  callDetailUpdateData: vi.fn(async () => ({})),
+  applyCallDetailAfterSaveRules: vi.fn(async () => undefined),
+}));
 
-import telephonyDialpadRouter from './telephonyDialpad';
-import { prisma } from '@dct-crm/db';
 
 const servers: Server[] = [];
 

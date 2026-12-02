@@ -20,12 +20,10 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/auth-context";
 import { leadApi, projectApi, unitApi, userApi } from "@/lib/api";
-import { formatDateTime } from "@/lib/date-format";
+import { formatDateOnly, formatDateTime } from "@/lib/date-format";
 import { notifyUnitInventoryUpdated } from "@/lib/unit-inventory-events";
-import { UNIT_PROPERTY_TYPES } from "@dct-crm/shared";
 import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
-
-const STATUSES = ["AVAILABLE", "RESERVED", "BOOKED"] as const;
+import { useUnitPicklists } from "@/hooks/use-unit-picklists";
 
 type NamedPerson = { id: string; firstName?: string | null; lastName?: string | null } | null;
 type NamedLead = {
@@ -146,14 +144,6 @@ function leadLabel(lead: NamedLead) {
   return lead.leadNumber ? `${lead.leadNumber} · ${name}` : name;
 }
 
-function toDateTimeLocal(value: string | null) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
 function money(amount: number | null | undefined) {
   if (amount == null) return "—";
   return new Intl.NumberFormat("en-IN", {
@@ -168,17 +158,12 @@ function formatAmount(value: number | null | undefined) {
   return value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function splitDateTime(value: string) {
-  const [date, time] = value.split("T");
-  return { date: date || "", time: (time || "").slice(0, 5) };
-}
-
 function formFromUnit(unit: UnitRecord): UnitForm {
   return {
     number: unit.number || "",
     type: unit.type || "",
     block: unit.block || "",
-    status: unit.status || "AVAILABLE",
+    status: unit.status || "",
     projectId: unit.projectId || unit.project?.id || "",
     floor: unit.floor == null ? "" : String(unit.floor),
     buildupArea: unit.buildupArea == null ? "" : String(unit.buildupArea),
@@ -194,7 +179,7 @@ function formFromUnit(unit: UnitRecord): UnitForm {
     customerLeadId: unit.customerLeadId || "",
     bookingLeadId: unit.bookingLeadId || "",
     opportunityLeadId: unit.opportunityLeadId || "",
-    registrationDate: toDateTimeLocal(unit.registrationDate),
+    registrationDate: unit.registrationDate?.slice(0, 10) || "",
     ownerId: unit.ownerId || "",
   };
 }
@@ -309,6 +294,7 @@ export default function UnitEditPage() {
   const searchParams = useSearchParams();
   const { toast } = useToast();
   const { hasPermission, hasEffectivePermission, hasFullAccess, isSuperAdmin } = useAuth();
+  const unitPicklists = useUnitPicklists();
   const unitId = params.id as string;
   const returnTo = searchParams.get("from") || "/units";
   const canEdit = hasFullAccess || isSuperAdmin || hasPermission("Unit", "edit") || hasEffectivePermission("UNIT_EDIT");
@@ -316,6 +302,7 @@ export default function UnitEditPage() {
 
   const [unit, setUnit] = React.useState<UnitRecord | null>(null);
   const [form, setForm] = React.useState<UnitForm | null>(null);
+  const [customFieldChanges, setCustomFieldChanges] = React.useState<Record<string, unknown>>({});
   const [projects, setProjects] = React.useState<LookupOption[]>([]);
   const [users, setUsers] = React.useState<LookupOption[]>([]);
   const [leads, setLeads] = React.useState<LookupOption[]>([]);
@@ -343,6 +330,7 @@ export default function UnitEditPage() {
       const record = unitResponse.data.data as UnitRecord;
       setUnit(record);
       setForm(formFromUnit(record));
+      setCustomFieldChanges({});
       const projectOptions = (projectRows as Array<{ id: string; name: string }>).map((project) => ({ id: project.id, label: project.name }));
       if (record.project && !projectOptions.some((project) => project.id === record.project?.id)) {
         projectOptions.unshift({ id: record.project.id, label: record.project.name });
@@ -390,6 +378,10 @@ export default function UnitEditPage() {
       setFieldError("Project is required.");
       return;
     }
+    if (unitPicklists.typeField?.required && !form.type.trim()) {
+      setFieldError(`${typeLabel} is required.`);
+      return;
+    }
     if (form.allowedDiscount.trim().length > 25) {
       setFieldError("Allowed Discount can be at most 25 characters.");
       return;
@@ -426,7 +418,6 @@ export default function UnitEditPage() {
         number: form.number.trim(),
         type: form.type,
         block: form.block.trim(),
-        ...(STATUSES.includes(form.status as (typeof STATUSES)[number]) ? { status: form.status } : {}),
         projectId: form.projectId,
         floor,
         buildupArea,
@@ -442,12 +433,15 @@ export default function UnitEditPage() {
         customerLeadId: form.customerLeadId || null,
         bookingLeadId: form.bookingLeadId || null,
         opportunityLeadId: form.opportunityLeadId || null,
-        registrationDate: form.registrationDate || null,
+        ...(form.status === "REGISTERED" ? {} : { registrationDate: form.registrationDate || null }),
         ownerId: canEdit ? form.ownerId || null : undefined,
+        ...(form.status && form.status !== unit.status && form.status !== "REGISTERED" ? { status: form.status } : {}),
+        ...(Object.keys(customFieldChanges).length > 0 ? { customFields: customFieldChanges } : {}),
       });
       const saved = response.data.data as UnitRecord;
       setUnit(saved);
       setForm(formFromUnit(saved));
+      setCustomFieldChanges({});
       setEditing(false);
       notifyUnitInventoryUpdated();
       toast({ title: "Unit saved", description: `${saved.unitCode || saved.number} was updated.` });
@@ -462,6 +456,7 @@ export default function UnitEditPage() {
 
   const beginEdit = (fieldId?: string) => {
     if (!canEdit) return;
+    setCustomFieldChanges({});
     setEditing(true);
     if (!fieldId) return;
     window.setTimeout(() => document.getElementById(fieldId)?.focus(), 0);
@@ -469,6 +464,7 @@ export default function UnitEditPage() {
 
   const cancelEdit = () => {
     if (unit) setForm(formFromUnit(unit));
+    setCustomFieldChanges({});
     setFieldError("");
     setEditing(false);
   };
@@ -506,14 +502,37 @@ export default function UnitEditPage() {
     );
   }
 
-  const typeOptions = Array.from(new Set([...UNIT_PROPERTY_TYPES, form.type].filter(Boolean)));
-  const statusOptions = Array.from(new Set([...STATUSES, form.status].filter(Boolean)));
-  const hasHistoricalStatus = !STATUSES.includes(form.status as (typeof STATUSES)[number]);
+  const typeOptions = unitPicklists.typeOptions;
+  const statusOptions = unitPicklists.statusOptions;
+  const activeStatusValues = statusOptions.map((option) => option.value);
+  const typeIsEditable = unitPicklists.typeField?.editable !== false && !unitPicklists.typeField?.isSystemField;
+  const statusIsEditable = unitPicklists.statusField?.editable !== false
+    && !unitPicklists.statusField?.isSystemField
+    && form.status !== "REGISTERED";
+  const typeOptionsForForm = [
+    ...typeOptions,
+    ...(form.type && !typeOptions.some((option) => option.value === form.type)
+      ? [{ label: `${form.type} (inactive)`, value: form.type, isActive: false, isDefault: false, displayOrder: Number.MAX_SAFE_INTEGER }]
+      : []),
+  ];
+  const statusOptionsForForm = [
+    ...statusOptions.filter((option) => option.value !== "REGISTERED"),
+    ...(form.status && (!activeStatusValues.includes(form.status) || form.status === "REGISTERED")
+      ? [{
+          label: `${unitPicklists.statusField?.picklistValues?.find((option) => option.value === form.status)?.label || form.status} (historical)`,
+          value: form.status,
+          isActive: false,
+          isDefault: false,
+          displayOrder: Number.MAX_SAFE_INTEGER,
+        }]
+      : []),
+  ];
+  const statusLabel = unitPicklists.statusField?.label || "Status";
+  const typeLabel = unitPicklists.typeField?.label || "Unit Type";
   const receipts = unit.bookings.flatMap((booking) =>
     (booking.receipts || []).map((receipt) => ({ ...receipt, bookingId: booking.id, bookingNumber: booking.bookingNumber })),
   );
   const pencil = canEdit && !editing ? (fieldId: string) => () => beginEdit(fieldId) : null;
-  const registration = splitDateTime(form.registrationDate);
   const ownerLabel = users.find((user) => user.id === form.ownerId)?.label || personName(unit.owner);
   const projectLabel = selectedProjectName;
   const firstOpportunity = leads.find((lead) => lead.id === form.opportunityLeadId)?.label || "";
@@ -648,32 +667,57 @@ export default function UnitEditPage() {
           <TabsContent value="details" className="p-4 sm:p-6">
             {editing && <p className="mb-3 text-right text-xs text-slate-500"><span className="text-[#b42318]">*</span> = Required Information</p>}
             {fieldError && <p className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{fieldError}</p>}
+            {editing && unitPicklists.error && (
+              <p role="alert" className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                Unit field options could not be loaded: {unitPicklists.error}
+              </p>
+            )}
             {editing ? (
               <>
             <div className="grid grid-cols-1 gap-x-12 lg:grid-cols-2">
               <div>
                 <DetailCell label="Unit Name">{unit.unitCode || ""}</DetailCell>
-                <DetailCell label="Unit Type" onEdit={pencil?.("unit-type")}>
-                  {editing ? (
-                    <select id="unit-type" className={inputClass} value={form.type} onChange={(event) => update("type", event.target.value)}>
+                {unitPicklists.typeField?.isActive !== false && unitPicklists.typeField?.visible !== false && (
+                <DetailCell label={typeLabel} onEdit={typeIsEditable ? pencil?.("unit-type") : undefined}>
+                  {editing && typeIsEditable ? (
+                    <select
+                      id="unit-type"
+                      className={inputClass}
+                      value={form.type}
+                      onChange={(event) => update("type", event.target.value)}
+                      disabled={unitPicklists.isLoading || !!unitPicklists.error}
+                    >
                       <option value="">Select</option>
-                      {typeOptions.map((type) => <option key={type} value={type}>{type}</option>)}
+                      {typeOptionsForForm.map((option) => (
+                        <option key={option.value} value={option.value} disabled={!option.isActive}>
+                          {option.label}
+                        </option>
+                      ))}
                     </select>
                   ) : form.type}
                 </DetailCell>
+                )}
                 <DetailCell label="Floor" onEdit={pencil?.("unit-floor")}>
                   {editing ? <Input id="unit-floor" className={inputClass} inputMode="numeric" value={form.floor} onChange={(event) => update("floor", event.target.value)} /> : form.floor}
                 </DetailCell>
                 <DetailCell label="Block" onEdit={pencil?.("unit-block")}>
                   {editing ? <Input id="unit-block" className={inputClass} maxLength={255} value={form.block} onChange={(event) => update("block", event.target.value)} /> : form.block}
                 </DetailCell>
-                <DetailCell label="Status" onEdit={pencil?.("unit-status")}>
-                  {editing ? (
-                    <select id="unit-status" className={inputClass} value={form.status} onChange={(event) => update("status", event.target.value)}>
-                      {statusOptions.map((status) => <option key={status} value={status} disabled={hasHistoricalStatus && status === form.status}>{status}{hasHistoricalStatus && status === form.status ? " (historical)" : ""}</option>)}
+                {unitPicklists.statusField?.isActive !== false && unitPicklists.statusField?.visible !== false && (
+                <DetailCell label={statusLabel} onEdit={statusIsEditable ? pencil?.("unit-status") : undefined}>
+                  {editing && statusIsEditable ? (
+                    <select id="unit-status" className={inputClass} value={form.status} onChange={(event) => update("status", event.target.value)} disabled={unitPicklists.isLoading || !!unitPicklists.error}>
+                      {statusOptionsForForm.map((option) => (
+                        <option key={option.value} value={option.value} disabled={!option.isActive}>
+                          {option.label}
+                        </option>
+                      ))}
                     </select>
-                  ) : form.status}
+                  ) : statusOptions.find((option) => option.value === form.status)?.label
+                    || unitPicklists.statusField?.picklistValues?.find((option) => option.value === form.status)?.label
+                    || form.status}
                 </DetailCell>
+                )}
                 <DetailCell label="Allowed Discountt" onEdit={pencil?.("unit-discount")}>
                   {editing ? <Input id="unit-discount" className={inputClass} maxLength={25} value={form.allowedDiscount} onChange={(event) => update("allowedDiscount", event.target.value)} /> : form.allowedDiscount}
                 </DetailCell>
@@ -740,13 +784,10 @@ export default function UnitEditPage() {
                     {editing && <CalculatedNote />}
                   </div>
                 </DetailCell>
-                <DetailCell label="Registration Date" onEdit={pencil?.("unit-registration-date")}>
-                  {editing ? (
-                    <div className="grid grid-cols-2 gap-2">
-                      <Input id="unit-registration-date" className={inputClass} type="date" value={registration.date} onChange={(event) => update("registrationDate", event.target.value ? `${event.target.value}T${registration.time || "00:00"}` : "")} />
-                      <Input className={inputClass} type="time" value={registration.time} onChange={(event) => update("registrationDate", registration.date ? `${registration.date}T${event.target.value || "00:00"}` : "")} />
-                    </div>
-                  ) : form.registrationDate ? formatDateTime(form.registrationDate) : ""}
+                <DetailCell label="Registration Date" onEdit={form.status === "REGISTERED" ? undefined : pencil?.("unit-registration-date")}>
+                  {editing && form.status !== "REGISTERED" ? (
+                    <Input id="unit-registration-date" className={inputClass} type="date" value={form.registrationDate.slice(0, 10)} onChange={(event) => update("registrationDate", event.target.value ? `${event.target.value}T00:00:00.000Z` : "")} />
+                  ) : form.registrationDate ? formatDateOnly(form.registrationDate.slice(0, 10)) : ""}
                 </DetailCell>
               </div>
               <div>
@@ -805,6 +846,13 @@ export default function UnitEditPage() {
                 ) : formatDateTime(unit.updatedAt)}
               </DetailCell>
             </div>
+            <AssignedLayoutDetail
+              objectName="Unit"
+              data={{ ...unit, ...(unit.customFields || {}), ...customFieldChanges }}
+              editing
+              customFieldsOnly
+              onFieldChange={(fieldName, value) => setCustomFieldChanges((current) => ({ ...current, [fieldName]: value }))}
+            />
               </>
             ) : (
               <AssignedLayoutDetail

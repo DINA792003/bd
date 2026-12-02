@@ -2,6 +2,9 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import callDetailsRouter from './callDetails';
+import { tagLeadFollowUpEvents } from '../services/leadEventTagging';
+import { applyCallDetailAfterSaveRules, callDetailInsertData } from '../services/salesforceCallDetailRules';
 
 const database = vi.hoisted(() => ({
   leadFindFirst: vi.fn(),
@@ -10,6 +13,7 @@ const database = vi.hoisted(() => ({
   callDetailCreate: vi.fn(),
   callDetailUpdate: vi.fn(),
   callDetailDelete: vi.fn(),
+  fieldDefinitionFindFirst: vi.fn(),
   auditLogCreate: vi.fn(),
   followUpFindFirst: vi.fn(),
   followUpUpdate: vi.fn(),
@@ -27,6 +31,7 @@ vi.mock('@dct-crm/db', () => ({
       update: database.callDetailUpdate,
       delete: database.callDetailDelete,
     },
+    fieldDefinition: { findFirst: database.fieldDefinitionFindFirst },
     followUp: {
       findFirst: database.followUpFindFirst,
       update: database.followUpUpdate,
@@ -62,9 +67,13 @@ vi.mock('../services/leadEventTagging', () => ({
 vi.mock('../services/leadNotes', () => ({
   appendLeadProcessNote: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock('../services/salesforceCallDetailRules', () => ({
+  callDetailInsertData: vi.fn(async () => ({ ruleIds: [] })),
+  callDetailUpdateData: vi.fn(async () => ({})),
+  logCallDetailFieldRules: vi.fn(async () => undefined),
+  applyCallDetailAfterSaveRules: vi.fn(async () => undefined),
+}));
 
-import callDetailsRouter from './callDetails';
-import { tagLeadFollowUpEvents } from '../services/leadEventTagging';
 
 const transactionClient = {
   lead: {
@@ -149,6 +158,31 @@ beforeEach(() => {
     caseId: null,
   }));
   database.callDetailDelete.mockResolvedValue({});
+  database.fieldDefinitionFindFirst.mockImplementation(async ({ where }: { where: { name: string } }) => {
+    if (where.name === 'callType') {
+      return {
+        fieldType: 'picklist',
+        defaultValue: 'OUTBOUND',
+        picklistValues: [
+          { value: 'INBOUND', isDefault: false },
+          { value: 'OUTBOUND', isDefault: true },
+          { value: 'CUSTOM_CALL', isDefault: false },
+        ],
+      };
+    }
+    return {
+      fieldType: 'picklist',
+      defaultValue: 'COMPLETED',
+      picklistValues: [
+        { value: 'COMPLETED', isDefault: true },
+        { value: 'NO_ANSWER', isDefault: false },
+        { value: 'BUSY', isDefault: false },
+        { value: 'VOICEMAIL', isDefault: false },
+        { value: 'CANCELLED', isDefault: false },
+        { value: 'CALLBACK_REQUIRED', isDefault: false },
+      ],
+    };
+  });
   database.auditLogCreate.mockResolvedValue({});
   database.followUpFindFirst.mockResolvedValue(null);
   database.followUpUpdate.mockResolvedValue({});
@@ -250,6 +284,13 @@ describe('lead call details', () => {
     }));
     expect(database.auditLogCreate).toHaveBeenCalled();
     expect(database.leadUpdate).not.toHaveBeenCalled();
+    // Salesforce CallDetailTriggerHandler before insert / after insert
+    expect(vi.mocked(callDetailInsertData)).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      tenantId: 'tenant-a', callType: 'OUTBOUND', callFrom: '+911234567890', ownerId: 'user-a',
+    }));
+    expect(vi.mocked(applyCallDetailAfterSaveRules)).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      tenantId: 'tenant-a', leadId: 'lead-a', callType: 'OUTBOUND',
+    }), 'insert');
   });
 
   it('moves a New lead to Incoming when any call outcome is saved', async () => {
@@ -273,6 +314,48 @@ describe('lead call details', () => {
       where: { id: 'lead-a' },
       data: { status: 'INCOMING' },
     });
+  });
+
+  it('accepts call types and statuses configured in tenant picklists', async () => {
+    const response = await createCall({
+      leadId: 'lead-a',
+      callType: 'CUSTOM_CALL',
+      startAt: '2026-10-12T09:00:00.000Z',
+      endAt: '2026-10-12T09:05:00.000Z',
+      status: 'CALLBACK_REQUIRED',
+    });
+
+    expect(response.status).toBe(201);
+    expect(database.callDetailCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ callType: 'CUSTOM_CALL', status: 'CALLBACK_REQUIRED' }),
+    }));
+  });
+
+  it('uses the configured default status when a manual call omits one', async () => {
+    const response = await createCall({
+      leadId: 'lead-a',
+      callType: 'OUTBOUND',
+      startAt: '2026-10-12T09:00:00.000Z',
+      endAt: '2026-10-12T09:05:00.000Z',
+    });
+
+    expect(response.status).toBe(201);
+    expect(database.callDetailCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'COMPLETED' }),
+    }));
+  });
+
+  it('rejects call types that are not active tenant picklist options', async () => {
+    const response = await createCall({
+      leadId: 'lead-a',
+      callType: 'UNKNOWN_CALL',
+      startAt: '2026-10-12T09:00:00.000Z',
+      endAt: '2026-10-12T09:05:00.000Z',
+      status: 'COMPLETED',
+    });
+
+    expect(response.status).toBe(400);
+    expect(database.callDetailCreate).not.toHaveBeenCalled();
   });
 
   it('does not change the lead status when the call log fails to save', async () => {

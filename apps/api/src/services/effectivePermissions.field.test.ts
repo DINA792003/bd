@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Permission, TelephonyAgentPermission, User } from '@prisma/client';
+import { prisma } from '@dct-crm/db';
+import { EffectivePermissionService } from './effectivePermissions';
+import { getUserFieldPermissions } from './metadata';
+import { reconcileObjectPermissionsForPermissionIds, reconcilePermissionIdsForObjectPermissions } from '../routes/profileSecurity';
 
 vi.mock('@dct-crm/db', () => ({
   prisma: {
@@ -41,10 +45,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { prisma } from '@dct-crm/db';
-import { EffectivePermissionService } from './effectivePermissions';
-import { getUserFieldPermissions } from './metadata';
-import { reconcileObjectPermissionsForPermissionIds, reconcilePermissionIdsForObjectPermissions } from '../routes/profileSecurity';
 
 describe('effective field permissions', () => {
   beforeEach(() => {
@@ -180,6 +180,7 @@ describe('effective field permissions', () => {
       phone: null,
       avatar: null,
       isActive: true,
+      filesAllottedToCrm: 0,
       isSuperAdmin: false,
       profileId: 'profile-1',
       lastLoginAt: null,

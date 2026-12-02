@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
-import { formatCRMDate, quotationDueLabel, quotationPropertyFields, quotationScheduleAmounts } from '@dct-crm/shared';
+import { formatCRMDate, quotationDueLabel, quotationPropertyFields, quotationScheduleBreakdown } from '@dct-crm/shared';
 
 const NAVY = '#0b2545';
 const GOLD = '#c6a15b';
@@ -46,6 +46,12 @@ export interface QuotationPdfInstallment {
   percentage: number;
   dueMonths?: number | null;
   dueDays?: number | null;
+  dueText?: string | null;
+  amount?: number;
+  amountBeforeGst?: number;
+  gstAmount?: number;
+  stageDue?: number;
+  kind?: string;
 }
 
 export interface QuotationPdfInput {
@@ -54,6 +60,7 @@ export interface QuotationPdfInput {
   companyPhone?: string | null;
   companyEmail?: string | null;
   companyWebsite?: string | null;
+  banner?: Buffer | null;
   logo?: Buffer | null;
   quotationNumber: string;
   quotationDate: Date;
@@ -67,6 +74,7 @@ export interface QuotationPdfInput {
   projectAddress?: string | null;
   unitType?: string | null;
   unitNumber?: string | null;
+  facing?: string | null;
   block?: string | null;
   floor?: number | null;
   area?: number | null;
@@ -76,8 +84,35 @@ export interface QuotationPdfInput {
   discountAmount: number;
   gstPercent?: number | null;
   gstAmount?: number | null;
+  corpusFundAmount?: number | null;
   totalPrice: number;
+  villaPricing?: {
+    villaType?: string | null;
+    totalVillaLandArea: number;
+    landRate: number;
+    landDiscountPerSqFt: number;
+    originalLandCost: number;
+    landDiscountAmount: number;
+    finalLandRate: number;
+    finalLandCost: number;
+    totalVillaSaleableArea: number;
+    buildupRate: number;
+    buildupDiscountPerSqFt: number;
+    plcPerSqFt: number;
+    originalBuildupCost: number;
+    buildupDiscountAmount: number;
+    totalPlcAmount: number;
+    finalBuildupRate: number;
+    finalBuildupCost: number;
+    carpetArea?: number | null;
+    originalVillaCost: number;
+    totalDiscountAmount: number;
+    finalVillaAmount: number;
+  } | null;
   paymentPlanName?: string | null;
+  villaCostSchedule?: boolean;
+  bookingAdvanceAmount?: number | null;
+  remainingAmount?: number | null;
   installments: QuotationPdfInstallment[];
   terms?: string | null;
   preparedBy?: string | null;
@@ -257,13 +292,18 @@ function drawBody(document: PDFKit.PDFDocument, input: QuotationPdfInput) {
   ]);
 
   sectionTitle(document, 'Property');
-  fieldGrid(document, quotationPropertyFields({
+  const propertyFields = quotationPropertyFields({
     unitType: input.unitType,
     unitNumber: input.unitNumber,
     block: input.block,
     floor: input.floor,
     area: input.area,
-  }));
+  });
+  if (input.facing) propertyFields.push({ label: 'Facing', value: input.facing });
+  if (input.corpusFundAmount != null) {
+    propertyFields.push({ label: 'Corpus Fund Amount', value: inr(input.corpusFundAmount) });
+  }
+  fieldGrid(document, propertyFields);
 
   sectionTitle(document, 'Price breakdown');
   const priceColumns: PdfColumn[] = [
@@ -283,53 +323,155 @@ function drawBody(document: PDFKit.PDFDocument, input: QuotationPdfInput) {
   const gstPercent = input.gstPercent ?? 0;
   const gstAmount = input.gstAmount ?? 0;
   const gstApplies = gstPercent > 0 && gstAmount > 0;
-  const priceRows: Array<[string, string, string]> = [
-    ['Base price', `${areaLabel} × ${rate} / sq ft`, inr(input.basePrice)],
-    ['Rate after PLC', `${rate} + ${inr(plcRate)} / sq ft`, `${inr(rateAfterPlc)} / sq ft`],
-    ['PLC total', `${areaLabel} × ${inr(plcRate)} / sq ft`, inr(input.plcAmount)],
-    ['Original total amount', 'Area × rate after PLC', inr(subtotal)],
-    ['Total discount', `${areaLabel} × ${inr(discountRate)} / sq ft`, input.discountAmount > 0 ? `-${inr(input.discountAmount)}` : inr(0)],
-    ['Final rate after discount', `${inr(rateAfterPlc)} - ${inr(discountRate)} / sq ft`, `${inr(finalRate)} / sq ft`],
-    ...(gstApplies
-      ? [
-          ['Amount before GST', 'Area × final rate', inr(input.totalPrice - gstAmount)] as [string, string, string],
-          ['GST percentage', 'Configured on the unit', `${gstPercent}%`] as [string, string, string],
-          ['GST amount', `${inr(input.totalPrice - gstAmount)} × ${gstPercent}%`, inr(gstAmount)] as [string, string, string],
-        ]
-      : [['Taxes', 'No tax configuration is available', 'Not included'] as [string, string, string]]),
-  ];
-  drawTable(document, priceColumns, [
-    ...priceRows.map((row, index) => ({
-      cells: [{ text: row[0] }, { text: row[1] }, { text: row[2] }],
-      fill: index % 2 === 0 ? WHITE : PAPER,
-    })),
-    {
+  if (input.villaPricing) {
+    const villa = input.villaPricing;
+    const rows: Array<{
+      cells: Array<{ text: string; bold?: boolean }>;
+      fill?: string;
+      color?: string;
+      height?: number;
+      span?: boolean;
+    }> = [];
+    const section = (title: string) => rows.push({
+      cells: [{ text: title, bold: true }],
+      fill: PAPER,
+      span: true,
+    });
+    const row = (label: string, calculation: string, value: string, bold = false) => rows.push({
+      cells: [{ text: label, bold }, { text: calculation, bold }, { text: value, bold }],
+    });
+
+    section('Land Calculation');
+    row('Total Villa Land Area', 'Villa Land Area + Common Land Area', `${villa.totalVillaLandArea.toLocaleString('en-IN')} sq ft`);
+    row('Land Rate (Per Sq. Ft.)', 'Fetched from selected Unit', `${inr(villa.landRate)} / sq ft`);
+    row('Land Discount (Per Sq. Ft.)', 'Entered in quotation', `${inr(villa.landDiscountPerSqFt)} / sq ft`);
+    row('Original Land Cost', 'Total Villa Land Area × Land Rate', inr(villa.originalLandCost));
+    row('Land Discount Amount', 'Total Villa Land Area × Land Discount', inr(villa.landDiscountAmount));
+    row('Final Land Rate (Per Sq. Ft.)', 'Land Rate − Land Discount', `${inr(villa.finalLandRate)} / sq ft`);
+    row('Final Land Cost', 'Total Villa Land Area × Final Land Rate', inr(villa.finalLandCost), true);
+
+    section('Buildup Calculation');
+    row('Total Villa Saleable Area', 'Villa Buildup Area + Common Buildup Area', `${villa.totalVillaSaleableArea.toLocaleString('en-IN')} sq ft`);
+    row('Buildup Area Rate (Per Sq. Ft.)', 'Fetched from selected Unit', `${inr(villa.buildupRate)} / sq ft`);
+    row('Buildup Discount (Per Sq. Ft.)', 'Entered in quotation', `${inr(villa.buildupDiscountPerSqFt)} / sq ft`);
+    row('PLC (Per Sq. Ft.)', 'Entered in quotation', `${inr(villa.plcPerSqFt)} / sq ft`);
+    row('Original Buildup Cost', 'Total Villa Saleable Area × Buildup Area Rate', inr(villa.originalBuildupCost));
+    row('Buildup Discount Amount', 'Total Villa Saleable Area × Buildup Discount', inr(villa.buildupDiscountAmount));
+    row('Total PLC Amount', 'Total Villa Saleable Area × PLC', inr(villa.totalPlcAmount));
+    row('Final Buildup Rate (Per Sq. Ft.)', 'Buildup Rate − Discount + PLC', `${inr(villa.finalBuildupRate)} / sq ft`);
+    row('Final Buildup Cost', 'Total Villa Saleable Area × Final Buildup Rate', inr(villa.finalBuildupCost), true);
+
+    section('Final Quotation Summary');
+    row('Original Villa Cost (Excluding PLC)', 'Original Land Cost + Original Buildup Cost', inr(villa.originalVillaCost));
+    row('Total Discount Amount', 'Land Discount Amount + Buildup Discount Amount', inr(villa.totalDiscountAmount));
+    row('Final Land Cost', 'Original Land Cost − Land Discount Amount', inr(villa.finalLandCost));
+    row('Final Buildup Cost', 'Original Buildup Cost − Discount + PLC', inr(villa.finalBuildupCost));
+    row('Final Villa Quotation Amount', 'Final Land Cost + Final Buildup Cost', inr(villa.finalVillaAmount), true);
+    if (gstApplies) {
+      row('GST Percentage', 'Configured on the selected Unit', `${gstPercent}%`);
+      row('GST Amount', `${inr(villa.finalVillaAmount)} × ${gstPercent}%`, inr(gstAmount));
+    }
+    rows.push({
       cells: [
-        { text: 'Final payable amount', bold: true },
-        { text: gstApplies ? 'Amount before GST + GST' : 'Area × final rate', bold: true },
+        { text: input.villaCostSchedule && input.corpusFundAmount ? 'Villa amount including GST (excludes Corpus Fund)' : 'Final payable amount', bold: true },
+        { text: gstApplies ? 'Final Villa Quotation Amount + GST' : 'Final Land Cost + Final Buildup Cost', bold: true },
         { text: inr(input.totalPrice), bold: true },
       ],
       fill: NAVY,
       color: WHITE,
       height: 24,
-    },
-    ...(input.bookingAmount == null ? [] : [{
-      cells: [
-        { text: 'Booking amount', bold: true },
-        { text: 'Received with this booking' },
-        { text: inr(input.bookingAmount), bold: true },
-      ],
-    }]),
-  ]);
+    });
+    if (input.bookingAmount != null) {
+      rows.push({
+        cells: [
+          { text: 'Booking amount', bold: true },
+          { text: 'Received with this booking' },
+          { text: inr(input.bookingAmount), bold: true },
+        ],
+      });
+    }
+    drawTable(document, priceColumns, rows);
+  } else {
+    const priceRows: Array<[string, string, string]> = [
+      ['Base price', `${areaLabel} × ${rate} / sq ft`, inr(input.basePrice)],
+      ['Rate after PLC', `${rate} + ${inr(plcRate)} / sq ft`, `${inr(rateAfterPlc)} / sq ft`],
+      ['PLC total', `${areaLabel} × ${inr(plcRate)} / sq ft`, inr(input.plcAmount)],
+      ['Original total amount', 'Area × rate after PLC', inr(subtotal)],
+      ['Total discount', `${areaLabel} × ${inr(discountRate)} / sq ft`, input.discountAmount > 0 ? `-${inr(input.discountAmount)}` : inr(0)],
+      ['Final rate after discount', `${inr(rateAfterPlc)} - ${inr(discountRate)} / sq ft`, `${inr(finalRate)} / sq ft`],
+      ...(gstApplies
+        ? [
+            ['Amount before GST', 'Area × final rate', inr(input.totalPrice - gstAmount)] as [string, string, string],
+            ['GST percentage', 'Configured on the unit', `${gstPercent}%`] as [string, string, string],
+            ['GST amount', `${inr(input.totalPrice - gstAmount)} × ${gstPercent}%`, inr(gstAmount)] as [string, string, string],
+          ]
+        : [['Taxes', 'No tax configuration is available', 'Not included'] as [string, string, string]]),
+    ];
+    drawTable(document, priceColumns, [
+      ...priceRows.map((row, index) => ({
+        cells: [{ text: row[0] }, { text: row[1] }, { text: row[2] }],
+        fill: index % 2 === 0 ? WHITE : PAPER,
+      })),
+      {
+        cells: [
+          { text: 'Final payable amount', bold: true },
+          { text: gstApplies ? 'Amount before GST + GST' : 'Area × final rate', bold: true },
+          { text: inr(input.totalPrice), bold: true },
+        ],
+        fill: NAVY,
+        color: WHITE,
+        height: 24,
+      },
+      ...(input.bookingAmount == null ? [] : [{
+        cells: [
+          { text: 'Booking amount', bold: true },
+          { text: 'Received with this booking' },
+          { text: inr(input.bookingAmount), bold: true },
+        ],
+      }]),
+    ]);
+  }
 
+  const amountBeforeGst = Math.round((input.totalPrice - gstAmount) * 100) / 100;
+  const calculatedScheduleBreakdown = quotationScheduleBreakdown(
+    amountBeforeGst,
+    gstAmount,
+    input.installments.map((item) => item.percentage),
+  );
+  const scheduleBreakdown = input.installments.map((installment, index) => {
+    const calculated = calculatedScheduleBreakdown[index];
+    const amount = installment.amountBeforeGst ?? calculated.amount;
+    const stageDue = installment.stageDue ?? installment.amount ?? calculated.stageDue;
+    return {
+      amount,
+      gstAmount: installment.gstAmount ?? stageDue - amount,
+      stageDue,
+    };
+  });
+  const scheduledAmount = input.installments.length
+    ? Math.round(scheduleBreakdown.reduce((sum, item) => sum + item.amount, 0) * 100) / 100
+    : amountBeforeGst;
+  const scheduledGstAmount = input.installments.length
+    ? Math.round(scheduleBreakdown.reduce((sum, item) => sum + item.gstAmount, 0) * 100) / 100
+    : gstAmount;
+  const scheduledTotal = input.installments.length
+    ? Math.round(scheduleBreakdown.reduce((sum, item) => sum + item.stageDue, 0) * 100) / 100
+    : input.totalPrice;
+  const installmentPercentage = input.installments.reduce((sum, item) => sum + item.percentage, 0);
+  const installmentTotalLabel = input.villaCostSchedule
+    ? 'Total payment schedule'
+    : input.bookingAdvanceAmount == null
+    ? `Total (${installmentPercentage}%)`
+    : `Milestone allocation (${installmentPercentage}% of remaining)`;
   const scheduleColumns: PdfColumn[] = [
-    { label: 'Milestone', x: INNER_LEFT, width: MILESTONE_WIDTH },
-    { label: 'Due', x: DUE_X, width: DUE_WIDTH },
-    { label: 'Share', x: SHARE_X, width: SHARE_WIDTH, align: 'right' },
-    { label: 'Amount', x: AMOUNT_X, width: AMOUNT_WIDTH, align: 'right' },
+    { label: 'Milestone', x: INNER_LEFT, width: 125 },
+    { label: 'Due Date', x: INNER_LEFT + 125, width: 135 },
+    { label: 'Amount', x: INNER_LEFT + 260, width: 82, align: 'right' },
+    { label: `GST @${input.gstPercent ?? 0}%`, x: INNER_LEFT + 342, width: 68, align: 'right' },
+    { label: 'Stage due with GST', x: INNER_LEFT + 410, width: 97, align: 'right' },
   ];
   const scheduleRowCount = Math.min(Math.max(input.installments.length, 1), 3);
-  ensureSpace(document, 52 + 22 * scheduleRowCount);
+  ensureSpace(document, 68 + 30 * scheduleRowCount + 24);
   sectionTitle(document, 'Payment schedule');
   const planTop = document.y;
   document.font('Helvetica').fontSize(8.5).fillColor(MUTED)
@@ -339,25 +481,82 @@ function drawBody(document: PDFKit.PDFDocument, input: QuotationPdfInput) {
       ellipsis: true,
     });
   document.y = planTop + 14;
-  const amounts = quotationScheduleAmounts(input.totalPrice, input.installments.map((item) => item.percentage));
+  if (input.bookingAdvanceAmount != null) {
+    const remainingAmount = input.villaCostSchedule ? scheduledTotal : input.remainingAmount ?? input.totalPrice - input.bookingAdvanceAmount;
+    document.font('Helvetica').fontSize(8).fillColor(MUTED)
+      .text(`Total amount: ${inr(input.totalPrice)}   Booking Advance: ${inr(input.bookingAdvanceAmount)}   ${input.villaCostSchedule ? 'Remaining payable (incl. GST)' : 'Remaining amount'}: ${inr(remainingAmount)}`, INNER_LEFT, document.y, {
+        width: INNER_RIGHT - INNER_LEFT,
+        height: 12,
+        ellipsis: true,
+      });
+    document.y += 14;
+  }
   drawTable(
     document,
     scheduleColumns,
     input.installments.length
-      ? input.installments.map((installment, index) => ({
-        cells: [
-          { text: text(installment.milestone) },
-          { text: quotationDueLabel(installment) },
-          { text: `${installment.percentage}%` },
-          { text: inr(amounts[index] || 0) },
-        ],
-        fill: index % 2 === 0 ? WHITE : PAPER,
-      }))
+        ? [
+          ...(input.villaCostSchedule ? [{
+            cells: [
+              { text: 'Token Advance' },
+              { text: 'At the time of booking' },
+              { text: inr(input.bookingAdvanceAmount ?? 0) },
+              { text: inr(0) },
+              { text: inr(input.bookingAdvanceAmount ?? 0) },
+            ],
+            fill: WHITE,
+            height: 30,
+          }] : []),
+          ...input.installments.map((installment, index) => {
+            const breakdown = scheduleBreakdown[index];
+            const label = installment.kind === 'CORPUS_FUND' ? text(installment.milestone) : `${text(installment.milestone)}\n${installment.percentage}%`;
+            const dueLabel = quotationDueLabel(installment);
+            document.font('Helvetica').fontSize(8.5);
+            const labelHeight = Math.max(
+              document.heightOfString(label, { width: scheduleColumns[0].width - PAD * 2 }),
+              document.heightOfString(dueLabel, { width: scheduleColumns[1].width - PAD * 2 }),
+            );
+            return {
+              cells: [
+                { text: label },
+                { text: dueLabel },
+                { text: inr(breakdown?.amount ?? 0) },
+                { text: inr(breakdown?.gstAmount ?? 0) },
+                { text: inr(breakdown?.stageDue ?? 0) },
+              ],
+              fill: index % 2 === 0 ? WHITE : PAPER,
+              height: Math.max(30, Math.ceil(labelHeight + 12)),
+            };
+          }),
+          {
+            cells: [
+              { text: installmentTotalLabel, bold: true },
+              { text: '' },
+              { text: inr(scheduledAmount + (input.villaCostSchedule ? input.bookingAdvanceAmount ?? 0 : 0)), bold: true },
+              { text: inr(scheduledGstAmount), bold: true },
+              { text: inr(scheduledTotal + (input.villaCostSchedule ? input.bookingAdvanceAmount ?? 0 : 0)), bold: true },
+            ],
+            fill: NAVY,
+            color: WHITE,
+            height: 24,
+          },
+        ]
       : [{
         cells: [{ text: 'No payment schedule was recorded on this quotation.' }],
         span: true,
       }],
   );
+  if (input.bookingAdvanceAmount != null) {
+    const paymentPlanTotal = Math.round((input.bookingAdvanceAmount + scheduledTotal) * 100) / 100;
+    ensureSpace(document, 18);
+    document.font('Helvetica-Bold').fontSize(8.5).fillColor(INK)
+      .text(`Total Payment Plan Amount (Booking Advance + milestones): ${inr(paymentPlanTotal)}`, INNER_LEFT, document.y + 4, {
+        width: INNER_RIGHT - INNER_LEFT,
+        height: 12,
+        ellipsis: true,
+      });
+    document.y += 18;
+  }
 
   input.applicants?.forEach((applicant) => {
     sectionTitle(document, applicant.title);
@@ -467,7 +666,7 @@ function drawChrome(document: PDFKit.PDFDocument, input: QuotationPdfInput, page
   document.x = LEFT;
   document.save();
   if (pageNumber === 1) {
-    const banner = bannerImage();
+    const banner = input.banner ?? bannerImage();
     if (banner) {
       document.save();
       document.rect(0, 0, pageWidth, 168).clip();

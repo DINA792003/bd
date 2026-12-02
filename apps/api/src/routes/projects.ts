@@ -10,7 +10,7 @@ import { PaginatedResponse } from '../types';
 import { Prisma } from '@prisma/client';
 import { ProjectLocationError, reverseGeocodeProjectLocation } from '../services/googleMapsGeocoding';
 import { parseGoogleMapsUrl, projectMapUrl, resolveLocationForProjectWrite } from '../services/projectLocation';
-import { buildQuoteUnitFacets, classifyQuoteUnit, quoteUnitMatches } from '@dct-crm/shared';
+import { buildQuoteUnitFacets, calculateVillaUnitValues, classifyQuoteUnit, quoteUnitMatches } from '@dct-crm/shared';
 
 const router = Router();
 
@@ -56,6 +56,29 @@ function withLocationUrl<T extends { latitude: unknown; longitude: unknown; mapU
       ? projectMapUrl(latitude, longitude)
       : null),
   };
+}
+
+export async function createProjectRecord(tenantId: string, userId: string, input: unknown) {
+  const data = projectSchema.parse(input);
+  const location = await resolveLocationForProjectWrite(
+    data.latitude,
+    data.longitude,
+    data.address,
+    data.city,
+    data.state,
+  );
+  const project = await prisma.project.create({
+    data: {
+      ...data,
+      address: location.address,
+      city: location.city,
+      state: location.state,
+      mapUrl: location.mapUrl,
+      tenantId,
+    },
+  });
+  await auditLog(tenantId, userId, 'CREATE', 'Project', project.id, null, { name: data.name, address: data.address });
+  return { project: withLocationUrl(project), warning: location.warning };
 }
 
 export async function updateProjectRecord(tenantId: string, userId: string, id: string, input: unknown) {
@@ -184,10 +207,12 @@ const quoteUnitSelect = {
   block: true,
   floor: true,
   area: true,
+  buildupArea: true,
   price: true,
   status: true,
   gst: true,
   plc: true,
+  customFields: true,
 } as const;
 
 function presentQuoteUnit(unit: {
@@ -197,13 +222,20 @@ function presentQuoteUnit(unit: {
   block: string | null;
   floor: number | null;
   area: number | null;
+  buildupArea: number | null;
   price: number | null;
   status: string;
   gst: number;
   plc: string | null;
+  customFields: Prisma.JsonValue | null;
 }) {
   const classified = classifyQuoteUnit(unit.type);
-  return { ...unit, propertyType: classified.propertyType, configuration: classified.configuration };
+  const villaPricing = calculateVillaUnitValues({
+    customFields: unit.customFields,
+    buildupArea: unit.buildupArea,
+    plc: unit.plc,
+  });
+  return { ...unit, villaPricing, propertyType: classified.propertyType, configuration: classified.configuration };
 }
 
 router.get('/:id/unit-facets', authenticate, authorize('Unit', 'read'), async (req: AuthRequest, res: Response) => {
@@ -315,29 +347,8 @@ router.post('/parse-map-url', authenticate, authorize('Project', 'read'), async 
 router.post('/', authenticate, authorize('Project', 'create'), async (req: AuthRequest, res: Response) => {
   try {
     const { tenantId, id: userId } = req.user!;
-    const data = projectSchema.parse(req.body);
-    const location = await resolveLocationForProjectWrite(
-      data.latitude,
-      data.longitude,
-      data.address,
-      data.city,
-      data.state,
-    );
-
-    const project = await prisma.project.create({
-      data: {
-        ...data,
-        address: location.address,
-        city: location.city,
-        state: location.state,
-        mapUrl: location.mapUrl,
-        tenantId,
-      },
-    });
-
-    await auditLog(tenantId, userId, 'CREATE', 'Project', project.id, null, { name: data.name, address: data.address });
-
-    res.status(201).json({ success: true, data: withLocationUrl(project), warning: location.warning });
+    const result = await createProjectRecord(tenantId, userId, req.body);
+    res.status(201).json({ success: true, data: result.project, warning: result.warning });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ success: false, error: 'Validation failed', details: error.errors });

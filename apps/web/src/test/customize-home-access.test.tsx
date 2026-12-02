@@ -152,13 +152,21 @@ describe('Customize Home standard route', () => {
 });
 
 describe('Super Admin sidebar navigation', () => {
-  it('shows only Home, Companies, Dashboard, and Reports', () => {
+  it('shows platform administration links', () => {
     const navigation = getNavigationByProfile('Super Admin', [], () => true, true, true);
     expect(navigation.map((item) => item.title)).toEqual([
       'Home',
       'Companies',
-      'Dashboard',
-      'Reports',
+      'Companies API',
+      'Custom Project Layouts',
+      'Platform Dashboard',
+      'Dashboard Management',
+      'Report Management',
+      'Report Builder',
+      'Object Explorer',
+      'Tenant Analytics',
+      'MIS Approval',
+      'Finance Approval',
     ]);
   });
 });

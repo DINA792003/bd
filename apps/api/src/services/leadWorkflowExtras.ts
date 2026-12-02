@@ -1,7 +1,8 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { prisma } from '@dct-crm/db';
 import { canTransitionStatus } from './workflow';
-import { tagLeadFollowUpEvents } from './leadEventTagging';
+import { markAwaitedFollowUps } from './salesforceFollowUpRules';
+import { runShiftEndAvailability } from './salesforceUserRules';
 
 type Db = Prisma.TransactionClient | PrismaClient;
 
@@ -74,43 +75,23 @@ export async function getNextSiteVisitNumberDefault(tenantId: string): Promise<s
 
 export { AUTO_MISSED_REASON, normalizeOverdueSiteVisits } from './siteVisitMissedJob';
 
+/**
+ * Overdue follow-ups, as in Salesforce (approved FollowUp Phase 3 item 2): follow-ups are no longer marked
+ * MISSED automatically (Salesforce's Batch_MissedFollowUps is not scheduled in the org). Instead the
+ * Follow_Up_Notification1 Flow behaviour applies: 10 minutes after the due time a still-Scheduled follow-up
+ * is marked Awaited. Runs every minute from index.ts and when follow-up / lead lists load.
+ */
 export async function normalizeOverdueFollowUps(tenantId: string): Promise<void> {
-  const now = new Date();
-  const overdue = await prisma.followUp.findMany({
-    where: { tenantId, isCompleted: false, isMissed: false, status: { not: 'CANCELLED' }, dueDate: { lte: now } },
-    select: { id: true, leadId: true, dueDate: true },
-  });
-  if (overdue.length === 0) return;
-
-  await prisma.$transaction(async (tx) => {
-    for (const followUp of overdue) {
-      const missedAt = new Date();
-      const updated = await tx.followUp.updateMany({
-        where: { id: followUp.id, isCompleted: false, isMissed: false },
-        data: { isMissed: true, missedAt, status: 'MISSED' },
-      });
-      if (updated.count === 0) continue;
-
-      await tx.auditLog.create({
-        data: {
-          tenantId,
-          userId: null,
-          leadId: followUp.leadId || undefined,
-          action: 'FOLLOW_UP_MISSED',
-          objectType: 'FollowUp',
-          objectId: followUp.id,
-          oldValues: { isCompleted: false, isMissed: false, dueDate: followUp.dueDate.toISOString() },
-          newValues: { isCompleted: false, isMissed: true, missedAt: missedAt.toISOString(), source: 'SYSTEM' },
-        },
-      });
-      if (followUp.leadId) await tagLeadFollowUpEvents(tx, tenantId, followUp.leadId);
-    }
-  });
+  await prisma.$transaction((tx) => markAwaitedFollowUps(tx, tenantId));
 }
 
 export async function normalizeOverdueScheduledItems(): Promise<void> {
   const tenants = await prisma.tenant.findMany({ select: { id: true } });
   for (const tenant of tenants) {
     await normalizeOverdueFollowUps(tenant.id);
+    // Salesforce scheduled Flows: switch round-robin availability off at shift end (once per day per Flow)
+    await runShiftEndAvailability(tenant.id).catch((error) => {
+      console.error('Shift-end availability error:', error instanceof Error ? error.message : error);
+    });
   }
 }

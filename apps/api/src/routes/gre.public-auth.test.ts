@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { greRoutes } from './gre';
 
 const database = vi.hoisted(() => ({
   formFindUnique: vi.fn(),
@@ -35,7 +36,6 @@ vi.mock('../services/leadWorkflowExtras', () => ({
   getNextSiteVisitNumber: vi.fn(),
 }));
 
-import { greRoutes } from './gre';
 
 const servers: Server[] = [];
 

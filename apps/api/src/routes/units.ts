@@ -8,7 +8,13 @@ import { authorize } from '../middleware/authorization';
 import { auditLog } from '../middleware/audit';
 import { PaginatedResponse } from '../types';
 import { Prisma } from '@prisma/client';
-import { resolveUnitLocation, unitUsesBlockAndFloor } from '@dct-crm/shared';
+import { calculateVillaUnitValues, resolveUnitLocation, unitUsesBlockAndFloor } from '@dct-crm/shared';
+import {
+  getDefaultUnitPicklistValue,
+  UNIT_STATUS_PICKLIST_FIELD,
+  UNIT_TYPE_PICKLIST_FIELD,
+  validateUnitPicklistValue,
+} from '../services/unitPicklists';
 
 const router = Router();
 
@@ -21,8 +27,6 @@ const optionalText = (max: number) => z.union([z.string().max(max), z.literal(''
 const optionalId = z.union([z.string().min(1), z.literal(''), z.null()]).optional();
 const optionalWholeNumber = z.union([z.number().int().min(0), z.null()]).optional();
 const roundGst = (value: number | null) => (value == null ? 0 : Math.round(value * 100) / 100);
-const selectableUnitStatuses = ['AVAILABLE', 'RESERVED', 'BOOKED'] as const;
-
 const recordFields = {
   allowedDiscount: optionalText(25),
   buildupArea: optionalWholeNumber,
@@ -42,14 +46,14 @@ const recordFields = {
 export const unitSchema = z.object({
   projectId: z.string().min(1),
   number: z.string().min(1).max(255),
-  type: z.string().min(1).max(50),
+  type: z.string().trim().min(1).max(255),
   block: z.string().trim().max(255).optional(),
   floor: z.number().int().min(0).optional(),
   area: z.number().min(0).optional(),
   bedrooms: z.number().int().min(0).optional(),
   bathrooms: z.number().int().min(0).optional(),
   price: z.number().min(0),
-  status: z.enum(selectableUnitStatuses).optional(),
+  status: z.string().trim().min(1).max(255).optional(),
   description: z.string().max(2000).optional(),
   features: z.array(z.string()).optional(),
   tags: z.array(z.string()).optional(),
@@ -58,8 +62,8 @@ export const unitSchema = z.object({
 });
 
 export const updateUnitSchema = unitSchema.partial().extend({
-  type: z.union([z.string().min(1).max(50), z.literal('')]).optional(),
-  status: z.enum(selectableUnitStatuses).optional(),
+  type: z.union([z.string().trim().min(1).max(255), z.literal('')]).optional(),
+  status: z.string().trim().min(1).max(255).optional(),
   floor: z.union([z.number().int().min(0), z.null()]).optional(),
   area: z.union([z.number().min(0), z.null()]).optional(),
   price: z.union([z.number().min(0), z.null()]).optional(),
@@ -68,7 +72,7 @@ export const updateUnitSchema = unitSchema.partial().extend({
 const userNameSelect = { select: { id: true, firstName: true, lastName: true } } as const;
 const leadNameSelect = { select: { id: true, leadNumber: true, firstName: true, lastName: true, source: true } } as const;
 const unitStatusSchema = z.object({
-  status: z.enum(selectableUnitStatuses),
+  status: z.string().trim().min(1).max(255),
   reason: z.string().trim().max(1000).optional(),
 });
 
@@ -121,6 +125,8 @@ function parseRegistrationDate(value: string | null | undefined) {
 function presentUnit<T extends {
   type?: string | null;
   price?: number | null;
+  buildupArea?: number | null;
+  plc?: string | null;
   project?: { name?: string | null } | null;
   quotations?: unknown[];
   bookings?: Array<{ status?: string; lead?: { source?: string | null } | null; receipts?: unknown[] }>;
@@ -136,6 +142,15 @@ function presentUnit<T extends {
     ? unit.customFields as Record<string, unknown>
     : {};
   const areaField = readTaggedArea(storedCustomFields);
+  const taggedFields = {
+    ...storedCustomFields,
+    ...unitFieldTags({ ...unit, projectName, bookingSource, areaField }),
+  };
+  const villaValues = calculateVillaUnitValues({
+    customFields: storedCustomFields,
+    buildupArea: unit.buildupArea,
+    plc: unit.plc,
+  });
   return {
     ...unit,
     projectName,
@@ -146,8 +161,13 @@ function presentUnit<T extends {
     quotationCount: quotations.length,
     receiptCount: receipts.length,
     customFields: {
-      ...storedCustomFields,
-      ...unitFieldTags({ ...unit, projectName, bookingSource, areaField }),
+      ...taggedFields,
+      ...(villa ? {
+        Total_Villa_Land_Area__c: villaValues.totalVillaLandArea,
+        Total_Land_Cost__c: villaValues.totalLandCost,
+        Total_Villa_Saleable_Area__c: villaValues.totalVillaSaleableArea,
+        Total_Buildup_Cost__c: villaValues.totalBuildupCost,
+      } : {}),
     },
   };
 }
@@ -275,7 +295,7 @@ router.get('/', authenticate, authorize('Unit', 'read'), async (req: AuthRequest
 
     const response: PaginatedResponse<typeof units[0]> = {
       success: true,
-      data: units,
+      data: units.map(presentUnit),
       pagination: {
         page: Number(page),
         limit: Number(limit),
@@ -310,14 +330,24 @@ router.get('/:id', authenticate, authorize('Unit', 'read'), async (req: AuthRequ
   }
 });
 
-router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequest, res: Response) => {
-  try {
-    const { tenantId, id: userId } = req.user!;
-    const data = unitSchema.parse(req.body);
+export async function createUnitRecord(tenantId: string, userId: string, input: unknown) {
+    const data = unitSchema.parse(input);
+    const typeError = await validateUnitPicklistValue(tenantId, UNIT_TYPE_PICKLIST_FIELD, data.type);
+    if (typeError) return { status: 400 as const, error: typeError };
+
+    const status = data.status ?? await getDefaultUnitPicklistValue(tenantId, UNIT_STATUS_PICKLIST_FIELD);
+    if (!status) {
+      return { status: 400 as const, error: 'The Unit status picklist has no active default or options.' };
+    }
+    if (status === 'REGISTERED') {
+      return { status: 400 as const, error: 'Registration status is controlled by booking registration' };
+    }
+    const statusError = await validateUnitPicklistValue(tenantId, UNIT_STATUS_PICKLIST_FIELD, status);
+    if (statusError) return { status: 400 as const, error: statusError };
 
     const project = await prisma.project.findFirst({ where: { id: data.projectId, tenantId } });
     if (!project) {
-      return res.status(404).json({ success: false, error: 'Project not found' });
+      return { status: 404 as const, error: 'Project not found' };
     }
 
     const location = resolveUnitLocation({
@@ -327,7 +357,7 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
       projectType: project.projectType,
     });
     if (!location.ok) {
-      return res.status(400).json({ success: false, error: location.error });
+      return { status: 400 as const, error: location.error };
     }
 
     const existingUnit = await prisma.unit.findFirst({
@@ -342,10 +372,7 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
       }),
     });
     if (existingUnit) {
-      return res.status(409).json({
-        success: false,
-        error: duplicateUnitNumberError(location.type, project.projectType),
-      });
+      return { status: 409 as const, error: duplicateUnitNumberError(location.type, project.projectType) };
     }
 
     const {
@@ -353,12 +380,11 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
       number,
       area,
       price,
-      status,
       customFields,
     } = data;
     const registrationDate = parseRegistrationDate(data.registrationDate);
     if (registrationDate === undefined) {
-      return res.status(400).json({ success: false, error: 'Registration date is not a valid date' });
+      return { status: 400 as const, error: 'Registration date is not a valid date' };
     }
     const relationMessage = await relationError(tenantId, {
       ownerId: blankToNull(data.ownerId),
@@ -367,7 +393,7 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
       opportunityLeadId: blankToNull(data.opportunityLeadId),
     });
     if (relationMessage) {
-      return res.status(400).json({ success: false, error: relationMessage });
+      return { status: 400 as const, error: relationMessage };
     }
 
     const unitCode = await nextUnitCode(tenantId);
@@ -393,7 +419,7 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
       registrationDate,
       area: area ?? null,
       areaField: data.areaField ?? null,
-      status: status || 'AVAILABLE',
+      status,
       unitCode,
       number,
       type: location.type,
@@ -413,7 +439,7 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
           createdById: userId,
           updatedById: userId,
           ...(area !== undefined ? { area } : {}),
-          ...(status ? { status } : {}),
+          status,
           customFields: { ...(customFields || {}), ...tags },
           ...(data.allowedDiscount !== undefined ? { allowedDiscount: blankToNull(data.allowedDiscount) } : {}),
           ...(data.buildupArea !== undefined ? { buildupArea: data.buildupArea } : {}),
@@ -443,7 +469,14 @@ router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequ
 
     await auditLog(tenantId, userId, 'CREATE', 'Unit', unit.id, null, { number: data.number, projectId: data.projectId, price: data.price });
 
-    res.status(201).json({ success: true, data: unit });
+    return { status: 201 as const, data: unit };
+}
+
+router.post('/', authenticate, authorize('Unit', 'create'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await createUnitRecord(req.user!.tenantId, req.user!.id, req.body);
+    if (result.status !== 201) return res.status(result.status).json({ success: false, error: result.error });
+    res.status(201).json({ success: true, data: result.data });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ success: false, error: 'Validation failed', details: error.errors });
@@ -461,6 +494,20 @@ export async function updateUnitRecord(tenantId: string, userId: string, id: str
     const existing = await prisma.unit.findFirst({ where: { id, tenantId } });
     if (!existing) {
       return { status: 404 as const, error: 'Unit not found' };
+    }
+    if (existing.status === 'REGISTERED' && (data.status !== undefined || data.registrationDate !== undefined)) {
+      return { status: 409 as const, error: 'Registration status and date are controlled by booking registration' };
+    }
+    if (data.type !== undefined && data.type !== existing.type) {
+      const typeError = await validateUnitPicklistValue(tenantId, UNIT_TYPE_PICKLIST_FIELD, data.type);
+      if (typeError) return { status: 400 as const, error: typeError };
+    }
+    if (data.status !== undefined && data.status !== existing.status) {
+      if (data.status === 'REGISTERED') {
+        return { status: 409 as const, error: 'Registration status is controlled by booking registration' };
+      }
+      const statusError = await validateUnitPicklistValue(tenantId, UNIT_STATUS_PICKLIST_FIELD, data.status);
+      if (statusError) return { status: 400 as const, error: statusError };
     }
 
     const registrationDate = data.registrationDate !== undefined ? parseRegistrationDate(data.registrationDate) : undefined;
@@ -620,6 +667,16 @@ router.patch('/:id/status', authenticate, authorize('Unit', 'edit'), async (req:
     const existing = await prisma.unit.findFirst({ where: { id, tenantId } });
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Unit not found' });
+    }
+    if (existing.status === 'REGISTERED') {
+      return res.status(409).json({ success: false, error: 'Registration status is controlled by booking registration' });
+    }
+    if (status === 'REGISTERED') {
+      return res.status(409).json({ success: false, error: 'Registration status is controlled by booking registration' });
+    }
+    const statusError = await validateUnitPicklistValue(tenantId, UNIT_STATUS_PICKLIST_FIELD, status);
+    if (statusError) {
+      return res.status(400).json({ success: false, error: statusError });
     }
 
     const unit = await prisma.$transaction(async (tx) => {

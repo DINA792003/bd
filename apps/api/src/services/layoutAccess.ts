@@ -4,6 +4,7 @@ import {
   isVersion2Layout,
   layoutFieldRules,
   parseLayoutDocument,
+  placedFieldNames,
   validateLayoutDocument,
   type LayoutFieldRef,
 } from '@dct-crm/shared';
@@ -33,11 +34,14 @@ export async function layoutFieldCatalog(tenantId: string, objectId: string, obj
   }));
 }
 
-export async function validateIncomingSections(tenantId: string, objectId: string, objectName: string, sections: unknown) {
+export async function validateIncomingSections(tenantId: string, objectId: string, objectName: string, sections: unknown, existingSections?: unknown) {
   const parsed = typeof sections === 'string' ? JSON.parse(sections) : sections;
   if (!isVersion2Layout(parsed)) return null;
   const fields = await layoutFieldCatalog(tenantId, objectId, objectName);
-  return validateLayoutDocument(parseLayoutDocument(parsed, objectName), fields, objectName);
+  const existingFieldNames = existingSections === undefined
+    ? new Set<string>()
+    : placedFieldNames(parseLayoutDocument(existingSections, objectName));
+  return validateLayoutDocument(parseLayoutDocument(parsed, objectName), fields, objectName, existingFieldNames);
 }
 
 export async function writeLayoutAudit(

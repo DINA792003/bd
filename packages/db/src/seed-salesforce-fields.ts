@@ -411,8 +411,9 @@ async function seedTaskFields(tx: Prisma.TransactionClient, tenantId: string, cr
       visible: true,
       editable: !readOnlyFields.has(field.apiName),
       isSystemField: readOnlyFields.has(field.apiName),
-      isCustomField: false,
-      isStandardField: true,
+      isCustomField: !readOnlyFields.has(field.apiName),
+      isStandardField: readOnlyFields.has(field.apiName),
+      isNativeField: !readOnlyFields.has(field.apiName),
       searchable: false,
       sortable: false,
       filterable: false,
@@ -502,15 +503,20 @@ async function seedCallDetailFields(tx: Prisma.TransactionClient, tenantId: stri
     editable?: boolean;
     required?: boolean;
   }> = [
+    { name: 'id', label: 'Record ID', fieldType: 'text', isSystemField: true, editable: false },
+    { name: 'tenantId', label: 'Tenant ID', fieldType: 'text', isSystemField: true, editable: false },
     { name: 'name', label: 'Call Details Name', fieldType: 'autoNumber', isSystemField: true, editable: false },
     { name: 'callFrom', label: 'Call From', fieldType: 'text' },
     { name: 'callId', label: 'Call ID', fieldType: 'text', isSystemField: true, editable: false },
     { name: 'callTo', label: 'Call To', fieldType: 'text' },
     { name: 'callType', label: 'Call Type', fieldType: 'picklist', required: true },
+    { name: 'answeredAt', label: 'Answered At', fieldType: 'dateTime', isSystemField: true, editable: false },
     { name: 'caseId', label: 'Case', fieldType: 'lookup', lookupObject: 'Lead' },
     { name: 'createdById', label: 'Created By', fieldType: 'lookup', lookupObject: 'User', isSystemField: true, editable: false },
+    { name: 'createdAt', label: 'Created At', fieldType: 'dateTime', isSystemField: true, editable: false },
     { name: 'duration', label: 'Duration', fieldType: 'number', isSystemField: true, editable: false },
     { name: 'endAt', label: 'End Time', fieldType: 'dateTime', required: true },
+    { name: 'disposition', label: 'Disposition', fieldType: 'text' },
     { name: 'executiveContactNo', label: 'Executive Contact No', fieldType: 'text' },
     { name: 'landingNumber', label: 'Landing Number', fieldType: 'text' },
     { name: 'lastModifiedById', label: 'Last Modified By', fieldType: 'lookup', lookupObject: 'User', isSystemField: true, editable: false },
@@ -518,10 +524,14 @@ async function seedCallDetailFields(tx: Prisma.TransactionClient, tenantId: stri
     { name: 'ownerId', label: 'Owner', fieldType: 'lookup', lookupObject: 'User' },
     { name: 'parentId', label: 'Parent ID', fieldType: 'text' },
     { name: 'parentUrl', label: 'Parent URL', fieldType: 'url' },
+    { name: 'providerCallId', label: 'Provider Call ID', fieldType: 'text', isSystemField: true, editable: false },
+    { name: 'providerResponse', label: 'Provider Response', fieldType: 'longText', isSystemField: true, editable: false },
     { name: 'recordingFile', label: 'Recording File', fieldType: 'url' },
+    { name: 'source', label: 'Call Source', fieldType: 'text', isSystemField: true, editable: false },
     { name: 'startAt', label: 'Start Time', fieldType: 'dateTime', required: true },
     { name: 'status', label: 'Status', fieldType: 'picklist' },
     { name: 'notes', label: 'Notes', fieldType: 'longText' },
+    { name: 'updatedAt', label: 'Last Updated At', fieldType: 'dateTime', isSystemField: true, editable: false },
   ];
   await tx.fieldDefinition.createMany({
     data: fields.map((field, displayOrder) => ({
@@ -538,10 +548,15 @@ async function seedCallDetailFields(tx: Prisma.TransactionClient, tenantId: stri
       isSystemField: field.isSystemField ?? false,
       isCustomField: false,
       isStandardField: true,
+      isNativeField: true,
       displayOrder,
       createdBy,
     })),
     skipDuplicates: true,
+  });
+  await tx.fieldDefinition.updateMany({
+    where: { tenantId, objectId: object.id, name: { in: fields.map(({ name }) => name) } },
+    data: { isCustomField: false, isStandardField: true, isNativeField: true },
   });
 
   for (const [fieldName, options] of Object.entries({
@@ -561,7 +576,7 @@ async function seedCallDetailFields(tx: Prisma.TransactionClient, tenantId: stri
           fieldId: field.id,
           label: value.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (letter: string) => letter.toUpperCase()),
           value,
-          isDefault: displayOrder === 0,
+          isDefault: fieldName === 'callType' ? value === 'OUTBOUND' : displayOrder === 0,
           displayOrder,
         },
         update: {},
@@ -570,9 +585,10 @@ async function seedCallDetailFields(tx: Prisma.TransactionClient, tenantId: stri
   }
 
   const sections = [
-    { name: 'Call Information', fields: ['name', 'callFrom', 'callId', 'callTo', 'callType', 'duration', 'startAt', 'endAt', 'status'] },
+    { name: 'Call Information', fields: ['name', 'callFrom', 'callId', 'callTo', 'callType', 'answeredAt', 'duration', 'startAt', 'endAt', 'status', 'disposition'] },
     { name: 'Related Records', fields: ['caseId', 'createdById', 'lastModifiedById', 'leadId', 'ownerId', 'parentId', 'parentUrl'] },
     { name: 'Details', fields: ['executiveContactNo', 'landingNumber', 'recordingFile', 'notes'] },
+    { name: 'System Information', fields: ['id', 'tenantId', 'createdAt', 'updatedAt', 'providerCallId', 'providerResponse', 'source'] },
   ];
   const existingLayout = await tx.pageLayout.findUnique({
     where: { objectId_name: { objectId: object.id, name: 'Default Layout' } },

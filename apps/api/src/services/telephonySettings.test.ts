@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTelephonySettings, listRecentDialpadCalls, saveTelephonySettings, telephonySettingsSchema } from './telephonySettings';
 
 const database = vi.hoisted(() => ({
   findUnique: vi.fn(),
@@ -19,7 +20,6 @@ vi.mock('@dct-crm/db', () => ({
 
 vi.mock('../middleware/audit', () => ({ auditLog: database.auditLog }));
 
-import { getTelephonySettings, listRecentDialpadCalls, saveTelephonySettings, telephonySettingsSchema } from './telephonySettings';
 
 const legacySecrets = {
   clickToCallUrl: 'https://bizcall.cxteletech.com/api/integration/click2call',

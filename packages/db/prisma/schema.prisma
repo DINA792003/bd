@@ -131,6 +131,8 @@ model User {
   phone                String?
   avatar               String?
   isActive             Boolean   @default(true)
+  /// Salesforce User.Files_Allotted_to_CRM__c (Flow Active_Booking_Count_for_CRM_User)
+  filesAllottedToCrm   Int       @default(0)
   isSuperAdmin         Boolean   @default(false)
   profileId            String?
   profile              Profile?  @relation(fields: [profileId], references: [id])
@@ -1225,6 +1227,9 @@ model PaymentPlanTemplate {
   tenant                 Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   name                   String                      @db.VarChar(120)
   description            String?                     @db.VarChar(500)
+  bookingAdvanceAmount   Decimal?                    @db.Decimal(18, 2)
+  corpusFundAmount       Decimal?                    @db.Decimal(18, 2)
+  corpusFundGstApplicable Boolean                    @default(false)
   isActive               Boolean                     @default(false)
   isDefault              Boolean                     @default(false)
   availableInQuotations  Boolean                     @default(true)
@@ -1246,9 +1251,11 @@ model PaymentPlanMilestone {
   position    Int
   name        String              @db.VarChar(120)
   percentage  Decimal             @db.Decimal(5, 2)
-  dueDays     Int                 @default(0)
+  dueDays     Int?                @default(0)
+  dueText     String?             @db.VarChar(300)
   description String?             @db.VarChar(300)
   raiseDemandEnabled Boolean       @default(false)
+  corpusFundAtHandover Boolean     @default(false)
 
   @@unique([planId, position])
   @@unique([planId, name])
@@ -1285,6 +1292,33 @@ model Quotation {
   gstPercent      Float           @default(0)
   gstAmount       Float           @default(0)
   totalPrice      Float
+  corpusFundAmount     Float?
+  villaType              String?
+  facing                 String?
+  villaLandArea          Float?
+  commonLandArea         Float?
+  totalVillaLandArea     Float?
+  landRate               Float?
+  landDiscountPerSqFt    Float?
+  originalLandCost       Float?
+  landDiscountAmount     Float?
+  finalLandRate          Float?
+  finalLandCost          Float?
+  villaBuildupArea       Float?
+  commonBuildupArea      Float?
+  totalVillaSaleableArea Float?
+  buildupRate            Float?
+  buildupDiscountPerSqFt Float?
+  plcPerSqFt             Float?
+  originalBuildupCost    Float?
+  buildupDiscountAmount  Float?
+  totalPlcAmount         Float?
+  finalBuildupRate       Float?
+  finalBuildupCost       Float?
+  carpetArea             Float?
+  originalVillaCost      Float?
+  totalDiscountAmount    Float?
+  finalVillaAmount       Float?
   paymentPlanName String
   paymentPlan     Json
   paymentPlanTemplateId String?
@@ -1309,6 +1343,8 @@ enum BookingStage {
   WELCOME_MAIL_RECEIPT_SENT
   PARENT_DOCUMENT_SENT
   QUERIES
+  BLOCKED
+  REGISTERED
   CANCELLED
 }
 
@@ -1322,6 +1358,11 @@ enum BookingStatus {
 enum ReceiptKind {
   MIS_SUBMISSION
   CRM_PAYMENT
+}
+
+enum ReceiptPurpose {
+  GENERAL
+  BOOKING_ADVANCE
 }
 
 enum ReceiptApprovalStatus {
@@ -1428,6 +1469,7 @@ model Receipt {
   receiptDate         DateTime
   receivedFrom        String
   amount              Float
+  purpose             ReceiptPurpose        @default(GENERAL)
   installmentIndex    Int?
   paymentMode         String
   transactionId       String?
@@ -1579,15 +1621,6 @@ model SiteVisit {
 // PROJECTS & UNITS
 // ============================================
 
-enum UnitStatus {
-  AVAILABLE
-  RESERVED
-  BOOKED
-  HOLD
-  SOLD
-  BLOCKED
-}
-
 model Project {
   id                  String    @id @default(cuid())
   tenantId            String
@@ -1620,6 +1653,7 @@ model Project {
   leads      Lead[]
   siteVisits SiteVisit[]
   enquiries  Enquiry[]
+  taskLinks  ActivityTaskLink[]
   rrQueues   RRQueue[]       @relation("RRQueueProject")
 
   @@unique([tenantId, name])
@@ -1648,7 +1682,7 @@ model Unit {
   nonPlc               String?    @db.VarChar(255)
   gst                  Float      @default(0)
   registrationDate     DateTime?
-  status               UnitStatus @default(AVAILABLE)
+  status               String
   ownerId              String?
   owner                User?      @relation("UnitOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   createdById          String?
@@ -1662,12 +1696,52 @@ model Unit {
   opportunityLeadId    String?
   opportunityLead      Lead?      @relation("UnitOpportunity", fields: [opportunityLeadId], references: [id], onDelete: SetNull)
   customFields         Json?
+  approvedQuotationPricing Json?
+  approvedQuotationId String?
+  approvedQuotationNumber String?
+  approvedQuotationApprovedAt DateTime?
+  approvedQuotationArea Float?
+  approvedQuotationVillaType String?
+  approvedQuotationFacing String?
+  approvedQuotationVillaLandArea Float?
+  approvedQuotationCommonLandArea Float?
+  approvedQuotationTotalVillaLandArea Float?
+  approvedQuotationLandRate Float?
+  approvedQuotationLandDiscountPerSqFt Float?
+  approvedQuotationOriginalLandCost Float?
+  approvedQuotationLandDiscountAmount Float?
+  approvedQuotationFinalLandRate Float?
+  approvedQuotationFinalLandCost Float?
+  approvedQuotationVillaBuildupArea Float?
+  approvedQuotationCommonBuildupArea Float?
+  approvedQuotationTotalVillaSaleableArea Float?
+  approvedQuotationBuildupRate Float?
+  approvedQuotationBuildupDiscountPerSqFt Float?
+  approvedQuotationPlcPerSqFt Float?
+  approvedQuotationOriginalBuildupCost Float?
+  approvedQuotationBuildupDiscountAmount Float?
+  approvedQuotationTotalPlcAmount Float?
+  approvedQuotationFinalBuildupRate Float?
+  approvedQuotationFinalBuildupCost Float?
+  approvedQuotationCarpetArea Float?
+  approvedQuotationOriginalVillaCost Float?
+  approvedQuotationTotalDiscountAmount Float?
+  approvedQuotationFinalVillaAmount Float?
+  approvedQuotationPricePerSqFt Float?
+  approvedQuotationBasePrice Float?
+  approvedQuotationPlcAmount Float?
+  approvedQuotationDiscountAmount Float?
+  approvedQuotationGstPercent Float?
+  approvedQuotationGstAmount Float?
+  approvedQuotationTotalPrice Float?
+  approvedQuotationCorpusFundAmount Float?
   createdAt            DateTime   @default(now())
   updatedAt            DateTime   @updatedAt
 
   layoutShapes ProjectLayoutShape[]
   quotations   Quotation[]
   bookings     Booking[]
+  taskLinks    ActivityTaskLink[]
 
   @@unique([tenantId, projectId, block, floor, number], map: "Unit_location_number_key")
   @@unique([tenantId, unitCode])
@@ -1756,6 +1830,9 @@ model FollowUp {
   status              String    @default("SCHEDULED")
   awaitedFollowUp     Boolean   @default(false)
   isSystemCancelled   Boolean   @default(false)
+  /// Salesforce Owner_s_TL__c / Owner_s_Manager__c: set when the follow-up is completed (owner's role hierarchy)
+  ownersTlId          String?
+  ownersManagerId     String?
   testCheckbox        Boolean   @default(false)
   sourceTaskId        String?
   createdAt           DateTime  @default(now())
@@ -1834,6 +1911,7 @@ model Activity {
   notes       String?
   createdAt   DateTime         @default(now())
   updatedAt   DateTime         @updatedAt
+  taskLink    ActivityTaskLink?
 
   @@index([tenantId])
   @@index([tenantId, userId])
@@ -1842,6 +1920,20 @@ model Activity {
   @@index([bookingId])
   @@index([leadId])
   @@index([siteVisitId])
+}
+
+model ActivityTaskLink {
+  activityId String   @id
+  activity   Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  tenantId   String
+  projectId  String?
+  project    Project? @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  unitId     String?
+  unit       Unit?    @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([projectId])
+  @@index([unitId])
 }
 
 model CallDetail {
@@ -1873,6 +1965,11 @@ model CallDetail {
   startAt            DateTime
   answeredAt         DateTime?
   status             String    @default("COMPLETED") @db.VarChar(50)
+  /// Salesforce Call_Detail__c.Owner_s_TL__c / Owner_s_Manager__c / Inbound_Call_Type__c / Is_Called_Back__c (CallDetailTriggerHandler)
+  ownersTlId         String?
+  ownersManagerId    String?
+  inboundCallType    String?   @db.VarChar(50)
+  isCalledBack       Boolean   @default(false)
   notes              String?
   disposition        String?   @db.VarChar(120)
   source             String?   @db.VarChar(40)
@@ -2338,6 +2435,7 @@ model FieldDefinition {
   isSystemField   Boolean @default(false)
   isCustomField   Boolean @default(true)
   isStandardField Boolean @default(false)
+  isNativeField   Boolean @default(false)
 
   displayOrder Int @default(0)
 
@@ -2582,6 +2680,8 @@ model RRQueueMember {
   currentLeadCount                Int       @default(0)
   userType                        String
   isAvailable                     Boolean   @default(true)
+  /// Salesforce User.Shift_Time__c; scheduled Flows switch isAvailable off at the shift end
+  shiftTime                       String?   @db.VarChar(50)
   isWorking                       Boolean   @default(true)
   weekOff                         Boolean   @default(false)
   lastAssignedAt                  DateTime?

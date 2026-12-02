@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_COMPANY_API_SCOPES, backfillPendingApiKeys, issueDefaultApiKey } from './apiKeys';
 
 const database = vi.hoisted(() => ({
   tenantFindMany: vi.fn(),
@@ -18,7 +19,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { DEFAULT_COMPANY_API_SCOPES, backfillPendingApiKeys, issueDefaultApiKey } from './apiKeys';
 
 describe('default company API key', () => {
   beforeEach(() => {

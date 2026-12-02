@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deleteFile, getProjectLayoutPath } from '../services/fileUpload';
+import projectLayoutsRouter from './projectLayouts';
 
 const database = vi.hoisted(() => ({
   isSuperAdmin: false,
@@ -67,7 +68,6 @@ vi.mock('../middleware/auth', () => ({
 
 vi.mock('../middleware/audit', () => ({ auditLog: vi.fn() }));
 
-import projectLayoutsRouter from './projectLayouts';
 
 const servers: Server[] = [];
 

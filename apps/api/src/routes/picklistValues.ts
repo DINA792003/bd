@@ -3,6 +3,7 @@ import { prisma } from '@dct-crm/db';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/permissions';
 import { invalidateCache } from '../services/metadata';
+import { canConfigureNativePicklist } from '@dct-crm/shared';
 
 const router = Router();
 router.use(authenticate);
@@ -43,6 +44,9 @@ router.post('/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE'), async (
 
     if (field.fieldType !== 'picklist' && field.fieldType !== 'multiPicklist') {
       return res.status(400).json({ success: false, error: 'Picklist values can only be added to picklist or multi-picklist fields' });
+    }
+    if ((field.isNativeField || field.isStandardField) && !canConfigureNativePicklist(field.object.name, field)) {
+      return res.status(400).json({ success: false, error: 'Workflow field choices cannot be modified' });
     }
 
     const { label, value, isDefault, displayOrder } = req.body;
@@ -99,6 +103,9 @@ router.put('/:fieldId/:valueId', requirePermission('PROFILE_PERMISSION_MANAGE'),
     if (!field || field.object.tenantId !== req.tenantId) {
       return res.status(404).json({ success: false, error: 'Field not found' });
     }
+    if ((field.isNativeField || field.isStandardField) && !canConfigureNativePicklist(field.object.name, field)) {
+      return res.status(400).json({ success: false, error: 'Workflow field choices cannot be modified' });
+    }
 
     const existing = await prisma.picklistValue.findFirst({
       where: { id: req.params.valueId, fieldId: req.params.fieldId },
@@ -108,6 +115,15 @@ router.put('/:fieldId/:valueId', requirePermission('PROFILE_PERMISSION_MANAGE'),
     }
 
     const { label, value, isActive, isDefault, displayOrder } = req.body;
+
+    if (isActive === false && existing.isActive) {
+      const activeCount = await prisma.picklistValue.count({
+        where: { fieldId: req.params.fieldId, isActive: true },
+      });
+      if (activeCount <= 1) {
+        return res.status(400).json({ success: false, error: 'A picklist must retain at least one active value' });
+      }
+    }
 
     if (isDefault) {
       await prisma.picklistValue.updateMany({
@@ -126,6 +142,17 @@ router.put('/:fieldId/:valueId', requirePermission('PROFILE_PERMISSION_MANAGE'),
         ...(displayOrder !== undefined && { displayOrder }),
       },
     });
+    if (isDefault === true) {
+      await prisma.fieldDefinition.updateMany({
+        where: { id: field.id },
+        data: { defaultValue: updated.value },
+      });
+    } else if (isActive === false && existing.isDefault) {
+      await prisma.fieldDefinition.updateMany({
+        where: { id: field.id, defaultValue: existing.value },
+        data: { defaultValue: null },
+      });
+    }
 
     invalidateCache(req.tenantId!, field.object.name);
     res.json({ success: true, data: updated });
@@ -144,6 +171,9 @@ router.delete('/:fieldId/:valueId', requirePermission('PROFILE_PERMISSION_MANAGE
     if (!field || field.object.tenantId !== req.tenantId) {
       return res.status(404).json({ success: false, error: 'Field not found' });
     }
+    if ((field.isNativeField || field.isStandardField) && !canConfigureNativePicklist(field.object.name, field)) {
+      return res.status(400).json({ success: false, error: 'Workflow field choices cannot be modified' });
+    }
 
     const existing = await prisma.picklistValue.findFirst({
       where: { id: req.params.valueId, fieldId: req.params.fieldId },
@@ -152,7 +182,23 @@ router.delete('/:fieldId/:valueId', requirePermission('PROFILE_PERMISSION_MANAGE
       return res.status(404).json({ success: false, error: 'Picklist value not found' });
     }
 
-    await prisma.picklistValue.delete({ where: { id: req.params.valueId } });
+    if (existing.isActive) {
+      const activeCount = await prisma.picklistValue.count({
+        where: { fieldId: req.params.fieldId, isActive: true },
+      });
+      if (activeCount <= 1) {
+        return res.status(400).json({ success: false, error: 'A picklist must retain at least one active value' });
+      }
+    }
+    await prisma.$transaction(async (transaction) => {
+      await transaction.picklistValue.delete({ where: { id: req.params.valueId } });
+      if (existing.isDefault) {
+        await transaction.fieldDefinition.updateMany({
+          where: { id: field.id, defaultValue: existing.value },
+          data: { defaultValue: null },
+        });
+      }
+    });
 
     invalidateCache(req.tenantId!, field.object.name);
     res.json({ success: true, message: 'Picklist value deleted successfully' });

@@ -10,6 +10,7 @@ import { normalizeLeadPhone } from '../services/leadDuplicateDetection';
 import { applyCallLogStatusRule } from '../services/callLogStatus';
 import { appendLeadProcessNote } from '../services/leadNotes';
 import { buildDialpadUrl } from '../services/telephonyUrl';
+import { applyCallDetailAfterSaveRules, callDetailUpdateData } from '../services/salesforceCallDetailRules';
 
 const router = Router();
 router.use(authenticate);
@@ -255,6 +256,8 @@ router.post('/dialpad-call-started', async (req: AuthRequest, res: Response) => 
         },
         select: { id: true },
       });
+      // Salesforce CallDetailTriggerHandler.handleAfterInsert: Lead call counts and call TAT fields
+      await applyCallDetailAfterSaveRules(tx, { tenantId: req.tenantId!, leadId: lead.id, callType: 'OUTBOUND', status: 'Initiated' }, 'insert');
       await tx.auditLog.create({
         data: {
           tenantId: req.tenantId!,
@@ -416,9 +419,23 @@ router.post('/dialpad-event', async (req: AuthRequest, res: Response) => {
           shouldAudit = true;
         }
       }
+      if (Object.keys(update).length > 2) {
+        // Salesforce CallDetailTriggerHandler.handleBeforeUpdate (inbound call type / Owner's TL / Manager)
+        Object.assign(update, await callDetailUpdateData(tx, {
+          tenantId: req.tenantId!,
+          callType: existing.callType,
+          leadId: existing.leadId,
+          ownerId: existing.ownerId,
+          inboundCallType: existing.inboundCallType,
+        }));
+      }
       const updated = Object.keys(update).length > 2
         ? await tx.callDetail.update({ where: { id: existing.id }, data: update })
         : existing;
+      if (updated !== existing) {
+        // Salesforce CallDetailTriggerHandler.handleAfterUpdate: Called Back on missed calls, Lead call TAT fields
+        await applyCallDetailAfterSaveRules(tx, { tenantId: req.tenantId!, leadId: updated.leadId, callType: updated.callType, status: updated.status }, 'update');
+      }
 
       if (shouldAudit) {
         const auditFields: Prisma.InputJsonObject = {

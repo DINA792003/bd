@@ -45,6 +45,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   const hasHeaderRowRef = useRef(true);
   const parseRequestRef = useRef(0);
   const [columnMappings, setColumnMappings] = useState<Record<number, string>>({});
+  const [confirmClears, setConfirmClears] = useState(false);
   const [csvError, setCsvError] = useState("");
   const [importFeedback, setImportFeedback] = useState<ImportFeedback | null>(null);
   const [importJobSummary, setImportJobSummary] = useState<{
@@ -65,6 +66,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     index: number;
     status: "queued" | "processing" | "success" | "failed" | "cancelled";
     error?: string;
+    warning?: string;
     safeToRetry?: boolean;
     id?: string;
     action?: string;
@@ -122,6 +124,10 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     return counts;
   }, { queued: 0, processing: 0, success: 0, failed: 0, cancelled: 0 }), [importRows]);
   const validObject = objects.some((object) => object.name.toLowerCase() === objectName.trim().toLowerCase());
+  const isCustomObject = objects.some((object) => object.name.toLowerCase() === objectName.trim().toLowerCase() && object.objectType === "custom");
+  const hasClears = action === "update" && (isCustomObject || objectName.trim().toLowerCase() === "lead") && Object.entries(columnMappings).some(([column, field]) =>
+    field && field !== "id" && !field.startsWith("_") && csvDataRows.some((row) => row[Number(column)] === ""));
+  useEffect(() => setConfirmClears(false), [csv, columnMappings, objectName, action, hasHeaderRow]);
   const parseCsvInput = (content: string) => {
     const requestId = ++parseRequestRef.current;
     setImportRows([]);
@@ -186,38 +192,63 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     setFieldsLoading(true);
     setFields([]);
     setSelectedFields([]);
-    objectDefinitionApi.fields(knownObject.name).then((response) => {
+    const userInsert = action === "insert" && knownObject.objectType !== "custom" && knownObject.name.toLowerCase() === "user";
+    const siteVisitInsert = action === "insert" && knownObject.objectType !== "custom" && knownObject.name.toLowerCase() === "sitevisit";
+    const callDetailInsert = mode !== "export" && action === "insert" && knownObject.objectType !== "custom" && knownObject.name.toLowerCase() === "calldetail";
+    const taskInsert = action === "insert" && knownObject.objectType !== "custom" && knownObject.name.toLowerCase() === "task";
+    const taskOperation = knownObject.objectType !== "custom" && knownObject.name.toLowerCase() === "task";
+    objectDefinitionApi.fields(knownObject.name, userInsert ? { includeSystem: true } : callDetailInsert ? { includeSystem: true, importFields: true } : siteVisitInsert || taskOperation ? { importFields: true } : undefined).then((response) => {
       if (!active) return;
-      const available = (response.data.data || []).filter((field: { name: string; label: string; required?: boolean; isActive?: boolean; isSystemField?: boolean }) =>
-        field.isActive !== false && field.isSystemField !== true
-        && !(action === "update" && objectName.trim().toLowerCase() === "enquiry" && field.name === "attributes"));
-      if (action === "update" && (["project", "unit", "user", "followup", "sitevisit", "activity", "task", "calldetail", "enquiry"].includes(objectName.trim().toLowerCase()) || objects.some((object) => object.name.toLowerCase() === objectName.trim().toLowerCase() && object.objectType === "custom"))) {
+      const userInsertFields = ["email", "firstName", "lastName", "phone", "profileId", "roleId"];
+      const followUpInsertFields = ["title", "description", "dueDate", "leadId", "enquiryId", "bookingId", "ownerId", "assignedToId", "subject", "comments", "previousDisposition", "cancelledReason", "status", "awaitedFollowUp", "isSystemCancelled", "testCheckbox"];
+      const siteVisitInsertFields = ["leadId", "projectId", "scheduledAt", "notes", "assigneeId", "status", "feedback", "rating", "visitType", "transportRequired"];
+      const callDetailInsertFields = ["leadId", "caseId", "ownerId", "callType", "callFrom", "callTo", "startAt", "endAt", "executiveContactNo", "landingNumber", "parentId", "parentUrl", "recordingFile", "status", "notes"];
+      const taskInsertFields = ["sf_Subject", "sf_Description", "sf_ActivityDate", "sf_Status", "sf_Priority", "sf_OwnerId", "sf_WhoId", "sf_WhatId"];
+      const available = (response.data.data || []).filter((field: { name: string; label: string; required?: boolean; isActive?: boolean; isSystemField?: boolean; siteVisitImportable?: boolean; editable?: boolean }) =>
+        field.isActive !== false && (field.isSystemField !== true || (userInsert && ["email", "profileId"].includes(field.name)) || (callDetailInsert && field.name === "leadId"))
+        && (!userInsert || userInsertFields.includes(field.name))
+        && !(action === "insert" && objectName.trim().toLowerCase() === "followup" && !followUpInsertFields.includes(field.name))
+        && (!siteVisitInsert || siteVisitInsertFields.includes(field.name) || field.siteVisitImportable === true)
+        && (!callDetailInsert || callDetailInsertFields.includes(field.name))
+        && (!taskOperation || taskInsertFields.includes(field.name))
+        && !(taskOperation && mode !== "export" && action === "update" && field.editable === false)
+        && !(action === "update" && objectName.trim().toLowerCase() === "enquiry" && field.name === "attributes")
+        && !(action === "update" && objectName.trim().toLowerCase() === "lead" && ["ownerId", "projectId", "score", "statusId", "originalSubmissionId", "secondaryPhone", "tertiaryPhone", "secondaryCountryCode", "tertiaryCountryCode", "leadInterest", "firstCampaign", "lastCampaign"].includes(field.name)));
+      if (mode === "export" && taskOperation) {
+        for (let index = 0; index < available.length; index += 1) {
+          available[index] = { ...available[index], required: false };
+        }
+      }
+      if (mode === "export" && taskInsert && !available.some((field: { name: string }) => field.name === "id")) {
+        available.push({ name: "id", label: "Record ID", fieldType: "text", required: false });
+      }
+      if (action === "update" && (["lead", "project", "unit", "user", "followup", "sitevisit", "activity", "task", "calldetail", "enquiry"].includes(objectName.trim().toLowerCase()) || objects.some((object) => object.name.toLowerCase() === objectName.trim().toLowerCase() && object.objectType === "custom"))) {
         const idIndex = available.findIndex((field: { name: string }) => field.name === "id");
         if (idIndex < 0) available.push({ name: "id", label: "Record ID", fieldType: "text", required: true });
         else available[idIndex] = { ...available[idIndex], required: true };
       }
-      if (action === "update" && objectName.trim().toLowerCase() === "activity") {
+      if (objectName.trim().toLowerCase() === "activity" && (action === "update" || available.length === 0)) {
         const activityFields = [
           ["type", "Activity Type"], ["subject", "Subject"], ["description", "Description"],
-          ["leadId", "Lead ID"], ["siteVisitId", "Site Visit ID"], ["assignedToId", "Assigned User ID"],
+          ["leadId", "Lead ID"], ["customerId", "Customer ID"], ["siteVisitId", "Site Visit ID"], ["assignedToId", "Assigned User ID"],
           ["status", "Status"], ["priority", "Priority"], ["location", "Location"],
           ["meetingUrl", "Meeting URL"], ["notes", "Notes"], ["dueDate", "Due Date"],
           ["startAt", "Start Date/Time"], ["endAt", "End Date/Time"], ["reminderAt", "Reminder Date/Time"],
         ] as const;
         const known = new Set(available.map((field: { name: string }) => field.name));
         for (const [name, label] of activityFields) {
-          if (!known.has(name)) available.push({ name, label, fieldType: "text", required: false });
+          if (!known.has(name)) available.push({ name, label, fieldType: "text", required: action === "insert" && (name === "type" || name === "subject") });
         }
       }
       if (objectName.trim().toLowerCase() === "lead") {
         if (!available.some((field: { name: string }) => field.name === "status")) {
           available.push({ name: "status", label: "Lead Status", fieldType: "text", required: false });
         }
-        if (!available.some((field: { name: string }) => field.name === "ownerId")) {
+        if (action === "insert" && !available.some((field: { name: string }) => field.name === "ownerId")) {
           available.push({ name: "ownerId", label: "Owner (user ID or email)", fieldType: "text", required: false });
         }
       }
-      if (objectName.trim().toLowerCase() === "lead" && !available.some((field: { name: string }) => field.name === "originalSubmissionId")) {
+      if (action === "insert" && objectName.trim().toLowerCase() === "lead" && !available.some((field: { name: string }) => field.name === "originalSubmissionId")) {
         available.push({
           name: "originalSubmissionId",
           label: "Original Submission ID (Enquiry source-system key)",
@@ -234,7 +265,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
       toast({ title: "Unable to load fields", description: error?.response?.data?.error || "Try again.", variant: "destructive" as any });
     }).finally(() => { if (active) setFieldsLoading(false); });
     return () => { active = false; };
-  }, [action, objectName, objects, toast]);
+  }, [action, mode, objectName, objects, toast]);
 
   useEffect(() => {
     setColumnMappings(suggestCsvFieldMappings(csvColumns, fields));
@@ -295,6 +326,14 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
       toast({ title: "Invalid field mapping", description: mappingError instanceof Error ? mappingError.message : "Check your CSV field mappings.", variant: "destructive" as any });
       return;
     }
+    if (action === "update" && objectName.trim().toLowerCase() === "lead") {
+      const idColumn = mappedRows[0].indexOf("id");
+      const ids = mappedRows.slice(1).map((row) => row[idColumn]?.trim()).filter(Boolean);
+      if (new Set(ids).size !== ids.length) {
+        toast({ title: "Duplicate Lead IDs", description: "Each Lead record ID must appear only once in an update file.", variant: "destructive" });
+        return;
+      }
+    }
     const submittedRows = csvDataRows.map((row) => [...row]);
     const submittedHeaders = [...csvColumns];
     const submittedHasHeaderRow = hasHeaderRow;
@@ -342,7 +381,8 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
         error?: string;
       }>(batches.length);
       let nextBatch = 0;
-      const workers = Array.from({ length: Math.min(threads, batches.length) }, async () => {
+      const workerCount = action === "insert" && ["unit", "user"].includes(objectName.trim().toLowerCase()) ? 1 : threads;
+      const workers = Array.from({ length: Math.min(workerCount, batches.length) }, async () => {
         while (true) {
           if (cancelQueuedRef.current) return;
           const batchIndex = nextBatch;
@@ -449,16 +489,6 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   const activeSelectedFields = mappedFields;
   const missingRequiredFields = (action === "update" ? requiredFields.filter((field) => field.name === "id") : requiredFields)
     .filter((field) => !activeSelectedFields.includes(field.name));
-  if (action === "update" && objectName.trim().toLowerCase() === "lead") {
-    for (const [name, label] of [
-      ["originalSubmissionId", "Original Submission ID (Enquiry source-system key)"],
-      ["source", "Lead Source"],
-    ]) {
-      if (!activeSelectedFields.includes(name)) {
-        missingRequiredFields.push({ name, label, required: true });
-      }
-    }
-  }
   const missingRequiredLabels = missingRequiredFields.map((field) => `${field.label} (${field.name})`);
 
   const runExport = async () => {
@@ -491,7 +521,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     const visibleResultRows = filterImportRows(
       importRows.filter((row) => row.status === resultTab),
       resultFilter,
-      (row) => [row.sourceRowNumber, row.leadNumber, row.projectName, row.leadStatus, row.assignedOwner, row.assignmentGroup, row.error, ...row.values],
+      (row) => [row.sourceRowNumber, row.leadNumber, row.projectName, row.leadStatus, row.assignedOwner, row.assignmentGroup, row.error, row.warning, ...row.values],
     );
     const resultPageCount = getPageCount(visibleResultRows.length);
     const pagedResultRows = paginateRows(visibleResultRows, resultPage);
@@ -499,14 +529,17 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
       csvDataRows.map((row, index) => ({ row, index, outcome: importRows[index] }))
         .filter((item) => !item.outcome || visibleStatuses[item.outcome.status]),
       previewFilter,
-      (item) => [...item.row, item.outcome?.status, item.outcome?.error, item.outcome?.id, item.outcome?.action],
+      (item) => [...item.row, item.outcome?.status, item.outcome?.error, item.outcome?.warning, item.outcome?.id, item.outcome?.action],
     );
     const previewPageCount = getPageCount(filteredPreviewRows.length);
     const pagedPreviewRows = paginateRows(filteredPreviewRows, previewPage);
     const updateSupported = ["lead", "project", "unit", "user", "followup", "sitevisit", "activity", "task", "calldetail", "enquiry"].includes(objectName.trim().toLowerCase()) || objects.some((object) =>
       object.name.toLowerCase() === objectName.trim().toLowerCase() && object.objectType === "custom",
     );
-    const importDisabled = loading || parsingCsv || metadataLoading || fieldsLoading || batchSize === null || threads === null || !validObject || !csv || !mappedFields.length || (action === "update" && (!updateSupported || missingRequiredFields.length > 0)) || invalidMappingCount > 0 || Boolean(csvError);
+    const insertSupported = ["lead", "project", "unit", "user", "activity", "followup", "sitevisit", "task", "calldetail"].includes(objectName.trim().toLowerCase()) || objects.some((object) =>
+      object.name.toLowerCase() === objectName.trim().toLowerCase() && object.objectType === "custom",
+    );
+    const importDisabled = loading || parsingCsv || metadataLoading || fieldsLoading || batchSize === null || threads === null || !validObject || !csv || !mappedFields.length || (action === "insert" && !insertSupported) || (action === "update" && (!updateSupported || missingRequiredFields.length > 0)) || (hasClears && !confirmClears) || invalidMappingCount > 0 || Boolean(csvError);
     const copyRows = () => [
       [...previewHeaders, "__Status", "__Id", "__Action", "__Errors"],
       ...csvDataRows.map((row, index) => {
@@ -516,7 +549,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
           outcome ? outcome.status === "success" ? "Succeeded" : outcome.status[0].toUpperCase() + outcome.status.slice(1) : "",
           outcome?.id || "",
           outcome?.action || "",
-          outcome?.error || "",
+          outcome?.error || (outcome?.warning ? `Warning: ${outcome.warning}` : ""),
         ];
       }),
     ];
@@ -580,7 +613,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                     row.assignedOwner || "",
                     row.assignmentGroup || getRoutingPreview(row.values).assignment,
                     row.status,
-                    row.error || "",
+                    row.error || (row.warning ? `Warning: ${row.warning}` : ""),
                   ]),
                 ];
                 const blob = new Blob([serializeDownloadCsv(rows)], { type: "text/csv;charset=utf-8" });
@@ -621,7 +654,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                 <th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">Assigned owner</th>
                 <th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">Assignment group</th>
                 <th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">Status</th>
-                {resultTab === "failed" && <th className="border-b border-slate-200 px-3 py-2 font-semibold">Failure reason</th>}
+                <th className="border-b border-slate-200 px-3 py-2 font-semibold">{resultTab === "failed" ? "Failure reason" : "Warning"}</th>
               </tr></thead>
               <tbody>{pagedResultRows.map((row) => <tr key={row.index} className="even:bg-slate-50/70">
                 <td className="border-b border-r border-slate-100 px-3 py-2 text-slate-600">{row.sourceRowNumber}</td>
@@ -636,7 +669,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                     {row.status === "success" ? "Successful" : "Failed"}
                   </span>
                 </td>
-                {resultTab === "failed" && <td className="max-w-96 whitespace-normal border-b border-slate-100 px-3 py-2 text-rose-700">{row.error || "The row could not be imported."}</td>}
+                <td className={`max-w-96 whitespace-normal border-b border-slate-100 px-3 py-2 ${resultTab === "failed" ? "text-rose-700" : "text-amber-700"}`}>{resultTab === "failed" ? row.error || "The row could not be imported." : row.warning || "—"}</td>
               </tr>)}</tbody>
             </table>
           </div> : <p className="px-4 py-8 text-center text-xs text-slate-500">{resultTab === "success" ? "No rows were imported successfully." : "No rows failed."}</p>}
@@ -801,6 +834,11 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
               {action === "update" ? "Map these required CRM fields to continue:" : "Missing required CRM fields; rows may fail:"} <strong>{missingRequiredLabels.join(", ")}</strong>.
             </p>}
             {action === "update" && validObject && !updateSupported && <p role="alert" className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">Bulk updates are not yet supported for this standard object.</p>}
+            {action === "insert" && validObject && !insertSupported && <p role="alert" className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">Bulk import is not supported for this standard object.</p>}
+            {hasClears && <label className="mt-2 flex items-start gap-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              <input type="checkbox" checked={confirmClears} disabled={loading} onChange={(event) => setConfirmClears(event.target.checked)} />
+              I understand that blank mapped cells can clear existing values.
+            </label>}
             <button type="button" onClick={() => setFieldReferenceOpen(true)} aria-label="Open field reference" className="absolute -right-3 top-1/2 grid h-9 w-7 -translate-y-1/2 place-items-center rounded-l-full bg-white text-slate-500 shadow"><ChevronLeft className="h-4 w-4" /></button>
           </section>
         </div>
@@ -822,6 +860,10 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
             <Button type="button" variant="outline" size="sm" disabled={!csvDataRows.length} onClick={() => void navigator.clipboard.writeText(serializeCsv(copyRows()))} className="rounded-full text-xs"><Copy className="h-3.5 w-3.5" />Copy (CSV)</Button>
           </div>
           {importRows.some((row) => row.status === "failed" && !row.safeToRetry) && <p className="text-xs text-amber-700">Some failed rows cannot be retried safely because the server did not confirm that they were left unchanged.</p>}
+          {importRows.some((row) => row.warning) && <p className="text-xs text-amber-700">Some records were saved with warnings. See the results grid for details.</p>}
+          {action === "insert" && objectName.trim().toLowerCase() === "unit" && <p className="text-xs text-slate-500">Unit batches run one at a time to reduce generated-code conflicts.</p>}
+          {action === "insert" && objectName.trim().toLowerCase() === "user" && <p className="text-xs text-slate-500">User passwords are not imported. Use User management to set or reset passwords.</p>}
+          {action === "insert" && objectName.trim().toLowerCase() === "calldetail" && <p className="text-xs text-amber-800">Call imports run the normal call workflow, which can complete a pending Follow-up and change the Lead status.</p>}
           <div className="flex flex-wrap items-center gap-2">
             {(["queued", "processing", "success", "failed", "cancelled"] as const).map((status) => <label key={status} className="inline-flex items-center gap-1 text-xs text-slate-600">
               <input type="checkbox" checked={visibleStatuses[status]} onChange={(event) => { setVisibleStatuses((current) => ({ ...current, [status]: event.target.checked })); setPreviewPage(0); }} className="accent-blue-600" />
@@ -853,7 +895,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                 <td className="border-b border-r border-slate-100 px-3 py-2">{outcome ? outcome.status === "success" ? "Succeeded" : outcome.status[0].toUpperCase() + outcome.status.slice(1) : ""}</td>
                 <td className="border-b border-r border-slate-100 px-3 py-2">{outcome?.id || ""}</td>
                 <td className="border-b border-r border-slate-100 px-3 py-2">{outcome?.action || ""}</td>
-                <td className="max-w-lg whitespace-normal border-b border-slate-100 px-3 py-2 text-rose-700">{outcome?.error || ""}</td>
+                <td className="max-w-lg whitespace-normal border-b border-slate-100 px-3 py-2 text-rose-700">{outcome?.error || (outcome?.warning ? `Warning: ${outcome.warning}` : "")}</td>
               </tr>)}</tbody>
             </table>
           </div> : <div className="grid min-h-24 place-items-center px-4 text-center text-xs text-slate-400">Choose a CSV file or paste CSV data to preview records.</div>}
@@ -883,7 +925,8 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
         {helpOpen && <div className="fixed inset-0 z-50 bg-slate-950/40" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setHelpOpen(false); }}>
           <aside className="ml-auto h-full w-full max-w-lg bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Data Import help</h2><button type="button" onClick={() => setHelpOpen(false)} aria-label="Close help" className="text-2xl">×</button></div>
-            <div className="mt-5 space-y-3 text-sm leading-6 text-slate-600"><p>Paste tab-separated rows from Excel or comma-separated CSV. The first row is used as column headers.</p><p>Map every column to a CRM field or use <strong>Skip</strong>. Invalid and unknown mappings must be fixed or skipped before Run is enabled. Project, Unit, User, FollowUp, SiteVisit, Activity, Task and custom-object updates require a record ID; blank values leave existing fields unchanged.</p><p>Use Batch size and Threads to control request size and parallelism. Select Run to start processing rows. Cancel Queued does not stop requests already in progress.</p><p>Retry Failed only sends rows the server confirms were not saved. Connection failures and other uncertain outcomes must be checked before submitting again.</p><p>Relationship values continue to use the CRM&apos;s supported owner ID or email import fields.</p></div>
+            <div className="mt-5 space-y-3 text-sm leading-6 text-slate-600"><p>Paste tab-separated rows from Excel or comma-separated CSV. The first row is used as column headers.</p><p>Inserts currently support Leads, Projects, Units, Users, Activities, Tasks, Follow-ups, Site Visits, Call Details and custom objects. Relationships and User profile/role fields use CRM record IDs. Task Related To supports Site Visit, Project or Unit IDs; Project and Unit links require the Task relationship database migration. Other Task fields and targets remain unsupported. Site Visits require Lead and Project IDs and a scheduled date/time in UTC; completion uses the normal completion action. Call Details use the normal call workflow, which can complete a pending Follow-up and change the Lead status. User passwords are not imported; use User management to set or reset them. Other standard-object inserts are blocked until their creation workflows are supported.</p><p>Map every column to a CRM field or use <strong>Skip</strong>. Rows must include every mapped column, even when a value is blank. Lead and custom-object updates require a record ID and clear mapped blank values when their workflow permits; required or non-clearable fields are rejected. Other supported updates currently leave blank values unchanged. Updates never create unmatched Leads.</p><p>For custom multi-picklists, separate configured option values with semicolons or use a JSON array from an export. Custom relationships accept accessible custom records and Lead, Project, Unit, User, SiteVisit, Activity, FollowUp, CallDetail, Booking, Receipt and Quotation record IDs. Other standard targets are not yet supported.</p><p>Use Batch size and Threads to control request size and parallelism. Select Run to start processing rows. Cancel Queued does not stop requests already in progress.</p><p>Retry Failed only sends rows the server confirms were not saved. Connection failures and other uncertain outcomes must be checked before submitting again.</p></div>
+            <p className="mt-3 text-sm leading-6 text-slate-600">Task Related To can also be updated by record ID and included in Task exports. A blank update leaves the relationship unchanged.</p>
           </aside>
         </div>}
       </div>

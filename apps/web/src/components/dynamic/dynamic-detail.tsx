@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
-import { FieldDisplay, FieldDefinition } from "./field-renderer";
+import { FieldDisplay, FieldDefinition, FieldRenderer } from "./field-renderer";
 import {
   Trash2,
   FileText,
@@ -34,6 +34,7 @@ interface DynamicDetailProps {
   canUpdate?: boolean;
   canDelete?: boolean;
   basePath?: string;
+  lookupSearchFn?: (fieldName: string, query: string) => Promise<{ id: string; label: string }[]>;
   relatedLists?: {
     name: string;
     label: string;
@@ -43,16 +44,25 @@ interface DynamicDetailProps {
 }
 
 export function PageLayoutSections({
+  editing = false,
+  customFieldsOnly = false,
   fields,
   layout,
   record,
   onEdit,
   canUpdate = false,
-}: Pick<DynamicDetailProps, "fields" | "layout" | "record" | "onEdit" | "canUpdate">) {
+  onFieldChange,
+  lookupSearchFn,
+}: Pick<DynamicDetailProps, "fields" | "layout" | "record" | "onEdit" | "canUpdate"> & {
+  editing?: boolean;
+  customFieldsOnly?: boolean;
+  onFieldChange?: (fieldName: string, value: unknown) => void;
+  lookupSearchFn?: (fieldName: string, query: string) => Promise<{ id: string; label: string }[]>;
+}) {
   const displayFields = fields.filter((field) => field.visible !== false);
   const configuredSections = layout
     ? layoutSectionsForForm(layout.sections, layout.name)
-      .filter((section) => section.showOnDetail)
+      .filter((section) => editing ? section.showOnEdit : section.showOnDetail)
     : [];
   const sections = configuredSections.length > 0
     ? configuredSections
@@ -77,7 +87,7 @@ export function PageLayoutSections({
       {sections.map((section) => {
         const sectionFields = section.fields
           .map((name) => fieldsByName.get(name))
-          .filter((field): field is FieldDefinition => Boolean(field));
+          .filter((field): field is FieldDefinition => field !== undefined && (!customFieldsOnly || field.isCustomField === true));
         if (!sectionFields.length) return null;
         return (
           <Card key={section.name}>
@@ -98,7 +108,16 @@ export function PageLayoutSections({
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <FieldDisplay field={field} value={recordData[field.name]} />
+                      {editing && onFieldChange && field.editable !== false && !field.isSystemField && !section.readOnly[field.name] ? (
+                        <FieldRenderer
+                          field={{ ...field, required: section.required[field.name] || field.required }}
+                          value={recordData[field.name]}
+                          onChange={(value) => onFieldChange(field.name, value)}
+                          lookupSearchFn={lookupSearchFn ? (query) => lookupSearchFn(field.name, query) : undefined}
+                        />
+                      ) : (
+                        <FieldDisplay field={field} value={recordData[field.name]} />
+                      )}
                     </div>
                     {canUpdate && onEdit && field.editable !== false && !section.readOnly[field.name] && (
                       <Button

@@ -2,6 +2,8 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { prisma } from '@dct-crm/db';
+import { reportFolderSharingRouter, reportPrincipalRouter } from './reportFolderSharing';
 
 const state = vi.hoisted(() => ({
   folderFind: vi.fn(),
@@ -41,8 +43,6 @@ vi.mock('../reports/folder-access', async (importOriginal) => {
   return { ...actual, loadFolderAccess: state.loadAccess };
 });
 
-import { prisma } from '@dct-crm/db';
-import { reportFolderSharingRouter, reportPrincipalRouter } from './reportFolderSharing';
 
 const servers: Server[] = [];
 

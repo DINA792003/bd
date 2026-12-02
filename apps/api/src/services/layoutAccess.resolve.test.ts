@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { emptyLayoutDocument } from '@dct-crm/shared';
+import type { AuthRequest } from '../middleware/auth';
+import { layoutWriteError, resolveAssignedLayout } from './layoutAccess';
 
 const database = vi.hoisted(() => ({
   objectFindFirst: vi.fn(),
@@ -24,9 +27,6 @@ vi.mock('@dct-crm/db', () => ({
 
 vi.mock('./metadata', () => metadata);
 
-import { emptyLayoutDocument } from '@dct-crm/shared';
-import type { AuthRequest } from '../middleware/auth';
-import { layoutWriteError, resolveAssignedLayout } from './layoutAccess';
 
 const object = { id: 'lead-object', name: 'Lead' };
 const assignedLayout = { id: 'assigned-layout', name: 'Custom Lead' };

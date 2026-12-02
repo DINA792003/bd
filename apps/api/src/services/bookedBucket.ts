@@ -3,6 +3,7 @@ import { prisma } from '@dct-crm/db';
 import { selectNextSequenceMember } from './rrQueue';
 import { createOwnerHistory } from './ownerHistory';
 import { appendLeadProcessNote } from './leadNotes';
+import { cancelScheduledFollowUpsForRecoveryOrBooked } from './salesforceFollowUpRules';
 
 export type BookedBucketSource = 'booking' | 'import' | 'backfill' | 'api';
 
@@ -51,6 +52,9 @@ export async function moveLeadToBookedBucket(
     select: { tenantId: true },
   });
   if (!lead) throw new Error('BOOKED_BUCKET_LEAD_NOT_BOOKED');
+
+  // Salesforce SLeadTrigger after update: a Lead moved to Booked gets its Scheduled follow-ups cancelled
+  await cancelScheduledFollowUpsForRecoveryOrBooked(tx, { tenantId: lead.tenantId, leadId, event: 'lead booked' });
 
   await tx.bookedBucketSetting.upsert({
     where: { tenantId: lead.tenantId },

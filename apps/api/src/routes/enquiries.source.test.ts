@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import enquiriesRoutes from './enquiries';
 
 const mocks = vi.hoisted(() => ({
   findEnquiry: vi.fn(),
@@ -46,7 +47,6 @@ vi.mock('../services/leadPicklists', () => ({
   getLeadPicklistOptions: mocks.getLeadPicklistOptions,
 }));
 
-import enquiriesRoutes from './enquiries';
 
 const servers: Server[] = [];
 

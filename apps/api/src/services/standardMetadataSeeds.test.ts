@@ -64,6 +64,8 @@ describe('standard metadata seeders', () => {
           { id: 'status-field', name: 'Status__c' },
           { id: 'type-field', name: 'Unit_Type__c' },
         ]),
+        findFirst: vi.fn().mockResolvedValue(null),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
       },
       picklistValue: { upsert: vi.fn().mockResolvedValue({}) },
       pageLayout: {
@@ -84,7 +86,49 @@ describe('standard metadata seeders', () => {
     expect(tx.fieldDefinition.createMany).toHaveBeenCalledWith(expect.objectContaining({
       skipDuplicates: true,
     }));
+    expect(tx.fieldDefinition.createMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.arrayContaining([
+        expect.objectContaining({
+          name: 'Corpus_Fund_Amount__c',
+          label: 'Corpus Fund Amount',
+          fieldType: 'currency',
+          editable: true,
+          precision: 18,
+          scale: 2,
+        }),
+        expect.objectContaining({
+          name: 'Unit_Cancellation_Status__c',
+          label: 'Unit Cancellation Status',
+          fieldType: 'text',
+          editable: true,
+          maxLength: 50,
+        }),
+        expect.objectContaining({
+          name: 'approvedQuotationTotalPrice',
+          label: 'Approved Total Quotation Price',
+          fieldType: 'currency',
+          editable: false,
+          isNativeField: true,
+          isSystemField: true,
+          isCustomField: false,
+          isStandardField: false,
+        }),
+        expect.objectContaining({
+          name: 'approvedQuotationId',
+          visible: false,
+          isNativeField: true,
+        }),
+      ]),
+    }));
+    expect(tx.fieldDefinition.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ name: 'Registration_Date__c' }),
+      data: expect.objectContaining({ fieldType: 'date', description: 'Date' }),
+    }));
     expect(tx.picklistValue.upsert).toHaveBeenCalled();
+    expect(tx.picklistValue.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { fieldId_value: { fieldId: 'status-field', value: 'REGISTERED' } },
+      create: expect.objectContaining({ label: 'REGISTERED', value: 'REGISTERED' }),
+    }));
     expect(vi.mocked(tx.picklistValue.upsert).mock.calls.every(([args]) => (
       Object.keys(args.update).length === 0
     ))).toBe(true);
@@ -95,6 +139,14 @@ describe('standard metadata seeders', () => {
       expect.objectContaining({
         name: 'Unit Information',
         fields: expect.arrayContaining(['tenantUnitField', 'Name']),
+      }),
+      expect.objectContaining({
+        name: 'Approved Quotation Pricing',
+        fields: expect.arrayContaining([
+          'approvedQuotationNumber',
+          'approvedQuotationFinalLandCost',
+          'approvedQuotationTotalPrice',
+        ]),
       }),
     ]));
   });

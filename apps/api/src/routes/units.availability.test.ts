@@ -2,17 +2,26 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import unitsRouter, { unitSchema, updateUnitRecord, updateUnitSchema } from './units';
 
 const database = vi.hoisted(() => ({
   unitFindMany: vi.fn(),
   unitCount: vi.fn(),
+  unitFindFirst: vi.fn(),
+  objectFindFirst: vi.fn(),
+  fieldDefinitionFindFirst: vi.fn(),
 }));
 
 vi.mock('@dct-crm/db', () => ({
+  readTaggedArea: () => null,
+  unitFieldTags: () => ({}),
   prisma: {
+    objectDefinition: { findFirst: database.objectFindFirst },
+    fieldDefinition: { findFirst: database.fieldDefinitionFindFirst },
     unit: {
       findMany: database.unitFindMany,
       count: database.unitCount,
+      findFirst: database.unitFindFirst,
     },
   },
 }));
@@ -30,7 +39,6 @@ vi.mock('../middleware/authorization', () => ({
 
 vi.mock('../middleware/audit', () => ({ auditLog: vi.fn() }));
 
-import unitsRouter, { unitSchema, updateUnitSchema } from './units';
 
 const servers: Server[] = [];
 
@@ -48,6 +56,16 @@ beforeEach(() => {
   vi.clearAllMocks();
   database.unitFindMany.mockResolvedValue([]);
   database.unitCount.mockResolvedValue(0);
+  database.unitFindFirst.mockResolvedValue(null);
+  database.objectFindFirst.mockResolvedValue({ id: 'unit-object' });
+  database.fieldDefinitionFindFirst.mockImplementation(({ where }: { where: { name: string } }) => Promise.resolve({
+    label: where.name === 'Status__c' ? 'Status' : 'Type',
+    defaultValue: null,
+    picklistValues: [
+      { value: 'AVAILABLE', isDefault: true, displayOrder: 0 },
+      { value: 'Plot', isDefault: false, displayOrder: 1 },
+    ],
+  }));
 });
 
 afterEach(async () => {
@@ -57,14 +75,36 @@ afterEach(async () => {
 });
 
 describe('unit inventory availability', () => {
-  it('only accepts selectable unit statuses for manual changes', () => {
+  it('accepts metadata-backed status strings for runtime validation', () => {
     const createInput = { projectId: 'project-a', number: 'A-101', type: 'Plot', price: 0 };
     expect(unitSchema.safeParse({ ...createInput, status: 'AVAILABLE' }).success).toBe(true);
     expect(unitSchema.safeParse({ ...createInput, status: 'RESERVED' }).success).toBe(true);
+    expect(unitSchema.safeParse({ ...createInput, status: 'CUSTOM_STATUS' }).success).toBe(true);
     expect(updateUnitSchema.safeParse({ status: 'BOOKED' }).success).toBe(true);
-    expect(updateUnitSchema.safeParse({ status: 'SOLD' }).success).toBe(false);
-    expect(updateUnitSchema.safeParse({ status: 'HOLD' }).success).toBe(false);
-    expect(updateUnitSchema.safeParse({ status: 'BLOCKED' }).success).toBe(false);
+    expect(updateUnitSchema.safeParse({ status: 'CUSTOM_STATUS' }).success).toBe(true);
+    expect(updateUnitSchema.safeParse({ status: 'REGISTERED' }).success).toBe(true);
+  });
+
+  it('prevents manually changing the status or registration date after a unit is registered', async () => {
+    database.unitFindFirst.mockResolvedValueOnce({ status: 'REGISTERED' });
+
+    const result = await updateUnitRecord('tenant-a', 'sales-a', 'unit-a', {
+      registrationDate: '2026-11-30T00:00:00.000Z',
+    });
+
+    expect(result).toEqual({
+      status: 409,
+      error: 'Registration status and date are controlled by booking registration',
+    });
+  });
+
+  it('rejects status values that are not active Unit object picklist options', async () => {
+    database.unitFindFirst.mockResolvedValueOnce({ status: 'AVAILABLE', type: 'Plot' });
+
+    await expect(updateUnitRecord('tenant-a', 'sales-a', 'unit-a', { status: 'UNCONFIGURED' })).resolves.toEqual({
+      status: 400,
+      error: '"UNCONFIGURED" is not an active Status option.',
+    });
   });
 
   it('filters available inventory from the unit status only', async () => {

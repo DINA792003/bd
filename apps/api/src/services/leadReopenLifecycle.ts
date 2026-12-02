@@ -8,9 +8,6 @@ type ScheduledChildOwnerChange = {
   newOwnerId: string;
 };
 
-export const REOPENED_FOLLOW_UP_CANCELLATION_REASON =
-  'Cancelled by System Automation as the lead is re-opened';
-
 export const REOPENED_SITE_VISIT_CANCELLATION_REASON =
   'Cancelled by System Automation as the lead is re-opened';
 
@@ -79,14 +76,6 @@ export async function applyReopenedLeadSideEffects(
     });
   }
 
-  await tx.followUp.updateMany({
-    where: { tenantId: params.tenantId, leadId: params.leadId, status: 'SCHEDULED' },
-    data: {
-      status: 'CANCELLED',
-      description: REOPENED_FOLLOW_UP_CANCELLATION_REASON,
-      isSystemCancelled: true,
-    },
-  });
   await tx.siteVisit.updateMany({
     where: { tenantId: params.tenantId, leadId: params.leadId, status: 'SCHEDULED' },
     data: {

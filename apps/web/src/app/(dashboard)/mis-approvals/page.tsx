@@ -82,7 +82,7 @@ interface ApprovalPacket {
       discountAmount: number;
       totalPrice: number;
       paymentPlanName: string;
-      paymentPlan: { installments?: { milestone: string; percentage: number; dueMonths?: number; dueDays?: number }[] };
+      paymentPlan: { installments?: { milestone: string; percentage: number; dueMonths?: number; dueDays?: number; kind?: string }[] };
       terms?: string | null;
       siteVisit: { status: string; completedAt?: string | null; scheduledAt?: string | null };
     };
@@ -644,7 +644,7 @@ export default function MISApprovalsPage() {
                   <Detail label="Site visit" value={siteVisitText(selected)} />
                   <Detail label="Site address" value={[selected.booking.project.address, selected.booking.project.city].filter(Boolean).join(", ")} wide />
                   {selected.booking.quotation.paymentPlan.installments?.map((item, index) => (
-                    <Detail key={`${item.milestone}-${index}`} label={`Installment ${index + 1}`} value={`${item.milestone} · ${item.percentage}% · ${quotationDueLabel(item)}`} />
+                    <Detail key={`${item.milestone}-${index}`} label={`Installment ${index + 1}`} value={`${item.milestone} · ${item.kind === "CORPUS_FUND" ? "Fixed amount" : `${item.percentage}%`} · ${quotationDueLabel(item)}`} />
                   ))}
                   <Detail label="Customer address" value={selected.booking.quotation.customerAddress} wide />
                   <Detail label="Quotation terms" value={selected.booking.quotation.terms} wide />

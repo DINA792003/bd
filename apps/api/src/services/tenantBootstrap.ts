@@ -297,8 +297,10 @@ export async function bootstrapTenant(
         fieldType: field.fieldType,
         lookupObject: field.lookupObject,
         editable: field.editable !== false,
-        isCustomField: true,
-        isStandardField: false,
+        isSystemField: field.editable === false,
+        isCustomField: false,
+        isStandardField: true,
+        isNativeField: true,
         searchable: true,
         sortable: true,
         filterable: true,
@@ -308,8 +310,15 @@ export async function bootstrapTenant(
       skipDuplicates: true,
     });
     await tx.fieldDefinition.updateMany({
-      where: { tenantId, objectId: bookingObject.id },
-      data: { isCustomField: true, isStandardField: false },
+      where: { tenantId, objectId: bookingObject.id, name: { in: BOOKING_FIELDS.map(({ name }) => name) } },
+      data: { isCustomField: false, isStandardField: true, isNativeField: true },
+    });
+    const protectedBookingFieldNames = BOOKING_FIELDS
+      .filter((field) => field.editable === false)
+      .map(({ name }) => name);
+    await tx.fieldDefinition.updateMany({
+      where: { tenantId, objectId: bookingObject.id, name: { in: protectedBookingFieldNames } },
+      data: { isSystemField: true, editable: false },
     });
     const stageField = await tx.fieldDefinition.findFirst({
       where: { tenantId, objectId: bookingObject.id, name: 'bookingStage' },

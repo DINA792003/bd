@@ -1,0 +1,77 @@
+{
+ "CPPortalApex": {
+  "isTest": false,
+  "kinds": [
+   "@RemoteAction"
+  ],
+  "calledBy": [
+   "VF CPPortalVFP.page",
+   "VF Cppp.page",
+   "VF cppv2.page",
+   "VF cppv3.page"
+  ],
+  "reachable": true
+ },
+ "CPPortalVFApex": {
+  "isTest": false,
+  "kinds": [
+   "@RemoteAction"
+  ],
+  "calledBy": [],
+  "reachable": false
+ },
+ "GreTestApex": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadSearchControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "RelatedSourceHandler": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [
+   "trigger SLeadTrigger"
+  ],
+  "reachable": true
+ },
+ "RelatedSourceHandlerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "callController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "Aura CallInDetailPage",
+   "Aura CallInDetailPageV3"
+  ],
+  "reachable": true
+ },
+ "callControllerCMPApex": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [
+   "class callControllerCMPApexTest",
+   "Aura CallCustomerCMP"
+  ],
+  "reachable": true
+ },
+ "mCubeController_Test": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ }
+}

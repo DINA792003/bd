@@ -3,38 +3,75 @@ import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bulkImportRecords, listRecords } from '../services/dynamicCrud';
 import { EffectivePermissionService } from '../services/effectivePermissions';
+import * as projectLocation from '../services/projectLocation';
+import { dataAdministrationRoutes } from './dataAdministration';
+import { activityRoutes } from './activities';
+import { followUpRoutes } from './followUps';
+import siteVisitRoutes from './siteVisits';
+import callDetailRoutes from './callDetails';
 
 const mocks = vi.hoisted(() => ({
   processLeadEnquiryBatch: vi.fn(),
   bulkImportRecords: vi.fn(),
   getRecord: vi.fn(),
   updateRecord: vi.fn(),
+  updateLeadRecord: vi.fn(),
   getObjectDefinition: vi.fn(),
   getFieldDefinitions: vi.fn(),
+  getAllFieldDefinitions: vi.fn(),
   getUserObjectPermissions: vi.fn(),
   getUserFieldPermissions: vi.fn(),
   findProject: vi.fn(),
   updateProject: vi.fn(),
+  createProject: vi.fn(),
   createProjects: vi.fn(),
   createUnit: vi.fn(),
   findUnit: vi.fn(),
   updateUnit: vi.fn(),
   findBooking: vi.fn(),
+  findReceipt: vi.fn(),
+  findQuotation: vi.fn(),
   findFollowUp: vi.fn(),
+  createFollowUp: vi.fn(),
+  nextFollowUpNumber: vi.fn(),
+  lockFollowUp: vi.fn(),
+  tagFollowUp: vi.fn(),
   updateFollowUp: vi.fn(),
   findSiteVisit: vi.fn(),
+  createSiteVisit: vi.fn(),
+  nextSiteVisitNumber: vi.fn(),
+  assignSiteVisit: vi.fn(),
+  tagSiteVisit: vi.fn(),
+  validateSiteVisitCustomFields: vi.fn(),
   updateSiteVisit: vi.fn(),
   getSiteVisit: vi.fn(),
   canAccessSiteVisit: vi.fn(),
   findActivity: vi.fn(),
+  findActivities: vi.fn(),
+  findTaskLinks: vi.fn(),
+  findTaskLink: vi.fn(),
+  deleteTaskLinks: vi.fn(),
+  createTaskLink: vi.fn(),
+  createActivity: vi.fn(),
+  txAudit: vi.fn(),
+  promoteLead: vi.fn(),
+  hierarchyScope: vi.fn(),
   updateActivity: vi.fn(),
   findCallDetail: vi.fn(),
+  createCallDetail: vi.fn(),
   updateCallDetail: vi.fn(),
   canAccessActivity: vi.fn(),
   canAccessLeadId: vi.fn(),
+  getReportRecordAccessClause: vi.fn(),
   appendLeadProcessNote: vi.fn(),
   queryRaw: vi.fn(),
   findUser: vi.fn(),
+  createUser: vi.fn(),
+  countUser: vi.fn(),
+  findProfile: vi.fn(),
+  findUniqueProfile: vi.fn(),
+  countRole: vi.fn(),
+  lockTenant: vi.fn(),
   updateUser: vi.fn(),
   findTenant: vi.fn(),
   getRecordScope: vi.fn(),
@@ -55,14 +92,19 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@dct-crm/db', () => ({
   prisma: {
-    project: { findFirst: mocks.findProject, update: mocks.updateProject, createMany: mocks.createProjects },
+    project: { findFirst: mocks.findProject, update: mocks.updateProject, create: mocks.createProject, createMany: mocks.createProjects },
     unit: { create: mocks.createUnit, findFirst: mocks.findUnit, update: mocks.updateUnit },
     booking: { findFirst: mocks.findBooking },
+    receipt: { findFirst: mocks.findReceipt },
+    quotation: { findFirst: mocks.findQuotation },
     followUp: { findFirst: mocks.findFollowUp },
     siteVisit: { findFirst: mocks.findSiteVisit },
-    activity: { findFirst: mocks.findActivity, update: mocks.updateActivity },
+    activity: { findFirst: mocks.findActivity, findMany: mocks.findActivities, update: mocks.updateActivity },
+    activityTaskLink: { findMany: mocks.findTaskLinks, findFirst: mocks.findTaskLink },
     callDetail: { findFirst: mocks.findCallDetail },
-    user: { findFirst: mocks.findUser, update: mocks.updateUser },
+    user: { findFirst: mocks.findUser, update: mocks.updateUser, create: mocks.createUser, count: mocks.countUser },
+    profile: { findFirst: mocks.findProfile, findUnique: mocks.findUniqueProfile },
+    role: { count: mocks.countRole },
     tenant: { findUnique: mocks.findTenant },
     lead: { findFirst: mocks.findLead, update: mocks.updateLead },
     enquiry: { findFirst: mocks.findEnquiry, update: mocks.updateEnquiry },
@@ -73,15 +115,23 @@ vi.mock('@dct-crm/db', () => ({
     $queryRaw: mocks.queryRaw,
     $transaction: (operations: any) => typeof operations === 'function'
       ? operations({
-          lead: { update: mocks.updateLead },
+          lead: { findFirst: mocks.findLead, update: mocks.updateLead },
           enquiry: { update: mocks.updateEnquiry },
-          auditLog: { create: vi.fn() },
+          auditLog: { create: mocks.txAudit },
+          activity: { update: mocks.updateActivity, create: mocks.createActivity },
+          activityTaskLink: { findFirst: mocks.findTaskLink, deleteMany: mocks.deleteTaskLinks, create: mocks.createTaskLink },
           unit: { update: mocks.updateUnit },
-          project: { update: mocks.updateProject },
+          project: { update: mocks.updateProject, findFirst: mocks.findProject },
+          $queryRaw: mocks.lockTenant,
+          tenant: { findUnique: mocks.findTenant },
+          user: { create: mocks.createUser, count: mocks.countUser, findFirst: mocks.findUser },
+          profile: { findUnique: mocks.findUniqueProfile },
           booking: { findFirst: mocks.findBooking },
-          followUp: { update: mocks.updateFollowUp },
-          siteVisit: { update: mocks.updateSiteVisit, findUniqueOrThrow: mocks.getSiteVisit },
-          callDetail: { update: mocks.updateCallDetail },
+          followUp: { update: mocks.updateFollowUp, create: mocks.createFollowUp, findFirst: mocks.findFollowUp },
+          sequence: { upsert: mocks.nextFollowUpNumber },
+          $executeRaw: mocks.lockFollowUp,
+          siteVisit: { update: mocks.updateSiteVisit, create: mocks.createSiteVisit, findUniqueOrThrow: mocks.getSiteVisit },
+          callDetail: { create: mocks.createCallDetail, update: mocks.updateCallDetail },
         })
       : Promise.all(operations),
   },
@@ -108,25 +158,50 @@ vi.mock('../services/dynamicCrud', () => ({
   updateRecord: mocks.updateRecord,
   listRecords: vi.fn(),
 }));
-vi.mock('../services/metadata', () => ({
+vi.mock('./leads', () => ({
+  updateLeadRecord: mocks.updateLeadRecord,
+  LEAD_DIFFABLE_FIELDS: ['firstName', 'lastName', 'phone', 'source', 'totalLandAmount', 'ownerId', 'customFields'],
+}));
+vi.mock('../services/metadata', async (importOriginal) => ({
+  validateFieldValue: (await importOriginal<typeof import('../services/metadata')>()).validateFieldValue,
   getObjectDefinition: mocks.getObjectDefinition,
   getFieldDefinitions: mocks.getFieldDefinitions,
+  getAllFieldDefinitions: mocks.getAllFieldDefinitions,
   getUserObjectPermissions: mocks.getUserObjectPermissions,
   getUserFieldPermissions: mocks.getUserFieldPermissions,
 }));
 vi.mock('../services/recordAccess', () => ({
-  applyScope: (where: any, scope: any) => ({ ...where, ...scope }),
+  applyScope: (where: any, scope: any) => scope ? { ...where, AND: [scope] } : where,
   canAccessLead: mocks.canAccessLead,
   canAccessSiteVisit: mocks.canAccessSiteVisit,
   canAccessActivity: mocks.canAccessActivity,
   canAccessLeadId: mocks.canAccessLeadId,
-  getReportRecordAccessClause: vi.fn().mockResolvedValue(null),
+  getReportRecordAccessClause: mocks.getReportRecordAccessClause,
   getLeadRecordScope: vi.fn().mockResolvedValue(null),
   getRecordScope: mocks.getRecordScope,
+  getHierarchyRecordScope: mocks.hierarchyScope,
   getScopeClause: vi.fn().mockResolvedValue(null),
   leadScopeClause: vi.fn().mockReturnValue(null),
 }));
 vi.mock('../services/leadNotes', () => ({ appendLeadProcessNote: mocks.appendLeadProcessNote }));
+vi.mock('../services/leadWorkflowExtras', () => ({
+  promoteNewLeadOnFirstActivity: mocks.promoteLead,
+  getNextSiteVisitNumber: mocks.nextSiteVisitNumber,
+}));
+vi.mock('../services/leadEventTagging', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/leadEventTagging')>(),
+  tagLeadFollowUpEvents: mocks.tagFollowUp,
+  tagLeadSiteVisitEvents: mocks.tagSiteVisit,
+}));
+vi.mock('../services/rrQueue', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/rrQueue')>(),
+  assignSiteVisitToSVCInTransaction: mocks.assignSiteVisit,
+}));
+vi.mock('../services/customFieldValidation', () => ({ validateObjectCustomFields: mocks.validateSiteVisitCustomFields }));
+vi.mock('../services/tenantTimezone', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/tenantTimezone')>(),
+  getTenantTimezone: vi.fn().mockResolvedValue('UTC'),
+}));
 vi.mock('../services/enquiryProcessing', () => ({
   processLeadEnquiry: vi.fn(),
   processLeadEnquiryBatch: mocks.processLeadEnquiryBatch,
@@ -186,7 +261,6 @@ vi.mock('../services/leadPicklists', () => ({
   },
 }));
 
-import { dataAdministrationRoutes } from './dataAdministration';
 
 const servers: Server[] = [];
 const persistedCustomRecord = {
@@ -250,7 +324,7 @@ async function importUnits(csv: string, fields: string[]) {
   });
 }
 
-async function importCustomObject(csv: string, objectName = 'CustomObject') {
+async function importCustomObject(csv: string, objectName = 'CustomObject', fields = ['name']) {
   const app = express();
   app.use(express.json({ limit: '100mb' }));
   app.use('/api/data', dataAdministrationRoutes);
@@ -263,13 +337,13 @@ async function importCustomObject(csv: string, objectName = 'CustomObject') {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       objectName,
-      fields: ['name'],
+      fields,
       csv,
     }),
   });
 }
 
-async function updateLeads(csv: string, fields = ['originalSubmissionId', 'source', 'phone'], objectName = 'Lead') {
+async function updateLeads(csv: string, fields = ['id', 'firstName'], objectName = 'Lead') {
   const app = express();
   app.use(express.json({ limit: '100mb' }));
   app.use('/api/data', dataAdministrationRoutes);
@@ -284,7 +358,7 @@ async function updateLeads(csv: string, fields = ['originalSubmissionId', 'sourc
   });
 }
 
-async function exportCustomObject() {
+async function exportCustomObject(path = 'CustomObject?tenantId=tenant-a&fields=name') {
   const app = express();
   app.use(express.json());
   app.use('/api/data', dataAdministrationRoutes);
@@ -292,7 +366,27 @@ async function exportCustomObject() {
   servers.push(server);
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
-  return fetch(`http://127.0.0.1:${address.port}/api/data/export/CustomObject?tenantId=tenant-a&fields=name`);
+  return fetch(`http://127.0.0.1:${address.port}/api/data/export/${path}`);
+}
+
+async function getActivityDetail(id: string) {
+  const app = express();
+  app.use('/api/activities', activityRoutes);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/activities/${id}`);
+}
+
+async function getCalendar(query: string) {
+  const app = express();
+  app.use('/api/activities', activityRoutes);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/activities?${query}`);
 }
 
 beforeEach(() => {
@@ -301,6 +395,13 @@ beforeEach(() => {
   mocks.getObjectDefinition.mockResolvedValue({ id: 'lead-object' });
   mocks.findProject.mockResolvedValue({ id: 'project-a' });
   mocks.findUser.mockResolvedValue({ id: 'admin-a' });
+  mocks.createUser.mockResolvedValue({ id: 'user-created' });
+  mocks.countUser.mockResolvedValue(0);
+  mocks.findTenant.mockResolvedValue({ country: 'IN', maxTotalUsers: 10, maxAdminUsers: 2 });
+  mocks.findProfile.mockResolvedValue({ id: 'profile-a' });
+  mocks.findUniqueProfile.mockResolvedValue({ id: 'profile-a', isAdmin: false });
+  mocks.countRole.mockResolvedValue(1);
+  mocks.lockTenant.mockResolvedValue([{ id: 'tenant-a' }]);
   mocks.getRecordScope.mockResolvedValue({ type: 'ALL' });
   mocks.findLeadImportProfiles.mockResolvedValue([]);
   mocks.findBookedBucketSetting.mockResolvedValue(null);
@@ -323,10 +424,27 @@ beforeEach(() => {
       : { action: 'EXISTING_ACTIVE', leadId: 'lead-b', lead: { id: 'lead-b' }, enquiry: { id: 'enquiry-b' } }),
   );
   mocks.bulkImportRecords.mockResolvedValue({ created: 1, errors: [], rowResults: [{ index: 0, status: 'success', id: 'custom-record', action: 'CREATE' }] });
-  mocks.getUserObjectPermissions.mockResolvedValue({ canUpdate: true, modifyAll: false });
+  mocks.getUserObjectPermissions.mockResolvedValue({ canCreate: true, canUpdate: true, modifyAll: false });
   mocks.getUserFieldPermissions.mockResolvedValue([]);
+  mocks.getAllFieldDefinitions.mockResolvedValue([]);
+  mocks.hierarchyScope.mockResolvedValue({ type: 'ALL' });
+  mocks.createActivity.mockResolvedValue({ id: 'activity-new', type: 'TASK', subject: 'Call', user: null, assignedTo: null, lead: null });
+  mocks.createFollowUp.mockResolvedValue({ id: 'follow-up-new', followUpNumber: 'FU-000001', title: 'Call', description: 'Call client' });
+  mocks.nextFollowUpNumber.mockResolvedValue({ nextValue: 1 });
+  mocks.lockFollowUp.mockResolvedValue(1);
+  mocks.tagFollowUp.mockResolvedValue(undefined);
+  mocks.createSiteVisit.mockResolvedValue({ id: 'visit-new' });
+  mocks.getSiteVisit.mockResolvedValue({ id: 'visit-new', status: 'SCHEDULED' });
+  mocks.nextSiteVisitNumber.mockResolvedValue('SV000001');
+  mocks.assignSiteVisit.mockResolvedValue(undefined);
+  mocks.tagSiteVisit.mockResolvedValue(undefined);
+  mocks.validateSiteVisitCustomFields.mockResolvedValue(null);
+  mocks.findFollowUp.mockResolvedValue(null);
+  mocks.txAudit.mockResolvedValue({});
+  mocks.promoteLead.mockResolvedValue(undefined);
   mocks.getRecord.mockResolvedValue({ id: 'custom-record', ownerId: 'import-user', isActive: true });
   mocks.updateRecord.mockResolvedValue({ id: 'custom-record' });
+  mocks.updateLeadRecord.mockResolvedValue({ status: 200, body: { success: true } });
   mocks.createUnit.mockResolvedValue({ id: 'unit-1' });
   mocks.updateProject.mockResolvedValue({ id: 'project-a' });
   mocks.createProjects.mockResolvedValue({ count: 2 });
@@ -335,8 +453,12 @@ beforeEach(() => {
   mocks.canAccessSiteVisit.mockResolvedValue(true);
   mocks.canAccessActivity.mockResolvedValue(true);
   mocks.canAccessLeadId.mockResolvedValue(true);
+  mocks.getReportRecordAccessClause.mockResolvedValue(null);
   mocks.appendLeadProcessNote.mockResolvedValue(undefined);
   mocks.queryRaw.mockResolvedValue([]);
+  mocks.findTaskLink.mockResolvedValue(null);
+  mocks.deleteTaskLinks.mockResolvedValue({ count: 0 });
+  mocks.createTaskLink.mockResolvedValue({});
   mocks.findLeadDuplicatesBatch.mockImplementation(async (_db: unknown, _tenantId: string, inputs: unknown[]) =>
     inputs.map(() => []),
   );
@@ -421,57 +543,99 @@ describe('POST /api/data/import Lead batching', () => {
     });
 
     describe('POST /api/data/update Lead', () => {
-      it('updates only the tenant Lead matched by the explicit source-system ID and preserves blanks', async () => {
-        const response = await updateLeads(
-          'originalSubmissionId,source,phone\nexternal-1,WEBSITE,',
-        );
-
-        expect(response.status).toBe(200);
-        expect(mocks.findEnquiry).toHaveBeenCalledWith({
-          where: { tenantId: 'tenant-a', originalSubmissionId: 'WEBSITE:external-1' },
-          include: { lead: true },
-        });
-        expect(mocks.updateLead).toHaveBeenCalledWith({
-          where: { id: 'lead-a' },
-          data: { source: 'WEBSITE' },
-        });
-        await expect(response.json()).resolves.toMatchObject({
-          success: true,
-          data: { count: 1, rowResults: [{ index: 0, status: 'success' }] },
-        });
+      beforeEach(() => {
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'LEAD_UPDATE', module: 'LEAD', action: 'UPDATE', source: 'PROFILE', sourceName: 'Admin' },
+        ]);
       });
+      afterEach(() => { vi.restoreAllMocks(); });
 
-      it('creates an unmatched Lead only when the explicit source-system ID and required data are supplied', async () => {
-        mocks.findEnquiry.mockResolvedValueOnce(null);
-        const response = await updateLeads(
-          'originalSubmissionId,source,phone,lastName\nexternal-new,WEBSITE,9876543212,New',
-          ['originalSubmissionId', 'source', 'phone', 'lastName'],
-        );
-
+      it('updates Leads by record ID through the normal workflow', async () => {
+        const response = await updateLeads('id,firstName\nlead-a,New');
         expect(response.status).toBe(200);
-        expect(mocks.processLeadEnquiryBatch).toHaveBeenCalledWith(
-          [expect.objectContaining({
-            tenantId: 'tenant-a',
-            lead: expect.objectContaining({ lastName: 'New', phone: '9876543212', source: 'WEBSITE' }),
-            enquiry: expect.objectContaining({ source: 'WEBSITE', originalSubmissionId: 'external-new' }),
-          })],
-          { rejectDuplicates: true },
+        expect(mocks.updateLeadRecord).toHaveBeenCalledWith(
+          expect.objectContaining({ tenantId: 'tenant-a' }), 'lead-a', { firstName: 'New' }, 'tenant-a',
         );
-        await expect(response.json()).resolves.toMatchObject({
-          success: true,
-          data: { count: 1, created: 1, updated: 0 },
-        });
-      });
-
-      it('refuses to update Leads without an explicit external/source-system ID mapping', async () => {
-        const response = await updateLeads('source,phone\nWEBSITE,9876543210', ['source', 'phone']);
-
-        expect(response.status).toBe(400);
-        await expect(response.json()).resolves.toMatchObject({
-          success: false,
-          error: expect.stringContaining('Contact details are never used as update keys'),
-        });
         expect(mocks.findEnquiry).not.toHaveBeenCalled();
+        await expect(response.json()).resolves.toMatchObject({ data: { created: 0, updated: 1, rowResults: [
+          { index: 0, status: 'success', id: 'lead-a', action: 'UPDATE' },
+        ] } });
+      });
+
+      it('reports missing or inaccessible Leads without creating them', async () => {
+        mocks.updateLeadRecord.mockResolvedValueOnce({ status: 404, body: { success: false, error: 'Lead not found' } });
+        const response = await updateLeads('id,firstName\nmissing,New');
+        expect(response.status).toBe(400);
+        expect(mocks.processLeadEnquiryBatch).not.toHaveBeenCalled();
+        await expect(response.json()).resolves.toMatchObject({ success: false, data: { created: 0, updated: 0, rowResults: [
+          { status: 'failed', error: 'Lead not found', safeToRetry: true },
+        ] } });
+      });
+
+      it('requires a CRM ID and Lead edit permission', async () => {
+        const response = await updateLeads('source,phone\nWEBSITE,9876543210', ['source', 'phone']);
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toMatchObject({ error: 'Map the Lead record ID to update Leads.', notProcessed: true });
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValueOnce([]);
+        expect((await updateLeads('id,firstName\nlead-a,New')).status).toBe(403);
+        expect(mocks.updateLeadRecord).not.toHaveBeenCalled();
+      });
+
+      it('validates clearing and blocks protected or unauthorized fields', async () => {
+        mocks.getFieldDefinitions.mockResolvedValue([
+          { name: 'totalLandAmount', label: 'Total Land Amount', fieldType: 'currency', required: false, isActive: true, isSystemField: false },
+          { name: 'secondaryPhone', label: 'Secondary Phone', fieldType: 'phone', required: false, isActive: true, isSystemField: false },
+          { name: 'firstName', label: 'First Name', fieldType: 'text', required: false, isActive: true, isSystemField: false },
+          { name: 'lastName', label: 'Last Name', fieldType: 'text', required: true, isActive: true, isSystemField: false },
+          { name: 'ownerId', label: 'Owner', fieldType: 'text', required: false, isActive: true, isSystemField: false },
+        ]);
+        expect((await updateLeads('id,totalLandAmount\nlead-a,', ['id', 'totalLandAmount'])).status).toBe(200);
+        expect(mocks.updateLeadRecord).toHaveBeenCalledWith(expect.anything(), 'lead-a', { totalLandAmount: null }, 'tenant-a');
+        expect((await updateLeads('id,firstName\nlead-a,', ['id', 'firstName'])).status).toBe(200);
+        expect(mocks.updateLeadRecord).toHaveBeenCalledWith(expect.anything(), 'lead-a', { firstName: '' }, 'tenant-a');
+        const invalid = await updateLeads('id,lastName\nlead-a,', ['id', 'lastName']);
+        await expect(invalid.json()).resolves.toMatchObject({ error: 'Last Name cannot be cleared through the Lead workflow.' });
+        const owner = await updateLeads('id,ownerId\nlead-a,other', ['id', 'ownerId']);
+        expect(owner.status).toBe(400);
+        const unpersisted = await updateLeads('id,secondaryPhone\nlead-a,123', ['id', 'secondaryPhone']);
+        await expect(unpersisted.json()).resolves.toMatchObject({ error: 'Fields not supported for Lead updates: secondaryPhone', notProcessed: true });
+        mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'firstName', canEdit: false }]);
+        const denied = await updateLeads('id,firstName\nlead-a,New');
+        expect(denied.status).toBe(403);
+        expect(mocks.updateLeadRecord).toHaveBeenCalledTimes(2);
+      });
+
+      it('rejects malformed or duplicate rows before unsafe writes', async () => {
+        const malformed = await updateLeads('id,firstName\nlead-a');
+        await expect(malformed.json()).resolves.toMatchObject({ notProcessed: true });
+        const duplicate = await updateLeads('id,firstName\nlead-a,First\nlead-a,Second');
+        await expect(duplicate.json()).resolves.toMatchObject({ data: { rowResults: [
+          { status: 'success' }, { status: 'failed', error: 'The Lead record ID appears more than once in this upload.' },
+        ] } });
+        expect(mocks.updateLeadRecord).toHaveBeenCalledTimes(1);
+      });
+
+      it('reports workflow failures and does not retry uncertain outcomes', async () => {
+        mocks.updateLeadRecord
+          .mockResolvedValueOnce({ status: 409, body: { success: false, error: 'A completed site visit is required.' } })
+          .mockResolvedValueOnce({ status: 500, body: { success: false, error: 'Failed to update lead' } });
+        const response = await updateLeads('id,firstName\nlead-a,A\nlead-b,B');
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [
+          { status: 'failed', error: 'A completed site visit is required.', safeToRetry: true },
+          { status: 'failed', error: 'Failed to update lead', safeToRetry: false },
+        ] } });
+      });
+
+      it('converts and clears custom Lead fields through the normal workflow', async () => {
+        mocks.getFieldDefinitions.mockResolvedValue([
+          { name: 'custom_flag', label: 'Flag', fieldType: 'boolean', required: false, isActive: true, isSystemField: false, isCustomField: true, isStandardField: false },
+          { name: 'custom_note', label: 'Note', fieldType: 'text', required: false, isActive: true, isSystemField: false, isCustomField: true, isStandardField: false },
+        ]);
+        const response = await updateLeads('id,custom_flag,custom_note\nlead-a,yes,', ['id', 'custom_flag', 'custom_note']);
+        expect(response.status).toBe(200);
+        expect(mocks.updateLeadRecord).toHaveBeenCalledWith(
+          expect.anything(), 'lead-a', { customFields: { custom_flag: true, custom_note: null } }, 'tenant-a',
+        );
       });
     });
   });
@@ -775,91 +939,724 @@ describe('POST /api/data/import Lead batching', () => {
   });
 
   describe('POST /api/data/import Unit', () => {
-    it('writes Unit API names onto the unit columns', async () => {
-      mocks.getObjectDefinition.mockResolvedValue({ id: 'unit-object' });
-      mocks.findProject.mockResolvedValue({ id: 'project-test', name: 'test', projectType: null });
-      mocks.getFieldDefinitions.mockResolvedValue([
-        ['Project__c', 'lookup'],
-        ['Unit_Number__c', 'text'],
-        ['Unit_Type__c', 'picklist'],
-        ['Block__c', 'text'],
-        ['Floor__c', 'number'],
-        ['Unit_Price__c', 'currency'],
-        ['Area__c', 'number'],
-        ['Status__c', 'picklist'],
-        ['Buildup_Area__c', 'number'],
-        ['Allowed_Discountt__c', 'text'],
-        ['Minimum_Booking_Amount__c', 'number'],
-      ].map(([name, fieldType]) => ({
-        name,
-        fieldType,
-        required: false,
-        isActive: true,
-        isSystemField: false,
+    const fields = ['Project__c', 'Unit_Number__c', 'Unit_Type__c', 'Base_Price__c'];
+    const csv = 'Project__c,Unit_Number__c,Unit_Type__c,Base_Price__c\nproject-a,A-101,Plot,5000';
+
+    beforeEach(() => {
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'unit-object', objectType: 'standard', name: 'Unit' });
+      mocks.getFieldDefinitions.mockResolvedValue(fields.map((name) => ({
+        name, required: false, isActive: true, isSystemField: false, editable: true, fieldType: 'text',
       })));
+      mocks.findProject.mockResolvedValue({ id: 'project-a', name: 'Project A', projectType: null });
+      mocks.findUnit.mockResolvedValue(null);
+    });
 
-      const fields = [
-        'Project__c', 'Unit_Number__c', 'Unit_Type__c', 'Block__c', 'Floor__c', 'Unit_Price__c',
-        'Area__c', 'Status__c', 'Buildup_Area__c', 'Allowed_Discountt__c', 'Minimum_Booking_Amount__c',
-      ];
-      const response = await importUnits(
-        [
-          fields.join(','),
-          'test,A-101,Apartment,Block 1,1,5270000,850,AVAILABLE,720,50000,100000',
-        ].join('\n'),
-        fields,
-      );
+    it('checks create and field permissions before writing', async () => {
+      const permissions = vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([]);
+      expect((await importUnits(csv, fields)).status).toBe(403);
+      permissions.mockResolvedValue([{ name: 'UNIT_CREATE', module: 'UNIT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' }]);
+      mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'Base_Price__c', canEdit: false }]);
+      expect((await importUnits(csv, fields)).status).toBe(403);
+      expect(mocks.createUnit).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+    });
 
+    it('creates through the normal Unit workflow with audit and project count', async () => {
+      vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+        { name: 'UNIT_CREATE', module: 'UNIT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+      ]);
+      const response = await importUnits(csv, fields);
       expect(response.status).toBe(201);
       await expect(response.json()).resolves.toMatchObject({
-        data: { rowResults: [{ index: 0, status: 'success', id: 'unit-1', action: 'CREATE' }] },
+        success: true, data: { rowResults: [{ index: 0, status: 'success', id: 'unit-1' }] },
       });
-      expect(mocks.createUnit).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          tenantId: 'tenant-a',
-          projectId: 'project-test',
-          number: 'A-101',
-          type: 'Apartment',
-          block: 'Block 1',
-          floor: 1,
-          price: 5270000,
-          status: 'AVAILABLE',
-          buildupArea: 720,
-          allowedDiscount: '50000',
-          minimumBookingAmount: 100000,
-          createdById: 'import-user',
-          unitCode: 'U-0001',
-          customFields: expect.objectContaining({ Area__c: 850, Unit_Number__c: 'A-101' }),
-        }),
-      });
-      const created = mocks.createUnit.mock.calls[0][0].data;
-      expect(created).not.toHaveProperty('Unit_Number__c');
-      expect(created).not.toHaveProperty('creatorId');
-      expect(created).not.toHaveProperty('Project__c');
+      expect(mocks.createUnit).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ tenantId: 'tenant-a', projectId: 'project-a', number: 'A-101', price: 5000 }),
+      }));
+      expect(mocks.updateProject).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 'project-a' }, data: expect.objectContaining({ totalUnits: { increment: 1 } }),
+      }));
+      expect(mocks.createAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ tenantId: 'tenant-a', objectType: 'Unit', objectId: 'unit-1', action: 'CREATE' }),
+      }));
+      vi.restoreAllMocks();
+    });
+
+    it('rejects invalid rows and marks uncertain writes unsafe to retry', async () => {
+      vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+        { name: 'UNIT_CREATE', module: 'UNIT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+      ]);
+      mocks.createUnit.mockRejectedValueOnce(new Error('Connection lost'));
+      const response = await importUnits(`${csv}\nproject-a,A-102,Plot,invalid`, fields);
+      await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [
+        { status: 'failed', safeToRetry: false },
+        { status: 'failed', safeToRetry: true },
+      ] } });
+      expect(mocks.createUnit).toHaveBeenCalledTimes(1);
+      vi.restoreAllMocks();
     });
   });
 
   describe('POST /api/data/import custom objects', () => {
-    it('returns the IDs assigned to standard batch records in source order', async () => {
+    describe('User inserts', () => {
+      const fields = ['email', 'firstName', 'phone', 'profileId', 'roleId'];
+      const csv = 'email,firstName,phone,profileId,roleId,isSuperAdmin\nsam@example.com,Sam,9876543210,profile-a,role-a,true';
+      beforeEach(() => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'user-object', name: 'User', objectType: 'standard' });
+        mocks.getFieldDefinitions.mockResolvedValue(fields.map((name) => ({
+          name, isActive: true, isSystemField: ['email', 'profileId'].includes(name),
+          editable: !['email', 'profileId'].includes(name), required: ['email', 'firstName', 'phone'].includes(name), fieldType: 'text',
+        })));
+        mocks.findUser.mockResolvedValue(null);
+      });
+
+      it('requires User create and mapped field permissions', async () => {
+        const permissions = vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([]);
+        expect((await importCustomObject(csv, 'User', fields)).status).toBe(403);
+        permissions.mockResolvedValue([{ name: 'USER_CREATE', module: 'USER', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' }]);
+        mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'phone', canEdit: false }]);
+        expect((await importCustomObject(csv, 'User', fields)).status).toBe(403);
+        expect(mocks.createUser).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
+      });
+
+      it('validates roles and capacity, creates only mapped values, and audits the result', async () => {
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'USER_CREATE', module: 'USER', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        const response = await importCustomObject(csv, 'User', fields);
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'success', id: 'user-created' }] } });
+        expect(mocks.lockTenant).toHaveBeenCalled();
+        expect(mocks.countRole).toHaveBeenCalledWith({ where: { id: { in: ['role-a'] }, tenantId: 'tenant-a' } });
+        expect(mocks.createUser).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ tenantId: 'tenant-a', email: 'sam@example.com', profileId: 'profile-a' }),
+        }));
+        expect(mocks.createUser.mock.calls[0][0].data).not.toHaveProperty('isSuperAdmin');
+        expect(mocks.createAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ tenantId: 'tenant-a', objectType: 'User', objectId: 'user-created' }),
+        }));
+        vi.restoreAllMocks();
+      });
+
+      it('blocks capacity overflow and rejects invalid tenant roles before creating', async () => {
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'USER_CREATE', module: 'USER', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        mocks.countRole.mockResolvedValueOnce(0);
+        const invalidRole = await importCustomObject(csv, 'User', fields);
+        await expect(invalidRole.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        mocks.countUser.mockResolvedValueOnce(10);
+        const capacity = await importCustomObject(csv, 'User', fields);
+        await expect(capacity.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('Total user limit reached'), safeToRetry: true }] } });
+        expect(mocks.createUser).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
+      });
+
+      it('does not retry a User after an uncertain post-creation audit failure', async () => {
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'USER_CREATE', module: 'USER', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        mocks.createAuditLog.mockRejectedValueOnce(new Error('Audit unavailable'));
+        const response = await importCustomObject(csv, 'User', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+        expect(mocks.createUser).toHaveBeenCalledTimes(1);
+        vi.restoreAllMocks();
+      });
+    });
+
+    it('does not import unsupported standard objects into custom record storage', async () => {
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'booking-object', name: 'Booking', objectType: 'standard' });
+      const response = await importCustomObject('name\nExample', 'Booking');
+      expect(response.status).toBe(501);
+      await expect(response.json()).resolves.toMatchObject({ success: false, notProcessed: true });
+      expect(bulkImportRecords).not.toHaveBeenCalled();
+    });
+
+    describe('Call Detail inserts', () => {
+      const fields = ['leadId', 'callType', 'startAt', 'endAt', 'notes'];
+      const csv = 'leadId,callType,startAt,endAt,notes\nlead-a,outbound,2030-01-02T10:00:00Z,2030-01-02T10:05:00Z,Called';
+      beforeEach(() => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'call-object', name: 'CallDetail', objectType: 'standard', isActive: true });
+        mocks.getAllFieldDefinitions.mockResolvedValue([{
+          name: 'leadId', isActive: true, isSystemField: true, visible: true, editable: false, required: true,
+        }]);
+        mocks.findLead.mockResolvedValue({ id: 'lead-a', status: 'NEW' });
+        mocks.findFollowUp.mockResolvedValue({ id: 'follow-up-a', title: 'Call back', isMissed: false });
+        mocks.createCallDetail.mockImplementation(async ({ data }) => ({ ...data, id: 'call-a' }));
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue(
+          ['CALL_DETAIL_CREATE', 'ACTIVITY_CREATE'].map((name) => ({
+            name, module: 'TEST', action: 'CREATE', source: 'PROFILE' as const, sourceName: 'Profile',
+          })),
+        );
+      });
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      it('uses the call transaction, completes a Follow-up and updates Lead status', async () => {
+        const response = await importCustomObject(csv, 'CallDetail', fields);
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'success', id: 'call-a' }] } });
+        expect(mocks.createCallDetail).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+          tenantId: 'tenant-a', leadId: 'lead-a', callType: 'OUTBOUND', duration: 300, notes: 'Called',
+        }) }));
+        expect(mocks.updateFollowUp).toHaveBeenCalledWith(expect.objectContaining({
+          where: { id: 'follow-up-a' }, data: expect.objectContaining({ isCompleted: true }),
+        }));
+        expect(mocks.updateLead).toHaveBeenCalledWith({ where: { id: 'lead-a' }, data: { status: 'INCOMING' } });
+        expect(mocks.txAudit).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ objectType: 'CallDetail' }) }));
+      });
+
+      it('preserves the regular Call Detail endpoint and its validation', async () => {
+        const app = express();
+        app.use(express.json());
+        app.use('/api/call-details', callDetailRoutes);
+        const server = app.listen(0);
+        servers.push(server);
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+        const post = (body: unknown) => fetch(`http://127.0.0.1:${address.port}/api/call-details`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const body = { leadId: 'lead-a', callType: 'OUTBOUND', startAt: '2030-01-02T10:00:00Z', endAt: '2030-01-02T10:05:00Z' };
+        const response = await post(body);
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ success: true, data: { id: 'call-a' } });
+        const invalid = await post({ ...body, endAt: '2030-01-02T09:00:00Z' });
+        expect(invalid.status).toBe(400);
+        await expect(invalid.json()).resolves.toMatchObject({ success: false, error: 'End time must be after start time' });
+        expect(mocks.createCallDetail).toHaveBeenCalledTimes(1);
+      });
+
+      it('rejects invalid dates, inaccessible Leads and fields without writing', async () => {
+        let response = await importCustomObject(csv.replace('10:05:00Z', '09:00:00Z'), 'CallDetail', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        mocks.canAccessLeadId.mockResolvedValueOnce(false);
+        response = await importCustomObject(csv, 'CallDetail', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'notes', canRead: false, canEdit: true }]);
+        response = await importCustomObject(csv, 'CallDetail', fields);
+        expect(response.status).toBe(403);
+        expect(mocks.createCallDetail).not.toHaveBeenCalled();
+      });
+
+      it('requires both creation permissions and does not retry uncertain writes', async () => {
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValueOnce([]);
+        expect((await importCustomObject(csv, 'CallDetail', fields)).status).toBe(403);
+        mocks.createCallDetail.mockRejectedValueOnce(new Error('Connection lost'));
+        const response = await importCustomObject(csv, 'CallDetail', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+      });
+    });
+
+    describe('Task inserts', () => {
+      const fields = ['sf_Subject', 'sf_ActivityDate', 'sf_Status', 'sf_OwnerId', 'sf_WhoId', 'sf_WhatId', 'sf_Priority'];
+      const csv = 'sf_Subject,sf_ActivityDate,sf_Status,sf_OwnerId,sf_WhoId,sf_WhatId,sf_Priority\nCall,2099-01-01,Completed,user-a,lead-a,related-a,Normal';
+      beforeEach(() => {
+        mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) => ({
+          id: `${name}-object`, name, objectType: 'standard', isActive: true,
+        }));
+        mocks.getAllFieldDefinitions.mockResolvedValue(fields.map((name) => ({
+          name, visible: true, isActive: true, editable: true, isSystemField: false,
+        })));
+        mocks.findLead.mockResolvedValue({ id: 'lead-a' });
+        mocks.findSiteVisit.mockResolvedValue(null);
+        mocks.findProject.mockResolvedValue(null);
+        mocks.findUnit.mockResolvedValue(null);
+        mocks.queryRaw.mockResolvedValue([{ available: true }]);
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          ...['TASK_CREATE', 'ACTIVITY_CREATE', 'SITE_VISIT_READ', 'PROJECT_READ', 'UNIT_READ'].map((name) => ({
+            name, module: 'TEST', action: 'READ', source: 'PROFILE' as const, sourceName: 'Profile',
+          })),
+        ]);
+      });
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      it.each([
+        ['SiteVisit', 'siteVisitId'],
+        ['Project', 'projectId'],
+        ['Unit', 'unitId'],
+      ])('persists an accessible %s relationship through the Activity workflow', async (target, column) => {
+        const find = target === 'SiteVisit' ? mocks.findSiteVisit : target === 'Project' ? mocks.findProject : mocks.findUnit;
+        find.mockResolvedValue({ id: 'related-a' });
+        const response = await importCustomObject(csv, 'Task', fields);
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'success', id: 'activity-new' }] } });
+        expect(find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: 'related-a', tenantId: 'tenant-a' }) }));
+        expect(mocks.createActivity).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({
+            type: 'TASK', status: 'COMPLETED', priority: 'MEDIUM', completedAt: expect.any(Date),
+            leadId: 'lead-a', assignedToId: 'user-a',
+            ...(column === 'siteVisitId'
+              ? { siteVisitId: 'related-a' }
+              : { taskLink: { create: expect.objectContaining({ tenantId: 'tenant-a', [column]: 'related-a' }) } }),
+          }),
+        }));
+        expect(mocks.promoteLead).toHaveBeenCalled();
+        expect(mocks.txAudit).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ objectType: 'Activity' }) }));
+      });
+
+      it('enforces Task and Activity creation permissions and field visibility', async () => {
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValueOnce([]);
+        expect((await importCustomObject(csv, 'Task', fields)).status).toBe(403);
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValueOnce([
+          { name: 'TASK_CREATE', module: 'TASK', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]).mockResolvedValueOnce([]);
+        expect((await importCustomObject(csv, 'Task', fields)).status).toBe(403);
+        mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'sf_WhatId', canRead: true, canEdit: false }]);
+        expect((await importCustomObject(csv, 'Task', fields)).status).toBe(403);
+        mocks.getAllFieldDefinitions.mockResolvedValueOnce(fields.map((name) => ({
+          name, visible: name !== 'sf_WhatId', isActive: true, editable: true, isSystemField: false,
+        })));
+        expect((await importCustomObject(csv, 'Task', fields)).status).toBe(400);
+        expect(mocks.createActivity).not.toHaveBeenCalled();
+      });
+
+      it('rejects invalid dates, unknown targets, ambiguous IDs and inaccessible Leads', async () => {
+        let response = await importCustomObject(csv.replace('2099-01-01', '2099-02-31'), 'Task', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        response = await importCustomObject(csv, 'Task', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('Related To'), safeToRetry: true }] } });
+        mocks.findProject.mockResolvedValue({ id: 'related-a' });
+        mocks.findUnit.mockResolvedValue({ id: 'related-a' });
+        response = await importCustomObject(csv, 'Task', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('Related To'), safeToRetry: true }] } });
+        mocks.findLead.mockResolvedValueOnce(null);
+        response = await importCustomObject(csv, 'Task', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        expect(mocks.createActivity).not.toHaveBeenCalled();
+      });
+
+      it('reports the pending migration before writing a Project-linked Task', async () => {
+        mocks.findProject.mockResolvedValue({ id: 'related-a' });
+        mocks.queryRaw.mockResolvedValueOnce([{ available: false }]);
+        const response = await importCustomObject(csv, 'Task', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{
+          status: 'failed', error: expect.stringContaining('migration'), safeToRetry: true,
+        }] } });
+        expect(mocks.createActivity).not.toHaveBeenCalled();
+      });
+
+      it('does not create Tasks for inaccessible related records or Leads', async () => {
+        mocks.findProject.mockResolvedValue({ id: 'related-a' });
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue([
+          { name: 'TASK_CREATE', module: 'TASK', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+          { name: 'ACTIVITY_CREATE', module: 'ACTIVITY', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        let response = await importCustomObject(csv, 'Task', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        expect(mocks.findProject).not.toHaveBeenCalled();
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue([
+          { name: 'TASK_CREATE', module: 'TASK', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+          { name: 'ACTIVITY_CREATE', module: 'ACTIVITY', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+          { name: 'PROJECT_READ', module: 'PROJECT', action: 'READ', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        mocks.canAccessLeadId.mockResolvedValueOnce(false);
+        response = await importCustomObject(csv, 'Task', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        expect(mocks.createActivity).not.toHaveBeenCalled();
+      });
+
+      it('rejects fields without persistent backing and marks uncertain writes unsafe', async () => {
+        mocks.getAllFieldDefinitions.mockResolvedValueOnce([...fields, 'sf_IsRecurrence'].map((name) => ({
+          name, visible: true, isActive: true, editable: true, isSystemField: false,
+        })));
+        const unsupported = await importCustomObject(`${csv.split('\n')[0]},sf_IsRecurrence\n${csv.split('\n')[1]},true`, 'Task', [...fields, 'sf_IsRecurrence']);
+        expect(unsupported.status).toBe(400);
+        mocks.findProject.mockResolvedValue({ id: 'related-a' });
+        mocks.createActivity.mockRejectedValueOnce(new Error('Connection lost'));
+        const response = await importCustomObject(csv, 'Task', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+      });
+    });
+
+    describe('SiteVisit inserts', () => {
+      const fields = ['leadId', 'projectId', 'scheduledAt', 'notes', 'assigneeId', 'rating', 'transportRequired'];
+      const csv = 'leadId,projectId,scheduledAt,notes,assigneeId,rating,transportRequired\nlead-a,project-a,2099-01-01T10:00:00Z,Visit,svc-a,4,yes';
+      beforeEach(() => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'visit-object', name: 'SiteVisit', objectType: 'standard' });
+        mocks.getAllFieldDefinitions.mockResolvedValue([]);
+        mocks.findLead.mockResolvedValue({ id: 'lead-a', tenantId: 'tenant-a', status: 'NEW' });
+        mocks.findProject.mockResolvedValue({ id: 'project-a', name: 'Project A' });
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'SITE_VISIT_CREATE', module: 'SITE_VISIT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+      });
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      it('creates through the normal transaction, assignment, lead tagging and audit', async () => {
+        const response = await importCustomObject(csv, 'SiteVisit', fields);
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ index: 0, status: 'success', id: 'visit-new' }] } });
+        expect(mocks.findProject).toHaveBeenCalledWith({ where: { id: 'project-a', tenantId: 'tenant-a', isActive: true }, select: { id: true, name: true } });
+        expect(mocks.createSiteVisit).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+          tenantId: 'tenant-a', leadId: 'lead-a', projectId: 'project-a', rating: 4, transportRequired: true,
+        }) }));
+        expect(mocks.assignSiteVisit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ tenantId: 'tenant-a', requestedAssigneeId: 'svc-a' }));
+        expect(mocks.tagSiteVisit).toHaveBeenCalled();
+        expect(mocks.txAudit).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ objectType: 'SiteVisit', objectId: 'visit-new' }) }));
+        expect(mocks.appendLeadProcessNote).toHaveBeenCalled();
+      });
+
+      it('enforces creation, field permissions, and existing hidden metadata', async () => {
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValueOnce([]);
+        expect((await importCustomObject(csv, 'SiteVisit', fields)).status).toBe(403);
+        mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'notes', canRead: true, canEdit: false }]);
+        expect((await importCustomObject(csv, 'SiteVisit', fields)).status).toBe(403);
+        mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'notes', canRead: false, canEdit: true }]);
+        expect((await importCustomObject(csv, 'SiteVisit', fields)).status).toBe(403);
+        mocks.getAllFieldDefinitions.mockResolvedValueOnce([{ name: 'leadId', visible: false, isActive: true, isSystemField: false }]);
+        expect((await importCustomObject(csv, 'SiteVisit', fields)).status).toBe(400);
+        expect(mocks.createSiteVisit).not.toHaveBeenCalled();
+      });
+
+      it('rejects invalid values and inaccessible leads before writes', async () => {
+        for (const invalid of [csv.replace('yes', 'maybe'), csv.replace(',4,', ',8,'), csv.replace('2099-01-01T10:00:00Z', 'bad-date')]) {
+          const response = await importCustomObject(invalid, 'SiteVisit', fields);
+          await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        }
+        mocks.findLead.mockResolvedValueOnce(null);
+        let response = await importCustomObject(csv, 'SiteVisit', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        mocks.canAccessLead.mockResolvedValueOnce(false);
+        response = await importCustomObject(csv, 'SiteVisit', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        expect(mocks.createSiteVisit).not.toHaveBeenCalled();
+      });
+
+      it('does not silently ignore unsupported fields or completion actions', async () => {
+        mocks.getAllFieldDefinitions.mockResolvedValueOnce([{ name: 'queueId', visible: true, isActive: true, isSystemField: false }]);
+        expect((await importCustomObject(`${csv.split('\n')[0]},queueId\n${csv.split('\n')[1]},queue-a`, 'SiteVisit', [...fields, 'queueId'])).status).toBe(400);
+        const statusFields = [...fields, 'status'];
+        const response = await importCustomObject(`${csv.split('\n')[0]},status\n${csv.split('\n')[1]},completed`, 'SiteVisit', statusFields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('completion action'), safeToRetry: true }] } });
+        expect(mocks.createSiteVisit).not.toHaveBeenCalled();
+      });
+
+      it('validates and stores configured custom fields in the Site Visit workflow', async () => {
+        mocks.getAllFieldDefinitions.mockResolvedValue([
+          { name: 'custom_flag', label: 'Flag', fieldType: 'boolean', visible: true, isActive: true, isSystemField: false, isCustomField: true, isStandardField: false },
+          { name: 'custom_choice', label: 'Choice', fieldType: 'picklist', visible: true, isActive: true, isSystemField: false, isCustomField: true, isStandardField: false, picklistValues: [{ value: 'A', isActive: true }] },
+        ]);
+        const customFields = [...fields, 'custom_flag', 'custom_choice'];
+        const customCsv = `${csv.split('\n')[0]},custom_flag,custom_choice\n${csv.split('\n')[1]},yes,A`;
+        const response = await importCustomObject(customCsv, 'SiteVisit', customFields);
+        expect(response.status).toBe(201);
+        expect(mocks.validateSiteVisitCustomFields).toHaveBeenCalledWith('tenant-a', 'SiteVisit', { custom_flag: true, custom_choice: 'A' }, false);
+        expect(mocks.createSiteVisit).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ customFields: { custom_flag: true, custom_choice: 'A' } }) }));
+        const invalid = await importCustomObject(customCsv.replace(',yes,A', ',maybe,A'), 'SiteVisit', customFields);
+        await expect(invalid.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        expect(mocks.createSiteVisit).toHaveBeenCalledTimes(1);
+      });
+
+      it('rejects inaccessible custom relationship IDs before creating a Site Visit', async () => {
+        mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) => name === 'Lead'
+          ? { id: 'lead-object', name: 'Lead', objectType: 'standard' }
+          : { id: 'visit-object', name: 'SiteVisit', objectType: 'standard' });
+        mocks.getAllFieldDefinitions.mockResolvedValue([
+          { name: 'custom_lead', label: 'Related Lead', fieldType: 'lookup', lookupObject: 'Lead', visible: true, isActive: true, isSystemField: false, isCustomField: true, isStandardField: false },
+        ]);
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue([
+          { name: 'SITE_VISIT_CREATE', module: 'SITE_VISIT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+          { name: 'LEAD_READ', module: 'LEAD', action: 'READ', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        mocks.findLead.mockResolvedValueOnce(null);
+        const response = await importCustomObject(`${csv.split('\n')[0]},custom_lead\n${csv.split('\n')[1]},other-lead`, 'SiteVisit', [...fields, 'custom_lead']);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('inaccessible'), safeToRetry: true }] } });
+        expect(mocks.findLead).toHaveBeenCalledWith({ where: { id: 'other-lead', tenantId: 'tenant-a' }, select: { id: true } });
+        expect(mocks.createSiteVisit).not.toHaveBeenCalled();
+      });
+
+      it('reports assignment rollback as safe but uncertain failures as unsafe to retry', async () => {
+        mocks.assignSiteVisit.mockRejectedValueOnce(new Error('SVC_QUEUE_NOT_CONFIGURED'));
+        let response = await importCustomObject(csv, 'SiteVisit', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('SVC'), safeToRetry: true }] } });
+        mocks.txAudit.mockRejectedValueOnce(new Error('Connection lost'));
+        response = await importCustomObject(csv, 'SiteVisit', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+      });
+
+      it('preserves the regular SiteVisit POST response', async () => {
+        const app = express();
+        app.use(express.json());
+        app.use('/api/site-visits', siteVisitRoutes);
+        const server = app.listen(0);
+        servers.push(server);
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+        const response = await fetch(`http://127.0.0.1:${address.port}/api/site-visits`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ leadId: 'lead-a', projectId: 'project-a', scheduledAt: '2099-01-01T10:00:00Z', notes: 'Visit' }),
+        });
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ success: true, data: { id: 'visit-new' } });
+      });
+    });
+
+    describe('FollowUp inserts', () => {
+      const fields = ['title', 'description', 'dueDate', 'leadId', 'status', 'awaitedFollowUp'];
+      const csv = 'title,description,dueDate,leadId,status,awaitedFollowUp\nCall,Call client,2099-01-01T10:00:00Z,lead-a,scheduled,yes';
+      beforeEach(() => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'follow-up-object', name: 'FollowUp', objectType: 'standard' });
+        mocks.getAllFieldDefinitions.mockResolvedValue(fields.map((name) => ({
+          name, required: false, visible: true, editable: true, isActive: true, isSystemField: false, fieldType: 'text',
+        })));
+        mocks.findLead.mockResolvedValue({ id: 'lead-a' });
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'FOLLOW_UP_CREATE', module: 'FOLLOW_UP', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+      });
+
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      it('uses the normal transaction, lead workflow and audit', async () => {
+        const response = await importCustomObject(csv, 'FollowUp', fields);
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ index: 0, status: 'success', id: 'follow-up-new' }] } });
+        expect(mocks.findLead).toHaveBeenCalledWith({ where: { id: 'lead-a', tenantId: 'tenant-a' }, select: { id: true } });
+        expect(mocks.lockFollowUp).toHaveBeenCalled();
+        expect(mocks.createFollowUp).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ tenantId: 'tenant-a', leadId: 'lead-a', status: 'SCHEDULED', awaitedFollowUp: true }),
+        }));
+        expect(mocks.promoteLead).toHaveBeenCalled();
+        expect(mocks.tagFollowUp).toHaveBeenCalled();
+        expect(mocks.appendLeadProcessNote).toHaveBeenCalled();
+        expect(mocks.txAudit).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ tenantId: 'tenant-a', objectType: 'FollowUp', objectId: 'follow-up-new' }),
+        }));
+      });
+
+      it('rejects denied, hidden and unsupported fields before writing', async () => {
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValueOnce([]);
+        expect((await importCustomObject(csv, 'FollowUp', fields)).status).toBe(403);
+        mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'title', canEdit: false }]);
+        expect((await importCustomObject(csv, 'FollowUp', fields)).status).toBe(403);
+        mocks.getAllFieldDefinitions.mockResolvedValueOnce(fields.map((name) => ({
+          name, visible: name !== 'title', editable: true, isActive: true, isSystemField: false,
+        })));
+        expect((await importCustomObject(csv, 'FollowUp', fields)).status).toBe(400);
+        mocks.getAllFieldDefinitions.mockResolvedValueOnce([{ name: 'followUpNumber', visible: true, isActive: true, isSystemField: false }]);
+        expect((await importCustomObject('followUpNumber\nFU-1', 'FollowUp', ['followUpNumber'])).status).toBe(400);
+        expect(mocks.createFollowUp).not.toHaveBeenCalled();
+      });
+
+      it('rejects invalid values, duplicate schedules and inaccessible leads without writing', async () => {
+        for (const invalid of [csv.replace('2099-01-01T10:00:00Z', 'invalid').replace('scheduled', 'completed'), csv.replace('yes', 'maybe')]) {
+          const response = await importCustomObject(invalid, 'FollowUp', fields);
+          await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        }
+        mocks.findLead.mockResolvedValueOnce(null);
+        let response = await importCustomObject(csv, 'FollowUp', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        mocks.canAccessLeadId.mockResolvedValueOnce(false);
+        response = await importCustomObject(csv, 'FollowUp', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        mocks.findFollowUp.mockResolvedValueOnce({ id: 'existing' });
+        response = await importCustomObject(csv, 'FollowUp', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('already scheduled'), safeToRetry: true }] } });
+        expect(mocks.createFollowUp).not.toHaveBeenCalled();
+      });
+
+      it('checks derived Lead tenancy and assigned-user scope', async () => {
+        const linkedFields = ['title', 'description', 'dueDate', 'enquiryId'];
+        mocks.getAllFieldDefinitions.mockResolvedValueOnce(linkedFields.map((name) => ({
+          name, visible: true, isActive: true, isSystemField: false,
+        })));
+        mocks.findEnquiry.mockResolvedValueOnce({ leadId: 'other-tenant-lead' });
+        mocks.findLead.mockResolvedValueOnce(null);
+        const linked = await importCustomObject('title,description,dueDate,enquiryId\nCall,Note,2099-01-01,enquiry-a', 'FollowUp', linkedFields);
+        await expect(linked.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        expect(mocks.findLead).toHaveBeenCalledWith({ where: { id: 'other-tenant-lead', tenantId: 'tenant-a' }, select: { id: true } });
+        mocks.getRecordScope.mockResolvedValueOnce({ type: 'OWNER', userId: 'other-user' });
+        const scoped = await importCustomObject(csv, 'FollowUp', fields);
+        await expect(scoped.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('hierarchy'), safeToRetry: true }] } });
+        expect(mocks.createFollowUp).not.toHaveBeenCalled();
+      });
+
+      it('does not retry after an uncertain transaction failure', async () => {
+        mocks.txAudit.mockRejectedValueOnce(new Error('Connection lost'));
+        const response = await importCustomObject(csv, 'FollowUp', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+      });
+
+      it('preserves the regular FollowUp POST response', async () => {
+        const app = express();
+        app.use(express.json());
+        app.use('/api/follow-ups', followUpRoutes);
+        const server = app.listen(0);
+        servers.push(server);
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+        const response = await fetch(`http://127.0.0.1:${address.port}/api/follow-ups`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'Call', description: 'Call client', dueDate: '2099-01-01T10:00:00Z', leadId: 'lead-a' }),
+        });
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ success: true, data: { id: 'follow-up-new' } });
+      });
+    });
+
+    describe('Activity inserts', () => {
+      const fields = ['type', 'subject', 'leadId'];
+      const csv = 'type,subject,leadId\nTASK,Follow up,lead-a';
+      beforeEach(() => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'activity-object', name: 'Activity', objectType: 'standard' });
+        mocks.getFieldDefinitions.mockResolvedValue([]);
+        mocks.findLead.mockResolvedValue({ id: 'lead-a' });
+      });
+
+      it('uses the normal Activity transaction and preserves lead workflow and audit', async () => {
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'ACTIVITY_CREATE', module: 'ACTIVITY', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        const response = await importCustomObject(csv, 'Activity', fields);
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'success', id: 'activity-new' }] } });
+        expect(mocks.findLead).toHaveBeenCalledWith({ where: { id: 'lead-a', tenantId: 'tenant-a' }, select: { id: true } });
+        expect(mocks.createActivity).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ tenantId: 'tenant-a', userId: 'import-user', type: 'TASK', leadId: 'lead-a' }),
+        }));
+        expect(mocks.promoteLead).toHaveBeenCalled();
+        expect(mocks.appendLeadProcessNote).toHaveBeenCalled();
+        expect(mocks.txAudit).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ objectType: 'Activity', objectId: 'activity-new', tenantId: 'tenant-a' }),
+        }));
+        vi.restoreAllMocks();
+      });
+
+      it('enforces permissions and does not synthesize hidden configured fields', async () => {
+        const permissions = vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([]);
+        expect((await importCustomObject(csv, 'Activity', fields)).status).toBe(403);
+        permissions.mockResolvedValue([{ name: 'ACTIVITY_CREATE', module: 'ACTIVITY', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' }]);
+        mocks.getAllFieldDefinitions.mockResolvedValueOnce([{ name: 'subject', visible: false }]);
+        expect((await importCustomObject(csv, 'Activity', fields)).status).toBe(400);
+        mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'subject', canEdit: false }]);
+        expect((await importCustomObject(csv, 'Activity', fields)).status).toBe(403);
+        expect(mocks.createActivity).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
+      });
+
+      it('rejects inaccessible and cross-tenant references before writing', async () => {
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'ACTIVITY_CREATE', module: 'ACTIVITY', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        mocks.findLead.mockResolvedValueOnce(null);
+        let response = await importCustomObject(csv, 'Activity', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        mocks.canAccessLeadId.mockResolvedValueOnce(false);
+        response = await importCustomObject(csv, 'Activity', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: true }] } });
+        expect(mocks.createActivity).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
+      });
+
+      it('does not retry after an uncertain Activity write', async () => {
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'ACTIVITY_CREATE', module: 'ACTIVITY', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        mocks.createActivity.mockRejectedValueOnce(new Error('Connection lost'));
+        const response = await importCustomObject(csv, 'Activity', fields);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+        expect(mocks.createActivity).toHaveBeenCalledTimes(1);
+        vi.restoreAllMocks();
+      });
+
+      it('preserves the regular Activity POST response', async () => {
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'ACTIVITY_CREATE', module: 'ACTIVITY', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        const app = express();
+        app.use(express.json());
+        app.use('/api/activities', activityRoutes);
+        const server = app.listen(0);
+        servers.push(server);
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+        const response = await fetch(`http://127.0.0.1:${address.port}/api/activities`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: 'TASK', subject: 'Call' }),
+        });
+        expect(response.status).toBe(201);
+        await expect(response.json()).resolves.toMatchObject({ success: true, data: { id: 'activity-new', type: 'TASK' } });
+        expect(mocks.txAudit).toHaveBeenCalled();
+        vi.restoreAllMocks();
+      });
+    });
+
+    it('creates Projects through the normal workflow and returns their IDs', async () => {
       mocks.getObjectDefinition.mockResolvedValue({ id: 'project-object' });
       mocks.getFieldDefinitions.mockResolvedValue([
         { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
       ]);
+      vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+        { name: 'PROJECT_CREATE', module: 'PROJECT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+      ]);
+      mocks.createProject.mockResolvedValueOnce({ id: 'project-1', latitude: null, longitude: null })
+        .mockResolvedValueOnce({ id: 'project-2', latitude: null, longitude: null });
       const response = await importCustomObject('name\nFirst\nSecond', 'Project');
-      const saved = mocks.createProjects.mock.calls[0][0].data;
       expect(response.status).toBe(201);
       await expect(response.json()).resolves.toMatchObject({
         data: { rowResults: [
-          { index: 0, status: 'success', id: saved[0].id, action: 'CREATE' },
-          { index: 1, status: 'success', id: saved[1].id, action: 'CREATE' },
+          { index: 0, status: 'success', id: 'project-1', action: 'CREATE' },
+          { index: 1, status: 'success', id: 'project-2', action: 'CREATE' },
         ] },
       });
+      expect(mocks.createProject).toHaveBeenCalledWith({ data: expect.objectContaining({ name: 'First', tenantId: 'tenant-a' }) });
+      expect(mocks.createProjects).not.toHaveBeenCalled();
+      expect(mocks.createAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ tenantId: 'tenant-a', action: 'CREATE', objectType: 'Project', objectId: 'project-1' }),
+      }));
+      vi.restoreAllMocks();
+    });
 
-      expect(saved[0].id).not.toBe(saved[1].id);
+    it('checks Project permissions and validates coordinate pairs before creation', async () => {
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'project-object', name: 'Project', objectType: 'standard' });
+      mocks.getFieldDefinitions.mockResolvedValue([
+        { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
+        { name: 'latitude', required: false, isActive: true, isSystemField: false, fieldType: 'number' },
+      ]);
+      const permissions = vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([]);
+      expect((await importCustomObject('name,latitude\nTower,12', 'Project', ['name', 'latitude'])).status).toBe(403);
+      permissions.mockResolvedValue([{ name: 'PROJECT_CREATE', module: 'PROJECT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' }]);
+      const invalid = await importCustomObject('name,latitude\nTower,12', 'Project', ['name', 'latitude']);
+      await expect(invalid.json()).resolves.toMatchObject({
+        success: false, data: { rowResults: [{ status: 'failed', error: 'Latitude and longitude must be provided together', safeToRetry: true }] },
+      });
+      mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'name', canEdit: false }]);
+      expect((await importCustomObject('name\nTower', 'Project')).status).toBe(403);
+      expect(mocks.createProject).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+    });
+
+    it('reports saved Project warnings and does not retry uncertain writes', async () => {
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'project-object', name: 'Project', objectType: 'standard' });
+      mocks.getFieldDefinitions.mockResolvedValue([
+        { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
+      ]);
+      vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+        { name: 'PROJECT_CREATE', module: 'PROJECT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
+      ]);
+      vi.spyOn(projectLocation, 'resolveLocationForProjectWrite').mockResolvedValue({
+        address: null, city: null, state: null, mapUrl: null, warning: 'Location could not be refreshed.',
+      });
+      mocks.createProject.mockResolvedValueOnce({ id: 'project-1', latitude: null, longitude: null })
+        .mockRejectedValueOnce(new Error('Connection lost'));
+      const response = await importCustomObject('name\nFirst\nSecond', 'Project');
+      await expect(response.json()).resolves.toMatchObject({
+        success: true, data: { count: 1, rowResults: [
+          { index: 0, status: 'success', id: 'project-1', warning: 'Location could not be refreshed.' },
+          { index: 1, status: 'failed', safeToRetry: false },
+        ] },
+      });
+      expect(mocks.createProject).toHaveBeenCalledTimes(2);
+      vi.restoreAllMocks();
     });
 
     it('returns row-specific required-field failures without importing any rows', async () => {
-      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object' });
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', objectType: 'custom' });
       mocks.getFieldDefinitions.mockResolvedValue([
         { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
       ]);
@@ -882,6 +1679,73 @@ describe('POST /api/data/import Lead batching', () => {
       expect(bulkImportRecords).not.toHaveBeenCalled();
     });
 
+    it('converts custom fields and reports invalid rows using their original indexes', async () => {
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+      mocks.getFieldDefinitions.mockResolvedValue([
+        { name: 'active', label: 'Active', fieldType: 'boolean' },
+        { name: 'amount', label: 'Amount', fieldType: 'currency' },
+        { name: 'tags', label: 'Tags', fieldType: 'multiPicklist', picklistValues: [{ value: 'A' }, { value: 'B' }] },
+        { name: 'date', label: 'Date', fieldType: 'date' },
+      ].map((field) => ({ ...field, required: false, isActive: true, isSystemField: false })));
+      const response = await importCustomObject(
+        'active,amount,tags,date\nmaybe,1,A,2030-01-01\nyes,12.5,A;B,2030-01-02',
+        'CustomObject', ['active', 'amount', 'tags', 'date'],
+      );
+      expect(response.status).toBe(201);
+      expect(bulkImportRecords).toHaveBeenCalledWith('tenant-a', 'CustomObject', [
+        { active: true, amount: 12.5, tags: ['A', 'B'], date: '2030-01-02' },
+      ], 'import-user');
+      await expect(response.json()).resolves.toMatchObject({
+        data: { rowResults: [
+          { index: 0, status: 'failed', safeToRetry: true },
+          { index: 1, status: 'success', id: 'custom-record' },
+        ] },
+      });
+    });
+
+    it('rejects custom inserts without create or field edit permission', async () => {
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+      mocks.getFieldDefinitions.mockResolvedValue([{ name: 'name', required: false, isActive: true, isSystemField: false, fieldType: 'text' }]);
+      mocks.getUserObjectPermissions.mockResolvedValueOnce({ canCreate: false, modifyAll: false });
+      expect((await importCustomObject('name\nExample')).status).toBe(403);
+      mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'name', canEdit: false }]);
+      expect((await importCustomObject('name\nExample')).status).toBe(403);
+      expect(bulkImportRecords).not.toHaveBeenCalled();
+    });
+
+    it('does not apply an owner default during custom imports', async () => {
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+      mocks.getFieldDefinitions.mockResolvedValue([
+        { name: 'name', required: false, isActive: true, isSystemField: false, fieldType: 'text' },
+        { name: 'ownerId', defaultValue: 'other-user', required: false, isActive: true, isSystemField: true, fieldType: 'text' },
+      ]);
+      const response = await importCustomObject('name\nExample');
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({ notProcessed: true, error: 'Assign record owners through the normal owner action.' });
+      expect(bulkImportRecords).not.toHaveBeenCalled();
+    });
+
+    it('imports only custom relationships that resolve in the authenticated tenant', async () => {
+      mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) => name === 'ParentObject'
+        ? { id: 'parent-object', name: 'ParentObject', objectType: 'custom', isActive: true }
+        : { id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+      mocks.getFieldDefinitions.mockResolvedValue([
+        { name: 'parent', label: 'Parent', fieldType: 'relationship', lookupObject: 'ParentObject', required: false, isActive: true, isSystemField: false },
+      ]);
+      mocks.getUserObjectPermissions.mockResolvedValue({ canCreate: true, canRead: true, modifyAll: false, viewAll: false });
+      mocks.getRecord.mockImplementation(async (tenant: string, object: string, id: string) =>
+        tenant === 'tenant-a' && object === 'ParentObject' && id === 'parent-ok'
+          ? { id, ownerId: 'import-user', isActive: true } : null);
+      const response = await importCustomObject('parent\nparent-ok\nother-tenant-id', 'CustomObject', ['parent']);
+      expect(response.status).toBe(201);
+      expect(mocks.getRecord).toHaveBeenCalledWith('tenant-a', 'ParentObject', 'other-tenant-id');
+      expect(bulkImportRecords).toHaveBeenCalledWith('tenant-a', 'CustomObject', [{ parent: 'parent-ok' }], 'import-user');
+      await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [
+        { index: 0, status: 'success' },
+        { index: 1, status: 'failed', error: 'Parent: related record was not found or is inaccessible.' },
+      ] } });
+    });
+
     describe('POST /api/data/update custom objects', () => {
       it('updates only an accessible custom record using its ID', async () => {
         mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
@@ -899,6 +1763,185 @@ describe('POST /api/data/import Lead batching', () => {
         });
         expect(mocks.updateRecord).toHaveBeenCalledWith('tenant-a', 'CustomObject', 'custom-record', { name: 'New name' }, 'import-user');
         expect(mocks.updateRecord).toHaveBeenCalledTimes(1);
+      });
+
+      it('clears mapped optional fields, converts values, and rejects required blanks', async () => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+        mocks.getFieldDefinitions.mockResolvedValue([
+          { name: 'name', label: 'Name', fieldType: 'text', required: true },
+          { name: 'notes', label: 'Notes', fieldType: 'text', required: false },
+          { name: 'active', label: 'Active', fieldType: 'boolean', required: false },
+          { name: 'tags', label: 'Tags', fieldType: 'multiPicklist', required: false, picklistValues: [{ value: 'A' }, { value: 'B' }] },
+        ].map((field) => ({ ...field, isActive: true, isSystemField: false })));
+        const response = await updateLeads(
+          'id,name,notes,active,tags\ncustom-record,New,,no,A;B\ncustom-record,,Note,yes,A',
+          ['id', 'name', 'notes', 'active', 'tags'], 'CustomObject',
+        );
+        expect(response.status).toBe(200);
+        expect(mocks.updateRecord).toHaveBeenCalledWith('tenant-a', 'CustomObject', 'custom-record',
+          { name: 'New', notes: null, active: false, tags: ['A', 'B'] }, 'import-user');
+        expect(mocks.updateRecord).toHaveBeenCalledTimes(1);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [
+          { index: 0, status: 'success' },
+          { index: 1, status: 'failed', error: 'Name is required', safeToRetry: true },
+        ] } });
+      });
+
+      it('rejects short rows and duplicate CSV headers before clearing any values', async () => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+        mocks.getFieldDefinitions.mockResolvedValue([{ name: 'name', label: 'Name', fieldType: 'text', required: false, isActive: true, isSystemField: false }]);
+        const short = await updateLeads('id,name\ncustom-record', ['id', 'name'], 'CustomObject');
+        expect(short.status).toBe(400);
+        await expect(short.json()).resolves.toMatchObject({ success: false, notProcessed: true });
+        const duplicate = await updateLeads('id,name,name\ncustom-record,New,', ['id', 'name'], 'CustomObject');
+        await expect(duplicate.json()).resolves.toMatchObject({ success: false, error: 'CSV column names must be unique.', notProcessed: true });
+        expect(mocks.updateRecord).not.toHaveBeenCalled();
+      });
+
+      it('does not allow bulk updates to change record ownership', async () => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+        mocks.getFieldDefinitions.mockResolvedValue([{ name: 'ownerId', fieldType: 'text', required: false, isActive: true, isSystemField: false }]);
+        const response = await updateLeads('id,ownerId\ncustom-record,another-user', ['id', 'ownerId'], 'CustomObject');
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toMatchObject({ error: 'Assign record owners through the normal owner action.', notProcessed: true });
+        expect(mocks.updateRecord).not.toHaveBeenCalled();
+      });
+
+      it('rejects invalid picklists and unconfigured relationships', async () => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+        mocks.getFieldDefinitions.mockResolvedValue([
+          { name: 'tags', label: 'Tags', fieldType: 'multiPicklist', picklistValues: [{ value: 'A' }] },
+          { name: 'parent', label: 'Parent', fieldType: 'lookup' },
+        ].map((field) => ({ ...field, required: false, isActive: true, isSystemField: false })));
+        const invalid = await updateLeads('id,tags\ncustom-record,A;B', ['id', 'tags'], 'CustomObject');
+        await expect(invalid.json()).resolves.toMatchObject({ success: false, error: 'Tags: Select a configured picklist value.' });
+        const lookup = await updateLeads('id,parent\ncustom-record,other-tenant-id', ['id', 'parent'], 'CustomObject');
+        await expect(lookup.json()).resolves.toMatchObject({ success: false, error: 'Parent: related object is not configured.' });
+        expect(mocks.updateRecord).not.toHaveBeenCalled();
+      });
+
+      it('accepts exported JSON arrays for custom multi-picklists', async () => {
+        mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+        mocks.getFieldDefinitions.mockResolvedValue([
+          { name: 'tags', label: 'Tags', fieldType: 'multiPicklist', picklistValues: [{ value: 'A' }, { value: 'B' }], required: false, isActive: true, isSystemField: false },
+        ]);
+        const response = await updateLeads('id,tags\ncustom-record,"[""A"",""B""]"', ['id', 'tags'], 'CustomObject');
+        expect(response.status).toBe(200);
+        expect(mocks.updateRecord).toHaveBeenCalledWith('tenant-a', 'CustomObject', 'custom-record', { tags: ['A', 'B'] }, 'import-user');
+      });
+
+      it('validates custom relationships against accessible records in the tenant', async () => {
+        mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) => name === 'ParentObject'
+          ? { id: 'parent-object', name: 'ParentObject', objectType: 'custom', isActive: true }
+          : { id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+        mocks.getFieldDefinitions.mockResolvedValue([
+          { name: 'parent', label: 'Parent', fieldType: 'lookup', lookupObject: 'ParentObject', required: false, isActive: true, isSystemField: false },
+        ]);
+        mocks.getUserObjectPermissions.mockResolvedValue({ canUpdate: true, canRead: true, modifyAll: false, viewAll: false });
+        mocks.getRecord.mockImplementation(async (_tenant: string, object: string, id: string) =>
+          object === 'CustomObject' ? { id, ownerId: 'import-user', isActive: true }
+            : id === 'parent-ok' ? { id, ownerId: 'import-user', isActive: true }
+              : { id, ownerId: 'other-user', isActive: true });
+        const response = await updateLeads('id,parent\ncustom-record,parent-ok\ncustom-record,parent-denied',
+          ['id', 'parent'], 'CustomObject');
+        expect(response.status).toBe(200);
+        expect(mocks.getRecord).toHaveBeenCalledWith('tenant-a', 'ParentObject', 'parent-ok');
+        expect(mocks.updateRecord).toHaveBeenCalledTimes(1);
+        expect(mocks.updateRecord).toHaveBeenCalledWith('tenant-a', 'CustomObject', 'custom-record', { parent: 'parent-ok' }, 'import-user');
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [
+          { index: 0, status: 'success' },
+          { index: 1, status: 'failed', error: 'Parent: related record was not found or is inaccessible.' },
+        ] } });
+      });
+
+      it('resolves standard Lead relationships only within the tenant and record scope', async () => {
+        mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) => name === 'Lead'
+          ? { id: 'lead-object', name: 'Lead', objectType: 'standard', isActive: true }
+          : { id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+        mocks.getFieldDefinitions.mockResolvedValue([
+          { name: 'lead', label: 'Lead', fieldType: 'lookup', lookupObject: 'Lead', required: false, isActive: true, isSystemField: false },
+        ]);
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: 'LEAD_READ', module: 'LEAD', action: 'READ', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        mocks.getReportRecordAccessClause.mockResolvedValue({ ownerId: { in: ['import-user'] } });
+        mocks.findLead.mockResolvedValueOnce({ id: 'lead-ok' }).mockResolvedValueOnce(null);
+        const response = await updateLeads('id,lead\ncustom-record,lead-ok\ncustom-record,other-tenant-lead',
+          ['id', 'lead'], 'CustomObject');
+        expect(response.status).toBe(200);
+        expect(mocks.findLead).toHaveBeenCalledWith({
+          where: { id: 'lead-ok', tenantId: 'tenant-a', AND: [{ ownerId: { in: ['import-user'] } }] },
+          select: { id: true },
+        });
+        expect(mocks.findLead).toHaveBeenCalledWith({
+          where: { id: 'other-tenant-lead', tenantId: 'tenant-a', AND: [{ ownerId: { in: ['import-user'] } }] },
+          select: { id: true },
+        });
+        expect(mocks.updateRecord).toHaveBeenCalledTimes(1);
+        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [
+          { status: 'success' },
+          { status: 'failed', error: 'Lead: related record was not found or is inaccessible.' },
+        ] } });
+        vi.restoreAllMocks();
+      });
+
+      it.each([
+        ['Booking', 'BOOKING_READ', mocks.findBooking],
+        ['Receipt', 'RECEIPT_READ', mocks.findReceipt],
+        ['Quotation', 'QUOTATION_READ', mocks.findQuotation],
+      ])('resolves %s relationships for custom inserts and updates within access scope', async (target, permission, findTarget) => {
+        mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) => name === target
+          ? { id: 'target-object', name: target, objectType: 'standard', isActive: true }
+          : { id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+        mocks.getFieldDefinitions.mockResolvedValue([
+          { name: 'related', label: 'Related', fieldType: 'lookup', lookupObject: target, required: false, isActive: true, isSystemField: false },
+        ]);
+        mocks.getUserObjectPermissions.mockResolvedValue({ canCreate: true, canUpdate: true, canRead: true, viewAll: true });
+        mocks.getRecord.mockResolvedValue({ id: 'custom-record', ownerId: 'import-user', isActive: true });
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+          { name: permission, module: target.toUpperCase(), action: 'READ', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        mocks.getReportRecordAccessClause.mockResolvedValue({ ownerScope: 'allowed' });
+        findTarget.mockImplementation(async ({ where }) => where.id === 'accessible' ? { id: 'accessible' } : null);
+
+        const inserted = await importCustomObject('related\naccessible\ninaccessible', 'CustomObject', ['related']);
+        expect(inserted.status).toBe(201);
+        await expect(inserted.json()).resolves.toMatchObject({ data: { rowResults: [
+          { status: 'success' }, { status: 'failed', error: 'Related: related record was not found or is inaccessible.' },
+        ] } });
+        expect(bulkImportRecords).toHaveBeenCalledWith('tenant-a', 'CustomObject', [{ related: 'accessible' }], 'import-user');
+        const updated = await updateLeads('id,related\ncustom-record,accessible', ['id', 'related'], 'CustomObject');
+        expect(updated.status).toBe(200);
+        expect(mocks.updateRecord).toHaveBeenCalledWith('tenant-a', 'CustomObject', 'custom-record', { related: 'accessible' }, 'import-user');
+        expect(findTarget).toHaveBeenCalledWith({
+          where: { id: 'accessible', tenantId: 'tenant-a', AND: [{ ownerScope: 'allowed' }] },
+          select: { id: true },
+        });
+
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue([]);
+        const denied = await updateLeads('id,related\ncustom-record,accessible', ['id', 'related'], 'CustomObject');
+        await expect(denied.json()).resolves.toMatchObject({ error: 'Related: related object is unavailable or not supported.' });
+        expect(mocks.updateRecord).toHaveBeenCalledTimes(1);
+        vi.restoreAllMocks();
+      });
+
+      it('rejects standard references without object read permission or a supported access policy', async () => {
+        mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) =>
+          name === 'Lead' || name === 'Unsupported'
+            ? { id: 'target-object', name, objectType: 'standard', isActive: true }
+            : { id: 'custom-object', name: 'CustomObject', objectType: 'custom' });
+        mocks.getFieldDefinitions.mockResolvedValue([
+          { name: 'lead', label: 'Lead', fieldType: 'lookup', lookupObject: 'Lead', required: false, isActive: true, isSystemField: false },
+          { name: 'unsupported', label: 'Unsupported', fieldType: 'lookup', lookupObject: 'Unsupported', required: false, isActive: true, isSystemField: false },
+        ]);
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([]);
+        const denied = await updateLeads('id,lead\ncustom-record,lead-a', ['id', 'lead'], 'CustomObject');
+        await expect(denied.json()).resolves.toMatchObject({ error: 'Lead: related object is unavailable or not supported.' });
+        const unsupported = await updateLeads('id,unsupported\ncustom-record,target-a', ['id', 'unsupported'], 'CustomObject');
+        await expect(unsupported.json()).resolves.toMatchObject({ error: 'Unsupported: related object is unavailable or not supported.' });
+        expect(mocks.findLead).not.toHaveBeenCalled();
+        expect(mocks.updateRecord).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
       });
 
       describe('POST /api/data/update projects', () => {
@@ -1086,9 +2129,10 @@ describe('POST /api/data/import Lead batching', () => {
                   it('maps supported Salesforce Task fields to TASK activities only', async () => {
                     vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
                       { name: 'TASK_UPDATE', module: 'TASK', action: 'UPDATE', source: 'PROFILE', sourceName: 'Admin' },
+                      { name: 'ACTIVITY_UPDATE', module: 'ACTIVITY', action: 'UPDATE', source: 'PROFILE', sourceName: 'Admin' },
                     ]);
                     mocks.getObjectDefinition.mockResolvedValue({ id: 'task-object', name: 'Task', objectType: 'standard' });
-                    mocks.getFieldDefinitions.mockResolvedValue(['sf_Subject', 'sf_Status'].map((name) => ({
+                    mocks.getAllFieldDefinitions.mockResolvedValue(['sf_Subject', 'sf_Status'].map((name) => ({
                       name, isActive: true, isSystemField: false,
                     })));
                     const response = await updateLeads('id,sf_Subject,sf_Status\ntask-a,New task,Completed', ['id', 'sf_Subject', 'sf_Status'], 'Task');
@@ -1099,7 +2143,7 @@ describe('POST /api/data/import Lead batching', () => {
                       where: { id: 'task-a', tenantId: 'tenant-a', type: 'TASK' },
                     });
                     expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({
-                      where: { id: 'task-a' },
+                      where: { id: 'task-a', tenantId: 'tenant-a', type: 'TASK' },
                       data: expect.objectContaining({ subject: 'New task', status: 'COMPLETED' }),
                     }));
                   });
@@ -1107,6 +2151,7 @@ describe('POST /api/data/import Lead batching', () => {
                   it('rejects Salesforce Task fields without persistent backing', async () => {
                     vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
                       { name: 'TASK_UPDATE', module: 'TASK', action: 'UPDATE', source: 'PROFILE', sourceName: 'Admin' },
+                      { name: 'ACTIVITY_UPDATE', module: 'ACTIVITY', action: 'UPDATE', source: 'PROFILE', sourceName: 'Admin' },
                     ]);
                     mocks.getObjectDefinition.mockResolvedValue({ id: 'task-object', name: 'Task', objectType: 'standard' });
                     const response = await updateLeads('id,sf_IsRecurrence\n task-a,true', ['id', 'sf_IsRecurrence'], 'Task');
@@ -1116,6 +2161,94 @@ describe('POST /api/data/import Lead batching', () => {
                       error: 'Fields not supported for Task updates: sf_IsRecurrence',
                     });
                     expect(mocks.findActivity).not.toHaveBeenCalled();
+                  });
+
+                  it('updates Task relationships atomically and refuses missing migrations and ambiguous IDs', async () => {
+                    vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue(
+                      ['TASK_UPDATE', 'ACTIVITY_UPDATE', 'PROJECT_READ', 'UNIT_READ', 'SITE_VISIT_READ'].map((name) => ({
+                        name, module: 'TEST', action: 'READ', source: 'PROFILE' as const, sourceName: 'Admin',
+                      })),
+                    );
+                    mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) => ({
+                      id: `${name}-object`, name, objectType: 'standard', isActive: true,
+                    }));
+                    mocks.getAllFieldDefinitions.mockResolvedValue([{ name: 'sf_WhatId', isActive: true, isSystemField: false }]);
+                    mocks.findProject.mockResolvedValue({ id: 'related-a' });
+                    mocks.findSiteVisit.mockResolvedValue(null);
+                    mocks.findUnit.mockResolvedValue(null);
+                    mocks.queryRaw.mockResolvedValue([{ available: false }]);
+                    const csv = 'id,sf_WhatId\ntask-a,related-a';
+                    let response = await updateLeads(csv, ['id', 'sf_WhatId'], 'Task');
+                    await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('migration'), safeToRetry: true }] } });
+                    expect(mocks.updateActivity).not.toHaveBeenCalled();
+                    mocks.queryRaw.mockResolvedValue([{ available: true }]);
+                    response = await updateLeads(csv, ['id', 'sf_WhatId'], 'Task');
+                    await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'success', action: 'UPDATE' }] } });
+                    expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ siteVisitId: null }) }));
+                    expect(mocks.deleteTaskLinks).toHaveBeenCalledWith({ where: { activityId: 'task-a', tenantId: 'tenant-a' } });
+                    expect(mocks.createTaskLink).toHaveBeenCalledWith({ data: {
+                      activityId: 'task-a', tenantId: 'tenant-a', projectId: 'related-a', unitId: null,
+                    } });
+                    mocks.findUnit.mockResolvedValue({ id: 'related-a' });
+                    mocks.updateActivity.mockClear();
+                    response = await updateLeads(csv, ['id', 'sf_WhatId'], 'Task');
+                    await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('Related To') }] } });
+                    expect(mocks.updateActivity).not.toHaveBeenCalled();
+                  });
+
+                  it('updates a Task to a Site Visit and removes its previous Project link', async () => {
+                    vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue(
+                      ['TASK_UPDATE', 'ACTIVITY_UPDATE', 'PROJECT_READ', 'UNIT_READ', 'SITE_VISIT_READ'].map((name) => ({
+                        name, module: 'TEST', action: 'READ', source: 'PROFILE' as const, sourceName: 'Admin',
+                      })),
+                    );
+                    mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) => ({
+                      id: `${name}-object`, name, objectType: 'standard', isActive: true,
+                    }));
+                    mocks.getAllFieldDefinitions.mockResolvedValue([{ name: 'sf_WhatId', isActive: true, isSystemField: false }]);
+                    mocks.findProject.mockResolvedValue(null);
+                    mocks.findUnit.mockResolvedValue(null);
+                    mocks.findSiteVisit.mockResolvedValue({ id: 'visit-a' });
+                    mocks.findTaskLink.mockResolvedValue({ activityId: 'task-a', tenantId: 'tenant-a', projectId: 'project-a', unitId: null });
+                    mocks.queryRaw.mockResolvedValue([{ available: true }]);
+                    const response = await updateLeads('id,sf_WhatId\ntask-a,visit-a', ['id', 'sf_WhatId'], 'Task');
+                    await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'success' }] } });
+                    expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ siteVisitId: 'visit-a' }) }));
+                    expect(mocks.deleteTaskLinks).toHaveBeenCalled();
+                    expect(mocks.createTaskLink).not.toHaveBeenCalled();
+                    expect(mocks.txAudit).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+                      oldValues: expect.objectContaining({ taskLink: expect.objectContaining({ projectId: 'project-a' }) }),
+                    }) }));
+                  });
+
+                  it('rejects Task updates without Activity permission or Task owner access', async () => {
+                    vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
+                      { name: 'TASK_UPDATE', module: 'TASK', action: 'UPDATE', source: 'PROFILE', sourceName: 'Admin' },
+                    ]);
+                    let response = await updateLeads('id,sf_Subject\ntask-a,New', ['id', 'sf_Subject'], 'Task');
+                    expect(response.status).toBe(403);
+                    vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue([
+                      { name: 'TASK_UPDATE', module: 'TASK', action: 'UPDATE', source: 'PROFILE', sourceName: 'Admin' },
+                      { name: 'ACTIVITY_UPDATE', module: 'ACTIVITY', action: 'UPDATE', source: 'PROFILE', sourceName: 'Admin' },
+                    ]);
+                    mocks.getObjectDefinition.mockResolvedValue({ id: 'task-object', name: 'Task', objectType: 'standard' });
+                    mocks.getAllFieldDefinitions.mockResolvedValue([{ name: 'sf_Subject', isActive: true, isSystemField: false }]);
+                    mocks.getRecordScope.mockResolvedValue({ type: 'OWNER', userId: 'import-user' });
+                    response = await updateLeads('id,sf_Subject\ntask-a,New', ['id', 'sf_Subject'], 'Task');
+                    await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: 'You do not have access to this Task' }] } });
+                    expect(mocks.updateActivity).not.toHaveBeenCalled();
+                  });
+
+                  it('rejects Activity edits that would overwrite a Task Project relationship', async () => {
+                    mocks.queryRaw.mockResolvedValue([{ available: true }]);
+                    mocks.findTaskLink.mockResolvedValue({ activityId: 'activity-a', tenantId: 'tenant-a', projectId: 'project-a', unitId: null });
+                    mocks.findSiteVisit.mockResolvedValue({ id: 'visit-a' });
+                    const response = await updateLeads('id,siteVisitId\nactivity-a,visit-a', ['id', 'siteVisitId'], 'Activity');
+                    await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [
+                      { status: 'failed', error: expect.stringContaining('Use Task data update') },
+                    ] } });
+                    expect(mocks.deleteTaskLinks).not.toHaveBeenCalled();
+                    expect(mocks.txAudit).not.toHaveBeenCalled();
                   });
 
                   it('updates Enquiries through their configured source, access, and audit workflow', async () => {
@@ -1283,7 +2416,7 @@ describe('POST /api/data/import Lead batching', () => {
     });
 
     it('persists custom rows in the authenticated tenant and returns the created count', async () => {
-      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object' });
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', objectType: 'custom' });
       mocks.getFieldDefinitions.mockResolvedValue([
         { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
       ]);
@@ -1312,7 +2445,7 @@ describe('POST /api/data/import Lead batching', () => {
     });
 
     it('does not return a success response when every custom row failed', async () => {
-      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object' });
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', objectType: 'custom' });
       mocks.getFieldDefinitions.mockResolvedValue([
         { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
       ]);
@@ -1351,6 +2484,195 @@ describe('POST /api/data/import Lead batching', () => {
       expect(listRecords).toHaveBeenCalledWith('tenant-a', 'CustomObject', expect.objectContaining({
         filters: undefined,
       }));
+    });
+
+    describe('GET /api/data/export Task', () => {
+      beforeEach(() => {
+        mocks.getObjectDefinition.mockImplementation(async (_tenant: string, name: string) => ({
+          id: `${name}-object`, name, objectType: 'standard', isActive: true,
+        }));
+        mocks.getAllFieldDefinitions.mockResolvedValue(
+          ['sf_Subject', 'sf_ActivityDate', 'sf_Status', 'sf_Priority', 'sf_WhatId'].map((name) => ({
+            name, isActive: true, visible: true, isSystemField: false,
+          })),
+        );
+        mocks.findActivities.mockResolvedValue([{
+          id: 'task-a', type: 'TASK', subject: 'Call, customer', description: null,
+          dueDate: new Date('2030-01-02T00:00:00Z'), status: 'IN_PROGRESS', priority: 'MEDIUM',
+          assignedToId: 'owner-a', leadId: 'lead-a', siteVisitId: 'visit-a',
+        }]);
+        mocks.findSiteVisit.mockResolvedValue({ id: 'visit-a' });
+        mocks.findTaskLinks.mockResolvedValue([]);
+        mocks.queryRaw.mockResolvedValue([{ available: false }]);
+        vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue(
+          ['TASK_READ', 'ACTIVITY_READ', 'SITE_VISIT_READ', 'PROJECT_READ'].map((name) => ({
+            name, module: 'TEST', action: 'READ', source: 'PROFILE' as const, sourceName: 'Profile',
+          })),
+        );
+      });
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      it('exports Task fields and Site Visit relationships without the optional migration', async () => {
+        mocks.getRecordScope.mockResolvedValue({ type: 'OWNER', userId: 'import-user' });
+        const response = await exportCustomObject('Task?fields=id,sf_Subject,sf_ActivityDate,sf_Status,sf_Priority,sf_WhatId');
+        expect(response.status).toBe(200);
+        expect(await response.text()).toContain('task-a,"Call, customer",2030-01-02T00:00:00.000Z,In Progress,Normal,visit-a');
+        expect(mocks.findActivities).toHaveBeenCalledWith(expect.objectContaining({
+          where: expect.objectContaining({ tenantId: 'tenant-a', type: 'TASK', assignedToId: { in: ['import-user'] } }),
+        }));
+        expect(mocks.findTaskLinks).not.toHaveBeenCalled();
+      });
+
+      it('exports a persisted Project relationship after checking access', async () => {
+        mocks.findActivities.mockResolvedValueOnce([{
+          id: 'task-a', type: 'TASK', subject: 'Call', dueDate: null, status: 'PLANNED', priority: 'HIGH',
+          assignedToId: 'owner-a', leadId: 'lead-a', siteVisitId: null,
+        }]);
+        mocks.queryRaw.mockResolvedValueOnce([{ available: true }]);
+        mocks.findTaskLinks.mockResolvedValueOnce([{ activityId: 'task-a', projectId: 'project-a', unitId: null }]);
+        const response = await exportCustomObject('Task?fields=id,sf_WhatId');
+        expect(response.status).toBe(200);
+        expect(await response.text()).toContain('task-a,project-a');
+        expect(mocks.findTaskLinks).toHaveBeenCalledWith(expect.objectContaining({
+          where: { tenantId: 'tenant-a', activityId: { in: ['task-a'] } },
+        }));
+        expect(mocks.findProject).toHaveBeenCalledWith(expect.objectContaining({
+          where: expect.objectContaining({ tenantId: 'tenant-a', id: 'project-a' }),
+        }));
+      });
+
+      it('rejects inaccessible fields, related records and missing Activity permission', async () => {
+        mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'sf_Subject', canRead: false }]);
+        expect((await exportCustomObject('Task?fields=sf_Subject')).status).toBe(400);
+        mocks.findSiteVisit.mockResolvedValueOnce(null);
+        expect((await exportCustomObject('Task?fields=sf_WhatId')).status).toBe(403);
+        vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue([
+          { name: 'TASK_READ', module: 'TASK', action: 'READ', source: 'PROFILE', sourceName: 'Profile' },
+        ]);
+        expect((await exportCustomObject('Task?fields=id')).status).toBe(403);
+      });
+
+      describe('GET /api/activities/:id Task relationship', () => {
+        beforeEach(() => {
+          mocks.findActivity.mockResolvedValue({
+            id: 'task-a', tenantId: 'tenant-a', type: 'TASK', userId: 'import-user',
+            assignedToId: 'import-user', leadId: null, siteVisitId: null,
+          });
+          mocks.getObjectDefinition.mockResolvedValue({ id: 'task-object', name: 'Task', objectType: 'standard', isActive: true });
+          mocks.getAllFieldDefinitions.mockResolvedValue([{ name: 'sf_WhatId', isActive: true, visible: true, isSystemField: false }]);
+          mocks.queryRaw.mockResolvedValue([{ available: true }]);
+          vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue(
+            ['ACTIVITY_READ', 'TASK_READ', 'PROJECT_READ', 'UNIT_READ'].map((name) => ({
+              name, module: 'TEST', action: 'READ', source: 'PROFILE' as const, sourceName: 'Profile',
+            })),
+          );
+        });
+        afterEach(() => { vi.restoreAllMocks(); });
+
+        it.each([
+          ['Project', { projectId: 'project-a', unitId: null }, 'Project A'],
+          ['Unit', { projectId: null, unitId: 'unit-a' }, 'A-101'],
+        ])('returns an accessible %s relationship', async (type, link, label) => {
+          mocks.findTaskLink.mockResolvedValue(link);
+          if (type === 'Project') mocks.findProject.mockResolvedValue({ id: 'project-a', name: label });
+          else mocks.findUnit.mockResolvedValue({ id: 'unit-a', number: label });
+          const response = await getActivityDetail('task-a');
+          expect(response.status).toBe(200);
+          await expect(response.json()).resolves.toMatchObject({ data: {
+            taskRelationship: { state: 'visible', type, id: type === 'Project' ? 'project-a' : 'unit-a', label },
+          } });
+          expect(mocks.findTaskLink).toHaveBeenCalledWith(expect.objectContaining({
+            where: { activityId: 'task-a', tenantId: 'tenant-a' },
+          }));
+        });
+
+        it('does not query the relationship table when its migration is missing', async () => {
+          mocks.queryRaw.mockResolvedValue([{ available: false }]);
+          const response = await getActivityDetail('task-a');
+          await expect(response.json()).resolves.toMatchObject({ data: { taskRelationship: { state: 'migration-required' } } });
+          expect(mocks.findTaskLink).not.toHaveBeenCalled();
+        });
+
+        it('does not disclose fields without Task or field access, and restricts inaccessible targets', async () => {
+          mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'sf_WhatId', canRead: false }]);
+          let response = await getActivityDetail('task-a');
+          await expect(response.json()).resolves.not.toHaveProperty('data.taskRelationship');
+          expect(mocks.findTaskLink).not.toHaveBeenCalled();
+          mocks.findTaskLink.mockResolvedValue({ projectId: 'project-a', unitId: null });
+          mocks.findProject.mockResolvedValue(null);
+          response = await getActivityDetail('task-a');
+          await expect(response.json()).resolves.toMatchObject({ data: { taskRelationship: { state: 'restricted' } } });
+          vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue([
+            { name: 'ACTIVITY_READ', module: 'ACTIVITY', action: 'READ', source: 'PROFILE', sourceName: 'Profile' },
+          ]);
+          mocks.findTaskLink.mockClear();
+          response = await getActivityDetail('task-a');
+          await expect(response.json()).resolves.not.toHaveProperty('data.taskRelationship');
+          expect(mocks.findTaskLink).not.toHaveBeenCalled();
+        });
+
+        it('preserves ordinary Activity reads and hides Task links outside owner scope', async () => {
+          mocks.findActivity.mockResolvedValueOnce({ id: 'activity-a', tenantId: 'tenant-a', type: 'MEETING' });
+          let response = await getActivityDetail('activity-a');
+          expect(response.status).toBe(200);
+          expect(mocks.queryRaw).not.toHaveBeenCalled();
+          mocks.getRecordScope.mockResolvedValue({ type: 'OWNER', userId: 'another-user' });
+          response = await getActivityDetail('task-a');
+          await expect(response.json()).resolves.not.toHaveProperty('data.taskRelationship');
+          expect(mocks.findTaskLink).not.toHaveBeenCalled();
+        });
+
+        describe('GET /api/activities calendar due-only Tasks', () => {
+          const query = 'start=2030-01-01T00:00:00Z&end=2030-01-31T23:59:59Z&includeDueTasks=true&dueStart=2030-01-01&dueEnd=2030-01-31';
+          beforeEach(() => {
+            mocks.findActivities.mockResolvedValue([{
+              id: 'task-a', type: 'TASK', startAt: null, endAt: null, dueDate: new Date('2030-01-02T00:00:00Z'),
+              user: null, assignedTo: null, lead: null,
+            }]);
+            vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue(
+              ['ACTIVITY_READ', 'TASK_READ'].map((name) => ({
+                name, module: 'TEST', action: 'READ', source: 'PROFILE' as const, sourceName: 'Profile',
+              })),
+            );
+          });
+          afterEach(() => { vi.restoreAllMocks(); });
+
+          it('includes scoped due-only Tasks without inventing a scheduled time', async () => {
+            mocks.getRecordScope.mockResolvedValue({ type: 'OWNER', userId: 'import-user' });
+            const response = await getCalendar(`${query}&search=call`);
+            expect(response.status).toBe(200);
+            await expect(response.json()).resolves.toMatchObject({ data: [{
+              id: 'task-a', dueOnly: true, dueDate: '2030-01-02T00:00:00.000Z', start: null, end: null,
+            }] });
+            expect(mocks.findActivities).toHaveBeenCalledWith(expect.objectContaining({
+              where: expect.objectContaining({
+                tenantId: 'tenant-a',
+                OR: expect.any(Array),
+                AND: [{ OR: [
+                  expect.objectContaining({ startAt: expect.any(Object) }),
+                  { type: 'TASK', startAt: null, dueDate: { gte: new Date('2030-01-01T00:00:00Z'), lt: new Date('2030-02-01T00:00:00Z') }, assignedToId: { in: ['import-user'] } },
+                ] }],
+              }),
+            }));
+          });
+
+          it('does not include due-only Tasks without Task read permission', async () => {
+            vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValue([
+              { name: 'ACTIVITY_READ', module: 'ACTIVITY', action: 'READ', source: 'PROFILE', sourceName: 'Profile' },
+            ]);
+            await getCalendar(query);
+            expect(mocks.findActivities).toHaveBeenCalledWith(expect.objectContaining({
+              where: expect.objectContaining({ AND: [{ OR: [expect.objectContaining({ startAt: expect.any(Object) })] }] }),
+            }));
+          });
+
+          it('rejects invalid due-date ranges before querying', async () => {
+            const response = await getCalendar(query.replace('dueStart=2030-01-01', 'dueStart=2030-02-31'));
+            expect(response.status).toBe(400);
+            expect(mocks.findActivities).not.toHaveBeenCalled();
+          });
+        });
+      });
     });
   });
 });

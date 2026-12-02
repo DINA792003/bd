@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getMissingRequiredPermissionNames,
+  REQUIRED_PERMISSION_NAMES,
+  warnForMissingRequiredPermissions,
+} from './requiredPermissionCatalog';
 
 const permissionFindMany = vi.hoisted(() => vi.fn());
 
@@ -10,11 +15,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import {
-  getMissingRequiredPermissionNames,
-  REQUIRED_PERMISSION_NAMES,
-  warnForMissingRequiredPermissions,
-} from './requiredPermissionCatalog';
 
 describe('required permission catalog', () => {
   beforeEach(() => {

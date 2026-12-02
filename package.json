@@ -26,7 +26,7 @@
     "db:migrate": "npm run db:migrate --workspace=packages/db",
     "db:seed": "npm run db:seed --workspace=packages/db",
     "db:seed-super-admin": "npm run db:seed-super-admin --workspace=packages/db",
-    "db:seed:standard-metadata": "npm run db:seed-lead-fields --workspace=packages/db && npm run db:seed-salesforce-fields --workspace=packages/db && npm run db:seed-unit-fields --workspace=packages/db",
+    "db:seed:standard-metadata": "npm run db:seed-lead-fields --workspace=packages/db && npm run db:seed-salesforce-fields --workspace=packages/db && npm run db:seed-unit-fields --workspace=packages/db && npm run db:seed-quotation-installment-objects --workspace=packages/db && npm run db:seed-receipt-object --workspace=packages/db",
     "db:studio": "npm run db:studio --workspace=packages/db",
     "db:repair-telephony": "node scripts/telephony-db-sql.mjs repair",
     "postdeploy:check-telephony": "sh scripts/check-telephony-permission.sh",

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EffectivePermissionService } from './effectivePermissions';
 
 const db = vi.hoisted(() => ({
   userFindUnique: vi.fn(),
@@ -28,7 +29,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { EffectivePermissionService } from './effectivePermissions';
 
 describe('effective all-leads permissions', () => {
   const user = { id: 'user-1', profileId: null, tenantId: 'tenant-1', isActive: true, isSuperAdmin: false };

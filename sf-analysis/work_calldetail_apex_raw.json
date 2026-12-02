@@ -1,0 +1,1705 @@
+[
+ {
+  "file": "classes/CallDetailTriggerHandler.cls",
+  "line": 44,
+  "method": "handleBeforeInsert",
+  "var": "cd",
+  "field": "Owner_s_TL__c",
+  "op": "=",
+  "statement": "cd.Owner_s_TL__c =lowestLevelUserId",
+  "conditions": [
+   "for (Call_Detail__c cd : newList)",
+   "if (cd.Call_Type__c == 'Outbound Call' && cd.Call_From__c != null)"
+  ]
+ },
+ {
+  "file": "classes/CallDetailTriggerHandler.cls",
+  "line": 45,
+  "method": "handleBeforeInsert",
+  "var": "cd",
+  "field": "Owner_s_Manager__c",
+  "op": "=",
+  "statement": "cd.Owner_s_Manager__c =highestLevelUserId",
+  "conditions": [
+   "for (Call_Detail__c cd : newList)",
+   "if (cd.Call_Type__c == 'Outbound Call' && cd.Call_From__c != null)"
+  ]
+ },
+ {
+  "file": "classes/CallDetailTriggerHandler.cls",
+  "line": 51,
+  "method": "handleBeforeInsert",
+  "var": "cd",
+  "field": "OwnerId",
+  "op": "=",
+  "statement": "cd.OwnerId = phoneToUserId.get(cd.Call_To__c)",
+  "conditions": [
+   "for (Call_Detail__c cd : newList)",
+   "else if (cd.Call_Type__c == 'Inbound Call' && cd.Call_To__c != null) [i.e. NOT: if (cd.Call_Type__c == 'Outbound Call' && cd.Call_From__c != null)]"
+  ]
+ },
+ {
+  "file": "classes/CallDetailTriggerHandler.cls",
+  "line": 55,
+  "method": "handleBeforeInsert",
+  "var": "cd",
+  "field": "OwnerId",
+  "op": "=",
+  "statement": "cd.OwnerId = adminId",
+  "conditions": [
+   "for (Call_Detail__c cd : newList)",
+   "if (cd.OwnerId == null)"
+  ]
+ },
+ {
+  "file": "classes/CallDetailTriggerHandler.cls",
+  "line": 90,
+  "method": "handleBeforeUpdate",
+  "var": "cd",
+  "field": "Owner_s_TL__c",
+  "op": "=",
+  "statement": "cd.Owner_s_TL__c =lowestLevelUserId",
+  "conditions": [
+   "for (Call_Detail__c cd : newList)",
+   "if (cd.Call_Type__c == 'Inbound Call' && cd.Lead__c != null && cd.Inbound_Call_Type__c == null)"
+  ]
+ },
+ {
+  "file": "classes/CallDetailTriggerHandler.cls",
+  "line": 91,
+  "method": "handleBeforeUpdate",
+  "var": "cd",
+  "field": "Owner_s_Manager__c",
+  "op": "=",
+  "statement": "cd.Owner_s_Manager__c =highestLevelUserId",
+  "conditions": [
+   "for (Call_Detail__c cd : newList)",
+   "if (cd.Call_Type__c == 'Inbound Call' && cd.Lead__c != null && cd.Inbound_Call_Type__c == null)"
+  ]
+ },
+ {
+  "file": "classes/CallDetailTriggerHandler.cls",
+  "line": 108,
+  "method": "handleBeforeUpdate",
+  "var": "cd",
+  "field": "Inbound_Call_Type__c",
+  "op": "=",
+  "statement": "cd.Inbound_Call_Type__c = 'Call-back Call'",
+  "conditions": [
+   "if (!inboundWithLead.isEmpty())",
+   "for (Call_Detail__c cd : newList)",
+   "if (cd.Call_Type__c == 'Inbound Call' && cd.Lead__c != null && cd.Inbound_Call_Type__c == null)",
+   "if (leadsWithOutbound.contains(cd.Lead__c))"
+  ]
+ },
+ {
+  "file": "classes/CallDetailTriggerHandler.cls",
+  "line": 110,
+  "method": "handleBeforeUpdate",
+  "var": "cd",
+  "field": "Inbound_Call_Type__c",
+  "op": "=",
+  "statement": "cd.Inbound_Call_Type__c = 'Fresh Call'",
+  "conditions": [
+   "if (!inboundWithLead.isEmpty())",
+   "for (Call_Detail__c cd : newList)",
+   "if (cd.Call_Type__c == 'Inbound Call' && cd.Lead__c != null && cd.Inbound_Call_Type__c == null)",
+   "else [i.e. NOT: if (leadsWithOutbound.contains(cd.Lead__c))]"
+  ]
+ },
+ {
+  "file": "classes/CallDetailTriggerHandler.cls",
+  "line": 163,
+  "method": "handleAfterUpdate",
+  "var": "cd",
+  "field": "Is_Called_Back__c",
+  "op": "=",
+  "statement": "cd.Is_Called_Back__c = true",
+  "conditions": [
+   "for (Call_Detail__c cd : toUpdateCalls)"
+  ]
+ },
+ {
+  "file": "classes/CallDetailTriggerHandlerTest.cls",
+  "line": 65,
+  "method": "testHandleBeforeInsert",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c cd = new Call_Detail__c( Call_Type__c = 'Outbound Call', Call_From__c = testUser.Phone, Lead__c = testLead.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetailTriggerHandlerTest.cls",
+  "line": 80,
+  "method": "testHandleAfterInsertAndUpdate",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c cd = new Call_Detail__c( Call_Type__c = 'Inbound Call', Call_To__c = testUser.Phone, Lead__c = testLead.Id, Status__c = 'ANSWER', ownerId=testUser.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetailTriggerHandlerTest.cls",
+  "line": 89,
+  "method": "testHandleAfterInsertAndUpdate",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c cd1 = new Call_Detail__c( Call_Type__c = 'Outbound Call', Call_To__c = testUser.Phone, Lead__c = testLead.Id, Status__c = 'Customer Busy', ownerId=testUser.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetailTriggerHandlerTest.cls",
+  "line": 98,
+  "method": "testHandleAfterInsertAndUpdate",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c cd2 = new Call_Detail__c( Call_Type__c = 'Outbound Call', Call_To__c = testUser.Phone, Lead__c = testLead.Id, Status__c = 'Call complete', ownerId=testUser.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetailTriggerHandlerTest.cls",
+  "line": 110,
+  "method": "testHandleAfterInsertAndUpdate",
+  "var": "cd",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "cd.Status__c = 'ANSWER'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetailTriggerHandlerTest.cls",
+  "line": 130,
+  "method": "testOutboundCallBusyAndComplete",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c cdBusy = new Call_Detail__c( Call_Type__c = 'Outbound Call', Call_From__c = testUser.Phone, Lead__c = testLead.Id, Status__c = 'Customer Busy' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetailTriggerHandlerTest.cls",
+  "line": 138,
+  "method": "testOutboundCallBusyAndComplete",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c cdComplete = new Call_Detail__c( Call_Type__c = 'Outbound Call', Call_From__c = testUser.Phone, Lead__c = testLead.Id, Status__c = 'Call Complete' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetailTriggerHandlerTest.cls",
+  "line": 163,
+  "method": "testInboundCallBeforeScheduled",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c cd = new Call_Detail__c( Call_Type__c = 'Inbound Call', Call_To__c = testUser.Phone, Lead__c = testLead.Id, Status__c = 'ANSWER' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 65,
+  "method": "Calldetail",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c sv = new Call_Detail__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 66,
+  "method": "Calldetail",
+  "var": "sv",
+  "field": "Lead__c",
+  "op": "=",
+  "statement": "sv.Lead__c=ld11.id",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 67,
+  "method": "Calldetail",
+  "var": "sv",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "sv.Call_Type__c='Inbound Call'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 68,
+  "method": "Calldetail",
+  "var": "sv",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "sv.Status__c = 'ANSWER'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 69,
+  "method": "Calldetail",
+  "var": "sv",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "sv.Call_From__c=u.Phone",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 71,
+  "method": "Calldetail",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c cd = new Call_Detail__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 72,
+  "method": "Calldetail",
+  "var": "cd",
+  "field": "Lead__c",
+  "op": "=",
+  "statement": "cd.Lead__c=ld11.id",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 73,
+  "method": "Calldetail",
+  "var": "cd",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "cd.Call_Type__c='Outbound Call'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 74,
+  "method": "Calldetail",
+  "var": "cd",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "cd.Status__c = 'ANSWER'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 75,
+  "method": "Calldetail",
+  "var": "cd",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "cd.Call_From__c='9898989898'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 76,
+  "method": "Calldetail",
+  "var": "cd",
+  "field": "Call_To__c",
+  "op": "=",
+  "statement": "cd.Call_To__c='9898989898'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 77,
+  "method": "Calldetail",
+  "var": "cd",
+  "field": "OwnerId",
+  "op": "=",
+  "statement": "cd.OwnerId=u.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 80,
+  "method": "Calldetail",
+  "var": "sv",
+  "field": "Start_Time__c",
+  "op": "=",
+  "statement": "sv.Start_Time__c= system.now()",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 81,
+  "method": "Calldetail",
+  "var": "sv",
+  "field": "End_Time__c",
+  "op": "=",
+  "statement": "sv.End_Time__c=system.now().addMinutes(1)",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 82,
+  "method": "Calldetail",
+  "var": "sv",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "sv.Status__c='ANSWER'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 85,
+  "method": "Calldetail",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c cd1 = new Call_Detail__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 86,
+  "method": "Calldetail",
+  "var": "cd1",
+  "field": "Lead__c",
+  "op": "=",
+  "statement": "cd1.Lead__c=ld11.id",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 87,
+  "method": "Calldetail",
+  "var": "cd1",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "cd1.Call_Type__c='Inbound Call'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 88,
+  "method": "Calldetail",
+  "var": "cd1",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "cd1.Status__c = 'Call Complete'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 89,
+  "method": "Calldetail",
+  "var": "cd1",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "cd1.Call_From__c='9898989898'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 90,
+  "method": "Calldetail",
+  "var": "cd1",
+  "field": "Call_To__c",
+  "op": "=",
+  "statement": "cd1.Call_To__c='9898989898'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 91,
+  "method": "Calldetail",
+  "var": "cd1",
+  "field": "OwnerId",
+  "op": "=",
+  "statement": "cd1.OwnerId=u.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 97,
+  "method": "Calldetail",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c callRec = new Call_Detail__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 98,
+  "method": "Calldetail",
+  "var": "callRec",
+  "field": "Lead__c",
+  "op": "=",
+  "statement": "callRec.Lead__c= ld11.id",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 99,
+  "method": "Calldetail",
+  "var": "callRec",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "callRec.Call_Type__c='Outbound Call'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 100,
+  "method": "Calldetail",
+  "var": "callRec",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "callRec.Status__c = 'ANSWER'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 101,
+  "method": "Calldetail",
+  "var": "callRec",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "callRec.Call_From__c='9898989898'",
+  "conditions": []
+ },
+ {
+  "file": "classes/CallDetail_TriggerTest.cls",
+  "line": 102,
+  "method": "Calldetail",
+  "var": "callRec",
+  "field": "Call_To__c",
+  "op": "=",
+  "statement": "callRec.Call_To__c='9898989898'",
+  "conditions": []
+ },
+ {
+  "file": "classes/LeadHistoryActivityControllerTest.cls",
+  "line": 27,
+  "method": "testGetData",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c testCallDetail = new Call_Detail__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/LeadHistoryActivityControllerTest.cls",
+  "line": 28,
+  "method": "testGetData",
+  "var": "testCallDetail",
+  "field": "Lead__c",
+  "op": "=",
+  "statement": "testCallDetail.Lead__c = ld11.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/LeadHistoryActivityControllerTest.cls",
+  "line": 29,
+  "method": "testGetData",
+  "var": "testCallDetail",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "testCallDetail.Call_Type__c = 'outbound'",
+  "conditions": []
+ },
+ {
+  "file": "classes/LeadHistoryActivityControllerTest.cls",
+  "line": 30,
+  "method": "testGetData",
+  "var": "testCallDetail",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "testCallDetail.Call_From__c = 'Test From'",
+  "conditions": []
+ },
+ {
+  "file": "classes/LeadHistoryActivityControllerTest.cls",
+  "line": 31,
+  "method": "testGetData",
+  "var": "testCallDetail",
+  "field": "Call_To__c",
+  "op": "=",
+  "statement": "testCallDetail.Call_To__c = '324324234'",
+  "conditions": []
+ },
+ {
+  "file": "classes/LeadHistoryActivityControllerTest.cls",
+  "line": 32,
+  "method": "testGetData",
+  "var": "testCallDetail",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "testCallDetail.Status__c = 'ANSWER'",
+  "conditions": []
+ },
+ {
+  "file": "classes/MissedCallNotifierQueueableTest.cls",
+  "line": 46,
+  "method": "testMissedCallNotification",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_detail__c c = new Call_detail__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/MissedCallNotifierQueueableTest.cls",
+  "line": 47,
+  "method": "testMissedCallNotification",
+  "var": "c",
+  "field": "Lead__c",
+  "op": "=",
+  "statement": "c.Lead__c = lead.id",
+  "conditions": []
+ },
+ {
+  "file": "classes/MissedCallNotifierQueueableTest.cls",
+  "line": 48,
+  "method": "testMissedCallNotification",
+  "var": "c",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "c.Call_Type__c = 'Inbound Call'",
+  "conditions": []
+ },
+ {
+  "file": "classes/MissedCallNotifierQueueableTest.cls",
+  "line": 49,
+  "method": "testMissedCallNotification",
+  "var": "c",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "c.Call_From__c = '9712864221'",
+  "conditions": []
+ },
+ {
+  "file": "classes/MissedCallNotifierQueueableTest.cls",
+  "line": 50,
+  "method": "testMissedCallNotification",
+  "var": "c",
+  "field": "Call_To__c",
+  "op": "=",
+  "statement": "c.Call_To__c = '9751110824'",
+  "conditions": []
+ },
+ {
+  "file": "classes/MissedCallNotifierQueueableTest.cls",
+  "line": 51,
+  "method": "testMissedCallNotification",
+  "var": "c",
+  "field": "Start_Time__c",
+  "op": "=",
+  "statement": "c.Start_Time__c = System.now()",
+  "conditions": []
+ },
+ {
+  "file": "classes/MissedCallNotifierQueueableTest.cls",
+  "line": 52,
+  "method": "testMissedCallNotification",
+  "var": "c",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "c.Status__c = 'CANCEL'",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 16,
+  "method": "createOutboundTask",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 21,
+  "method": "createOutboundTask",
+  "var": "c",
+  "field": "Parent_ID__c",
+  "op": "=",
+  "statement": "c.Parent_ID__c = recordId",
+  "conditions": [
+   "if(recordId.substring(0,3)=='00Q')"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 22,
+  "method": "createOutboundTask",
+  "var": "c",
+  "field": "Lead__c",
+  "op": "=",
+  "statement": "c.Lead__c = recordId",
+  "conditions": [
+   "if(recordId.substring(0,3)=='00Q')"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 23,
+  "method": "createOutboundTask",
+  "var": "c",
+  "field": "status__c",
+  "op": "=",
+  "statement": "c.status__c='Originate'",
+  "conditions": [
+   "if(recordId.substring(0,3)=='00Q')"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 24,
+  "method": "createOutboundTask",
+  "var": "c",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "c.Call_Type__c='Outbound Call'",
+  "conditions": [
+   "if(recordId.substring(0,3)=='00Q')"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 30,
+  "method": "createOutboundTask",
+  "var": "c",
+  "field": "Parent_ID__c",
+  "op": "=",
+  "statement": "c.Parent_ID__c = recordId",
+  "conditions": [
+   "else if(recordId.substring(0, 3)=='a04') [i.e. NOT: if(recordId.substring(0,3)=='00Q')]"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 31,
+  "method": "createOutboundTask",
+  "var": "c",
+  "field": "Booking__c",
+  "op": "=",
+  "statement": "c.Booking__c = recordId",
+  "conditions": [
+   "else if(recordId.substring(0, 3)=='a04') [i.e. NOT: if(recordId.substring(0,3)=='00Q')]"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 32,
+  "method": "createOutboundTask",
+  "var": "c",
+  "field": "status__c",
+  "op": "=",
+  "statement": "c.status__c='Originate'",
+  "conditions": [
+   "else if(recordId.substring(0, 3)=='a04') [i.e. NOT: if(recordId.substring(0,3)=='00Q')]"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 33,
+  "method": "createOutboundTask",
+  "var": "c",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "c.Call_Type__c='Outbound Call'",
+  "conditions": [
+   "else if(recordId.substring(0, 3)=='a04') [i.e. NOT: if(recordId.substring(0,3)=='00Q')]"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 109,
+  "method": "createTaskIN",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c( Parent_ID__c = opportunityShareList[0].ParentId, Booking__c = opportunityShareList[0].ParentId, Call_Type__c='Inbound Call', status__c='CONNECTING', Call_ID__c =uniqueId, Call_From__c = MobileNo )",
+  "conditions": [
+   "if(MobileNo!=null)",
+   "try",
+   "if(postSales=='True')",
+   "if(opportunityShareList.size()==1)"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 131,
+  "method": "createTaskIN",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c( Parent_ID__c = LeadList[0].id, Lead__c = LeadList[0].id, Call_Type__c='Inbound Call', status__c='CONNECTING', Call_ID__c =uniqueId, OwnerId =sfId, Call_From__c = MobileNo )",
+  "conditions": [
+   "if(MobileNo!=null)",
+   "try",
+   "else [i.e. NOT: if(postSales=='True')]",
+   "if(LeadList.size()>0 && secondarySource.contains('OB_CALLBACK'))"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 159,
+  "method": "createTaskIN",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c( Parent_ID__c = LeadList[0].id, Lead__c = LeadList[0].id, Landing_Number__c=campaignNo, Call_Type__c='Inbound Call', status__c='CONNECTING', Call_ID__c =uniqueId, OwnerId =sfId, Call_From__c = MobileNo )",
+  "conditions": [
+   "if(MobileNo!=null)",
+   "try",
+   "else [i.e. NOT: if(postSales=='True')]",
+   "else if(LeadList.size()>0) [i.e. NOT: if(LeadList.size()>0 && secondarySource.contains('OB_CALLBACK'))]"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 187,
+  "method": "createTaskIN",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c( Parent_ID__c = newLead.id, Lead__c = newLead.id, Landing_Number__c=campaignNo, Call_Type__c='Inbound Call', status__c='CONNECTING', Call_ID__c =uniqueId, OwnerId =sfId, Call_From__c = MobileNo )",
+  "conditions": [
+   "if(MobileNo!=null)",
+   "try",
+   "else [i.e. NOT: if(postSales=='True')]",
+   "else [i.e. NOT: else if(LeadList.size()>0) [i.e. NOT: if(LeadList.size()>0 && secondarySource.contains('OB_CALLBACK'))]]"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 329,
+  "method": "updateTask",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 330,
+  "method": "updateTask",
+  "var": "c",
+  "field": "Id",
+  "op": "=",
+  "statement": "c.Id = taskId",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 331,
+  "method": "updateTask",
+  "var": "c",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "c.Status__c= CallStatus",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 332,
+  "method": "updateTask",
+  "var": "c",
+  "field": "Start_Time__c",
+  "op": "=",
+  "statement": "c.Start_Time__c = dateTimeValueStart",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 333,
+  "method": "updateTask",
+  "var": "c",
+  "field": "Call_ID__c",
+  "op": "=",
+  "statement": "c.Call_ID__c= uniqueId",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 334,
+  "method": "updateTask",
+  "var": "c",
+  "field": "End_Time__c",
+  "op": "=",
+  "statement": "c.End_Time__c= dateTimeValueEnd",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 335,
+  "method": "updateTask",
+  "var": "c",
+  "field": "Recording_File__c",
+  "op": "=",
+  "statement": "c.Recording_File__c= Call_record_link",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 336,
+  "method": "updateTask",
+  "var": "c",
+  "field": "OwnerId",
+  "op": "=",
+  "statement": "c.OwnerId=sfId",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 338,
+  "method": "updateTask",
+  "var": "c",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "c.Call_From__c=agentNum",
+  "conditions": [
+   "if(CallType=='Outbound')"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 339,
+  "method": "updateTask",
+  "var": "c",
+  "field": "Call_To__c",
+  "op": "=",
+  "statement": "c.Call_To__c=customerNum",
+  "conditions": [
+   "if(CallType=='Outbound')"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 342,
+  "method": "updateTask",
+  "var": "c",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "c.Call_From__c=customerNum",
+  "conditions": [
+   "else [i.e. NOT: if(CallType=='Outbound')]"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 343,
+  "method": "updateTask",
+  "var": "c",
+  "field": "Call_To__c",
+  "op": "=",
+  "statement": "c.Call_To__c=agentNum",
+  "conditions": [
+   "else [i.e. NOT: if(CallType=='Outbound')]"
+  ]
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 503,
+  "method": "handleFollowUp",
+  "var": "logRecord",
+  "field": "Call_Comments__c",
+  "op": "=",
+  "statement": "logRecord.Call_Comments__c=notes",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 504,
+  "method": "handleFollowUp",
+  "var": "logRecord",
+  "field": "Call_Rating__c",
+  "op": "=",
+  "statement": "logRecord.Call_Rating__c =rating",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 505,
+  "method": "handleFollowUp",
+  "var": "logRecord",
+  "field": "Disposition__c",
+  "op": "=",
+  "statement": "logRecord.Disposition__c=disposition",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 169,
+  "method": "clickToCall",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c()",
+  "conditions": [
+   "if(label.Insert_CallDetail_BeforeCall=='TRUE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 170,
+  "method": "clickToCall",
+  "var": "c",
+  "field": "Parent_ID__c",
+  "op": "=",
+  "statement": "c.Parent_ID__c = recordId",
+  "conditions": [
+   "if(label.Insert_CallDetail_BeforeCall=='TRUE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 171,
+  "method": "clickToCall",
+  "var": "c",
+  "field": "Lead__c",
+  "op": "=",
+  "statement": "c.Lead__c = recordId",
+  "conditions": [
+   "if(label.Insert_CallDetail_BeforeCall=='TRUE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 354,
+  "method": "clickToCallLMC",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 355,
+  "method": "clickToCallLMC",
+  "var": "c",
+  "field": "Parent_ID__c",
+  "op": "=",
+  "statement": "c.Parent_ID__c = recordId",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 356,
+  "method": "clickToCallLMC",
+  "var": "c",
+  "field": "Lead__c",
+  "op": "=",
+  "statement": "c.Lead__c = recordId",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 785,
+  "method": "inboundCall",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c()",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 789,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Parent_URL__c",
+  "op": "=",
+  "statement": "c.Parent_URL__c=url",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 790,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Parent_ID__c",
+  "op": "=",
+  "statement": "c.Parent_ID__c = l.id",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 791,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "c.Call_From__c = cw.callfrom",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 793,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Start_Time__c",
+  "op": "=",
+  "statement": "c.Start_Time__c = Datetime.valueof(cw.starttime)",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 794,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_ID__c",
+  "op": "=",
+  "statement": "c.Call_ID__c = cw.callid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 795,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "c.Call_Type__c='Inbound Call'",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 796,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_To__c",
+  "op": "=",
+  "statement": "c.Call_To__c=cw.empnumber",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 797,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Recording_File__c",
+  "op": "=",
+  "statement": "c.Recording_File__c=cw.filename",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 798,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "landing_number__c",
+  "op": "=",
+  "statement": "c.landing_number__c = cw.landingNumber",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 799,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "c.Status__c=cw.dialstatus",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 801,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "lead__c",
+  "op": "=",
+  "statement": "c.lead__c = l.id",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)",
+   "if(mcubeObject.Name == 'Lead')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 804,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Account__c",
+  "op": "=",
+  "statement": "c.Account__c = cw.refid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)",
+   "if(mcubeObject.Name == 'Account')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 807,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Contact__c",
+  "op": "=",
+  "statement": "c.Contact__c = cw.refid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)",
+   "if(mcubeObject.Name == 'Contact')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 810,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "case__c",
+  "op": "=",
+  "statement": "c.case__c = cw.refid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "if(cw.dialstatus == 'CONNECTING')",
+   "if(cList.size() == 0)",
+   "if(mcubeObject.Name == 'Case')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 826,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "End_Time__c",
+  "op": "=",
+  "statement": "c.End_Time__c = Datetime.valueof(cw.endtime)",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "else [i.e. NOT: if(cw.dialstatus == 'CONNECTING')]",
+   "if(cList.size() == 1)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 828,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "c.Status__c=cw.dialstatus",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "else [i.e. NOT: if(cw.dialstatus == 'CONNECTING')]",
+   "if(cList.size() == 1)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 831,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_Comments__c",
+  "op": "=",
+  "statement": "c.Call_Comments__c = 'Executive did not respond'",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "else [i.e. NOT: if(cw.dialstatus == 'CONNECTING')]",
+   "if(cList.size() == 1)",
+   "if(cw.status == 'CANCEL' || cw.status == 'BUSY')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 834,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Recording_File__c",
+  "op": "=",
+  "statement": "c.Recording_File__c= cw.filename",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive == null)",
+   "else [i.e. NOT: if(cw.dialstatus == 'CONNECTING')]",
+   "if(cList.size() == 1)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 847,
+  "method": "inboundCall",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c()",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 855,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Id",
+  "op": "=",
+  "statement": "c.Id = cw.calldetailid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')",
+   "if(cw.calldetailid != null && cw.calldetailid != '' && cw.calldetailid != 'NOVALUE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 857,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Parent_ID__c",
+  "op": "=",
+  "statement": "c.Parent_ID__c = cw.refid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 858,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Parent_URL__c",
+  "op": "=",
+  "statement": "c.Parent_URL__c= '/'+ cw.refid+'/view'",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 859,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "c.Status__c=cw.dialstatus",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 861,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_ID__c",
+  "op": "=",
+  "statement": "c.Call_ID__c = cw.CallId",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 862,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_From__c",
+  "op": "=",
+  "statement": "c.Call_From__c =cw.executive",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 864,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Start_Time__c",
+  "op": "=",
+  "statement": "c.Start_Time__c = Datetime.valueof(cw.starttime)",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 865,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Recording_File__c",
+  "op": "=",
+  "statement": "c.Recording_File__c= cw.filename",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 866,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "c.Status__c=cw.status",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 867,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_ID__c",
+  "op": "=",
+  "statement": "c.Call_ID__c = cw.callid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 868,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_Type__c",
+  "op": "=",
+  "statement": "c.Call_Type__c='Outbound Call'",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 869,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Call_To__c",
+  "op": "=",
+  "statement": "c.Call_To__c=cw.customer",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 871,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "lead__c",
+  "op": "=",
+  "statement": "c.lead__c = cw.refid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')",
+   "if(mcubeObject.Name == 'Lead')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 874,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Account__c",
+  "op": "=",
+  "statement": "c.Account__c = cw.refid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')",
+   "if(mcubeObject.Name == 'Account')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 877,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "Contact__c",
+  "op": "=",
+  "statement": "c.Contact__c = cw.refid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')",
+   "if(mcubeObject.Name == 'Contact')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 880,
+  "method": "inboundCall",
+  "var": "c",
+  "field": "case__c",
+  "op": "=",
+  "statement": "c.case__c = cw.refid",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "if(cw.status == 'ORIGINATE')",
+   "if(mcubeObject.Name == 'Case')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 897,
+  "method": "inboundCall",
+  "var": "c1",
+  "field": "End_Time__c",
+  "op": "=",
+  "statement": "c1.End_Time__c = Datetime.valueof(cw.endtime)",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "else [i.e. NOT: if(cw.status == 'ORIGINATE')]",
+   "if(cList.size() == 1)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 898,
+  "method": "inboundCall",
+  "var": "c1",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "c1.Status__c=cw.status",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "else [i.e. NOT: if(cw.status == 'ORIGINATE')]",
+   "if(cList.size() == 1)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 901,
+  "method": "inboundCall",
+  "var": "c1",
+  "field": "Call_Comments__c",
+  "op": "=",
+  "statement": "c1.Call_Comments__c = 'Executive did not respond'",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "else [i.e. NOT: if(cw.status == 'ORIGINATE')]",
+   "if(cList.size() == 1)",
+   "if(cw.status == 'EXECUTIVE BUSY')"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 905,
+  "method": "inboundCall",
+  "var": "c1",
+  "field": "Call_Comments__c",
+  "op": "=",
+  "statement": "c1.Call_Comments__c = 'Customer did not respond'",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "else [i.e. NOT: if(cw.status == 'ORIGINATE')]",
+   "if(cList.size() == 1)",
+   "else if(cw.status == 'Customer Busy') [i.e. NOT: if(cw.status == 'EXECUTIVE BUSY')]"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 907,
+  "method": "inboundCall",
+  "var": "c1",
+  "field": "Recording_File__c",
+  "op": "=",
+  "statement": "c1.Recording_File__c= cw.filename",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)",
+   "if(cw.executive != null)",
+   "else [i.e. NOT: if(cw.status == 'ORIGINATE')]",
+   "if(cList.size() == 1)"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 985,
+  "method": "updateCallDisposition",
+  "var": "cdList",
+  "field": "Call_Comments__c",
+  "op": "=",
+  "statement": "cdList[0].Call_Comments__c = callComments",
+  "conditions": [
+   "if(callComments != '' && callComments != null)",
+   "if(cdList.size() > 0 )"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 1021,
+  "method": "updateCallDisposition1",
+  "var": "cdList",
+  "field": "Call_Comments__c",
+  "op": "=",
+  "statement": "cdList[0].Call_Comments__c = callComments",
+  "conditions": [
+   "try",
+   "if (String.isNotBlank(callComments))",
+   "if (!cdList.isEmpty())"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 1022,
+  "method": "updateCallDisposition1",
+  "var": "cdList",
+  "field": "Call_Rating__c",
+  "op": "=",
+  "statement": "cdList[0].Call_Rating__c = callRating",
+  "conditions": [
+   "try",
+   "if (String.isNotBlank(callComments))",
+   "if (!cdList.isEmpty())"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 1055,
+  "method": "readCall",
+  "var": "new Call_Detail__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Call_Detail__c c = new Call_Detail__c()",
+  "conditions": [
+   "catch(exception e)"
+  ]
+ }
+]

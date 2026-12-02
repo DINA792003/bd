@@ -2,6 +2,7 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { newPermissionSetRoutes } from './permissionSets';
 
 const db = vi.hoisted(() => ({
   newPermissionSetFindFirst: vi.fn(),
@@ -53,7 +54,6 @@ vi.mock('../services/effectivePermissions', () => ({
   EffectivePermissionService: { invalidateUserPermissionsCache: db.invalidate },
 }));
 
-import { newPermissionSetRoutes } from './permissionSets';
 
 const servers: Server[] = [];
 

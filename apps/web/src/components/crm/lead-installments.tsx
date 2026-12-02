@@ -1,8 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { CalendarClock, CheckCircle2, Loader2, RotateCw } from "lucide-react";
-import { quotationScheduleAmounts } from "@dct-crm/shared";
+import { CalendarClock, CheckCircle2, Loader2, Receipt, RotateCw } from "lucide-react";
+import { quotationPaymentPlanTotal, quotationScheduleAmounts } from "@dct-crm/shared";
 import { bookingApi, receiptApi } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,8 +16,14 @@ interface Installment {
   milestone: string;
   percentage: number;
   dueMonths?: number;
-  dueDays?: number;
+  dueDays?: number | null;
+  dueText?: string | null;
   raiseDemandEnabled?: boolean;
+  amount?: number;
+  stageDue?: number;
+  amountBeforeGst?: number;
+  gstAmount?: number;
+  kind?: string;
 }
 
 interface InstallmentBooking {
@@ -32,13 +38,20 @@ interface InstallmentBooking {
     gstPercent?: number;
     gstAmount?: number;
     paymentPlanName: string;
-    paymentPlan: { installments?: Installment[] };
+    paymentPlan: {
+      bookingAdvanceAmount?: number;
+      remainingAmount?: number;
+      calculationMode?: string;
+      totalPaymentPlanAmount?: number;
+      installments?: Installment[];
+    };
   };
 }
 
 interface InstallmentReceipt {
   amount: number;
   kind: "MIS_SUBMISSION" | "CRM_PAYMENT";
+  purpose?: "GENERAL" | "BOOKING_ADVANCE";
   installmentIndex?: number | null;
   approvalStatus: "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "ISSUED";
   receivedDate: string;
@@ -55,7 +68,7 @@ interface ScheduleRow extends Installment {
   index: number;
   amount: number;
   paid: number;
-  dueDate: Date;
+  dueDate: Date | null;
 }
 
 const today = () => dateKey(new Date());
@@ -63,7 +76,15 @@ const currency = (amount: number) =>
   new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(amount);
 const displayDate = (value: Date | string) => formatDate(value);
 
-export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId: string; bookingId?: string }) {
+export function LeadInstallments({
+  leadId,
+  bookingId: fixedBookingId,
+  onCreateAdvanceReceipt,
+}: {
+  leadId: string;
+  bookingId?: string;
+  onCreateAdvanceReceipt?: () => void;
+}) {
   const { toast } = useToast();
   const [bookings, setBookings] = React.useState<InstallmentBooking[]>([]);
   const [receipts, setReceipts] = React.useState<InstallmentReceipt[]>([]);
@@ -110,9 +131,22 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
   const bookingReceipts = receipts
     .filter((receipt) => receipt.booking.id === bookingId && (receipt.approvalStatus === "APPROVED" || receipt.approvalStatus === "ISSUED"))
     .sort((a, b) => new Date(a.receivedDate).getTime() - new Date(b.receivedDate).getTime());
+  const advanceReceipts = receipts.filter((receipt) =>
+    receipt.booking.id === bookingId
+    && receipt.purpose === "BOOKING_ADVANCE"
+    && receipt.approvalStatus !== "REJECTED");
   const plan = booking?.quotation.paymentPlan?.installments || [];
-  const scheduleAmounts = quotationScheduleAmounts(booking?.quotation.totalPrice || 0, plan.map((installment) => installment.percentage));
+  const bookingAdvanceAmount = booking?.quotation.paymentPlan?.bookingAdvanceAmount ?? 0;
+  const bookingAdvancePaid = advanceReceipts
+    .filter((receipt) => receipt.approvalStatus === "APPROVED" || receipt.approvalStatus === "ISSUED")
+    .reduce((total, receipt) => total + receipt.amount, 0);
+  const bookingAdvanceReserved = advanceReceipts.reduce((total, receipt) => total + receipt.amount, 0);
+  const bookingAdvanceAvailable = Math.max(0, bookingAdvanceAmount - bookingAdvanceReserved);
+  const remainingAmount = booking?.quotation.paymentPlan?.remainingAmount
+    ?? Math.max(0, (booking?.quotation.totalPrice || 0) - bookingAdvanceAmount);
+  const scheduleAmounts = quotationScheduleAmounts(remainingAmount, plan.map((installment) => installment.percentage));
   const schedule: ScheduleRow[] = plan.map((installment, index) => {
+    const noDueDate = Boolean(installment.dueText?.trim()) || (installment.kind === "CORPUS_FUND" && installment.dueDays == null && installment.dueMonths == null);
     const bookingDay = dateKey(booking!.createdAt);
     const dueDate = new Date(`${bookingDay}T00:00:00.000Z`);
     if (installment.dueDays != null && Number.isFinite(installment.dueDays)) {
@@ -121,9 +155,16 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
       dueDate.setUTCMonth(dueDate.getUTCMonth() + (installment.dueMonths || 0));
     }
     const dueDateInTenantTimezone = crmDateToUtcStart(dueDate.toISOString().slice(0, 10), getTenantTimezone());
-    return { ...installment, index, amount: scheduleAmounts[index] || 0, paid: 0, dueDate: dueDateInTenantTimezone };
+    return {
+      ...installment,
+      index,
+      amount: installment.stageDue ?? installment.amount ?? scheduleAmounts[index] ?? 0,
+      paid: 0,
+      dueDate: noDueDate ? null : dueDateInTenantTimezone,
+    };
   });
   for (const receipt of bookingReceipts) {
+    if (receipt.purpose === "BOOKING_ADVANCE") continue;
     if (receipt.kind === "CRM_PAYMENT" && receipt.installmentIndex != null) {
       const row = schedule.find((item) => item.index === receipt.installmentIndex);
       if (row) row.paid += receipt.amount;
@@ -149,7 +190,9 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
     - refunds
       .filter((refund) => refund.booking.id === bookingId && refund.status === "APPROVED")
       .reduce((sum, refund) => sum + refund.amount, 0));
-  const outstanding = Math.max(0, (booking?.quotation.totalPrice || 0) - totalPaid);
+  const paymentPlanTotal = booking ? quotationPaymentPlanTotal(booking.quotation.totalPrice, booking.quotation.paymentPlan) : 0;
+  const villaCostSchedule = booking?.quotation.paymentPlan?.calculationMode === "VILLA_COST_V1";
+  const outstanding = Math.max(0, paymentPlanTotal - totalPaid);
   if (loading) {
     return <Card><CardContent className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Loading installments…</CardContent></Card>;
   }
@@ -188,12 +231,40 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
               </div>}
               {booking && (
                 <>
-                  <div className="grid gap-3 rounded-md border bg-slate-50 p-4 sm:grid-cols-3">
+                  <div className="grid gap-3 rounded-md border bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-3">
                     <Summary label="Payment Plan" value={booking.quotation.paymentPlanName} />
-                    <Summary label={(booking.quotation.gstAmount ?? 0) > 0 ? "Quotation Total (incl. GST)" : "Quotation Total"} value={currency(booking.quotation.totalPrice)} />
+                    <Summary label="Total Payment Plan Amount" value={currency(paymentPlanTotal)} />
+                    <Summary label="Booking Advance Amount" value={currency(bookingAdvanceAmount)} />
+                    <Summary label={villaCostSchedule ? "Remaining scheduled payable (including GST)" : "Remaining for milestones"} value={currency(remainingAmount)} />
                     {(booking.quotation.gstAmount ?? 0) > 0 && <Summary label={`GST (${booking.quotation.gstPercent}%)`} value={currency(booking.quotation.gstAmount ?? 0)} />}
                     <Summary label="Balance Remaining" value={currency(outstanding)} emphasized />
                   </div>
+                  {bookingAdvanceAmount > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-blue-100 bg-blue-50/60 px-4 py-3">
+                      <p className="text-sm text-slate-700">
+                        Booking advance received: <strong>{currency(bookingAdvancePaid)}</strong>
+                        {bookingAdvanceReserved > bookingAdvancePaid && (
+                          <span className="text-slate-500"> · Pending approval: {currency(bookingAdvanceReserved - bookingAdvancePaid)}</span>
+                        )}
+                      </p>
+                      {onCreateAdvanceReceipt && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={bookingAdvanceAvailable <= 0.005}
+                          onClick={onCreateAdvanceReceipt}
+                        >
+                          <Receipt className="mr-1.5 h-4 w-4" />
+                          {bookingAdvanceAvailable > 0.005
+                            ? "Create Booking Advance Receipt"
+                            : bookingAdvanceReserved > bookingAdvancePaid
+                              ? "Booking Advance Submitted"
+                              : "Booking Advance Received"}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                   {plan.length === 0 ? (
                     <p className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">No installment schedule is saved on this quotation.</p>
                   ) : (
@@ -203,6 +274,7 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
                           <tr><th className="px-4 py-3">Milestone</th><th className="px-4 py-3">Due Date</th><th className="px-4 py-3">Schedule Amount</th><th className="px-4 py-3">Paid</th><th className="px-4 py-3">Balance</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Action</th></tr>
                         </thead>
                         <tbody className="divide-y">
+                          {villaCostSchedule && <tr><td className="px-4 py-3">Token Advance</td><td className="px-4 py-3">{displayDate(booking.createdAt)}</td><td className="px-4 py-3">{currency(bookingAdvanceAmount)}</td><td className="px-4 py-3">{currency(bookingAdvancePaid)}</td><td className="px-4 py-3">{currency(Math.max(0, bookingAdvanceAmount - bookingAdvancePaid))}</td><td className="px-4 py-3">{bookingAdvancePaid >= bookingAdvanceAmount ? "Paid" : "Pending"}</td><td /></tr>}
                           {schedule.map((item, position) => {
                             const balance = Math.max(0, item.amount - item.paid);
                             const isPaid = balance <= 0.005;
@@ -210,12 +282,12 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
                             const previousPaid = schedule.slice(0, position).every((previous) => previous.amount - previous.paid <= 0.005);
                             return (
                               <tr key={item.index}>
-                                <td className="px-4 py-3"><span className="font-medium text-slate-900">{item.milestone}</span><span className="block text-xs text-slate-500">{item.percentage}% of quotation</span></td>
-                                <td className="px-4 py-3 text-slate-600">{displayDate(item.dueDate)}</td>
+                                <td className="px-4 py-3"><span className="font-medium text-slate-900">{item.milestone}</span><span className="block text-xs text-slate-500">{item.kind === "CORPUS_FUND" ? "Fixed additional charge" : `${item.percentage}% of ${villaCostSchedule ? "Villa cost before GST" : "remaining balance"}`}</span>{villaCostSchedule && <span className="block text-xs text-slate-500">Amount: {currency(item.amountBeforeGst ?? 0)} · GST: {currency(item.gstAmount ?? 0)}</span>}</td>
+                                <td className="px-4 py-3 text-slate-600">{item.dueDate ? displayDate(item.dueDate) : item.dueText?.trim() || "No due date"}</td>
                                 <td className="px-4 py-3">{currency(item.amount)}</td>
                                 <td className="px-4 py-3">{currency(item.paid)}</td>
                                 <td className="px-4 py-3 font-medium">{currency(balance)}</td>
-                                <td className="px-4 py-3"><Badge variant={isPaid ? "default" : "secondary"}>{isPaid ? "Paid" : item.paid > 0 ? "Partially paid" : dateKey(item.dueDate) < today() ? "Overdue" : "Pending"}</Badge></td>
+                                <td className="px-4 py-3"><Badge variant={isPaid ? "default" : "secondary"}>{isPaid ? "Paid" : item.paid > 0 ? "Partially paid" : item.dueDate && dateKey(item.dueDate) < today() ? "Overdue" : "Pending"}</Badge></td>
                                 <td className="px-4 py-3">
                                   {isPaid
                                     ? <CheckCircle2 className="h-4 w-4 text-emerald-600" />
@@ -227,10 +299,10 @@ export function LeadInstallments({ leadId, bookingId: fixedBookingId }: { leadId
                                           variant="outline"
                                           size="sm"
                                           disabled={!previousPaid}
-                                          aria-label={`Raise Demand for ${item.milestone}`}
-                                          onClick={() => toast({ title: "Raise Demand", description: "This feature is coming soon." })}
+                                          aria-label={`Demand Raise for ${item.milestone}`}
+                                          onClick={() => toast({ title: "Demand Raise", description: "This feature is coming soon." })}
                                         >
-                                          Raise Demand
+                                          Demand Raise
                                         </Button>
                                       </span>
                                     )}

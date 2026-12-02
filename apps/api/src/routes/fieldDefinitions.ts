@@ -5,6 +5,9 @@ import { requirePermission } from '../middleware/permissions';
 import { getAllFieldDefinitions, getUserFieldPermissions, invalidateCache } from '../services/metadata';
 import { denyUnlessUserObjectAdmin, isUserObjectName } from '../services/userObjectAccess';
 import { isHiddenUserField } from '../services/userObject';
+import { isSiteVisitImportField, withSiteVisitImportFields } from '../services/siteVisitImportFields';
+import { withCallDetailImportFields } from '../services/callDetailImportFields';
+import { canConfigureNativeField, canConfigureNativePicklist } from '@dct-crm/shared';
 
 const router = Router();
 router.use(authenticate);
@@ -57,9 +60,13 @@ router.get('/:objectName', async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, error: 'Object not found' });
     }
 
-    const { includeSystem, includeInactive } = req.query;
+    const { includeSystem, includeInactive, importFields } = req.query;
     const allFields = await getAllFieldDefinitions(req.tenantId!, object.id, object.name);
-    let fields: any[] = allFields;
+    let fields: any[] = importFields === 'true' && object.name.toLowerCase() === 'sitevisit'
+      ? withSiteVisitImportFields(allFields, object.id).map((field) => ({ ...field, siteVisitImportable: isSiteVisitImportField(field) }))
+      : importFields === 'true' && object.name.toLowerCase() === 'calldetail'
+        ? withCallDetailImportFields(allFields, object.id) : allFields;
+    if (importFields === 'true') fields = fields.filter((field: any) => field.visible !== false);
     if (includeSystem !== 'true') fields = fields.filter((field: any) => !field.isSystemField);
     if (includeInactive !== 'true') fields = fields.filter((field: any) => field.isActive);
     if (includeInactive === 'true') {
@@ -208,7 +215,11 @@ router.post('/:objectName', requirePermission('PROFILE_PERMISSION_MANAGE'), asyn
       where: { tenantId: req.tenantId!, objectId: object.id, isDefault: true },
     });
     if (defaultLayout) {
-      const sections = JSON.parse(defaultLayout.sections as string) as any[];
+      const storedSections = defaultLayout.sections;
+      const sections = typeof storedSections === 'string' ? JSON.parse(storedSections) : storedSections;
+      if (!Array.isArray(sections)) {
+        throw new Error('Default layout sections must be an array');
+      }
       const fieldExists = sections.some((section: any) =>
         section.fields && Array.isArray(section.fields) && section.fields.includes(fieldName)
       );
@@ -294,12 +305,171 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
       object.name.toLowerCase() === 'lead' &&
       existingField.name === 'leadInterest' &&
       existingField.fieldType === 'picklist';
+    const configurableNativePicklist = canConfigureNativePicklist(object.name, existingField);
 
     if (existingField.isSystemField) {
       return res.status(400).json({ success: false, error: 'System fields cannot be modified' });
     }
 
-    if (existingField.isStandardField && !configurableLeadInterest) {
+    if (
+      object.objectType === 'standard'
+      && (canConfigureNativeField(object.name, existingField) || configurableNativePicklist)
+    ) {
+      const allowed = new Set([
+        'label', 'description', 'helpText', 'required', 'defaultValue',
+        'searchable', 'sortable', 'filterable', 'visible', 'editable',
+        ...(configurableNativePicklist ? ['picklistValues'] : []),
+      ]);
+      if (Object.keys(req.body).some((key) => !allowed.has(key))) {
+        return res.status(400).json({
+          success: false,
+          error: 'Only supported field settings can be changed; field type and storage remain protected.',
+        });
+      }
+      const {
+        label, description, helpText, required, defaultValue,
+        searchable, sortable, filterable, visible, editable,
+      } = req.body;
+      if ((label !== undefined && (typeof label !== 'string' || !label.trim()))
+        || (description !== undefined && description !== null && typeof description !== 'string')
+        || (helpText !== undefined && helpText !== null && typeof helpText !== 'string')
+        || [required, searchable, sortable, filterable, visible, editable]
+          .some((value) => value !== undefined && typeof value !== 'boolean')
+        || (defaultValue !== undefined && defaultValue !== null && typeof defaultValue !== 'string')) {
+        return res.status(400).json({ success: false, error: 'Enter valid field settings.' });
+      }
+      let normalizedPicklistValues:
+        | { label: string; value: string; isActive: boolean; isDefault: boolean; displayOrder: number }[]
+        | undefined;
+      if (req.body.picklistValues !== undefined) {
+        if (!configurableNativePicklist || !Array.isArray(req.body.picklistValues)) {
+          return res.status(400).json({ success: false, error: 'Picklist values cannot be changed for this field.' });
+        }
+        const normalized: { label: string; value: string; isActive: boolean; isDefault: boolean; displayOrder: number }[] =
+          req.body.picklistValues.map((option: any, index: number) => {
+            const optionLabel = typeof option?.label === 'string' ? option.label.trim() : '';
+            const value = typeof option?.value === 'string' && option.value.trim()
+              ? option.value.trim()
+              : optionLabel.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+            return {
+              label: optionLabel,
+              value,
+              isActive: option?.isActive !== false,
+              isDefault: option?.isDefault === true,
+              displayOrder: Number.isInteger(option?.displayOrder) ? option.displayOrder : index,
+            };
+          });
+        normalizedPicklistValues = normalized;
+        if (
+          normalized.some((option) => !option.label || !option.value) ||
+          new Set(normalized.map((option) => option.value)).size !== normalized.length ||
+          normalized.filter((option) => option.isDefault).length > 1 ||
+          normalized.filter((option) => option.isActive).length === 0 ||
+          normalized.some((option) => option.isDefault && !option.isActive)
+        ) {
+          return res.status(400).json({ success: false, error: 'Picklists need unique values, at least one active option, and at most one active default' });
+        }
+      }
+      if (!normalizedPicklistValues && defaultValue !== undefined && defaultValue !== null
+        && (existingField.fieldType === 'picklist' || existingField.fieldType === 'multiPicklist')) {
+        const validValues = (await prisma.picklistValue.findMany({
+            where: { fieldId: existingField.id, isActive: true },
+            select: { value: true },
+        })).map((option) => option.value);
+        if (!validValues.includes(defaultValue)) {
+          return res.status(400).json({ success: false, error: 'Default value must be an active picklist option.' });
+        }
+      }
+      if (required === true && (existingField.fieldType === 'picklist' || existingField.fieldType === 'multiPicklist')
+        && (normalizedPicklistValues
+          ? normalizedPicklistValues.filter((option) => option.isActive).length === 0
+          : await prisma.picklistValue.count({ where: { fieldId: existingField.id, isActive: true } }) === 0)) {
+        return res.status(400).json({ success: false, error: 'A required picklist must retain at least one active value.' });
+      }
+
+      const field = await prisma.$transaction(async (transaction) => {
+        const updated = await transaction.fieldDefinition.update({
+          where: { id: existingField.id },
+          data: {
+            ...(label !== undefined && { label: label.trim() }),
+            ...(description !== undefined && { description }),
+            ...(helpText !== undefined && { helpText }),
+            ...(required !== undefined && { required }),
+            ...(normalizedPicklistValues
+              ? { defaultValue: normalizedPicklistValues.find((option) => option.isDefault)?.value ?? null }
+              : defaultValue !== undefined && { defaultValue }),
+            ...(searchable !== undefined && { searchable }),
+            ...(sortable !== undefined && { sortable }),
+            ...(filterable !== undefined && { filterable }),
+            ...(visible !== undefined && { visible }),
+            ...(editable !== undefined && { editable }),
+            updatedBy: req.user!.id,
+          },
+        });
+        if (normalizedPicklistValues) {
+          const retainedValues = normalizedPicklistValues.map((option) => option.value);
+          await transaction.picklistValue.deleteMany({
+            where: {
+              fieldId: updated.id,
+              ...(retainedValues.length ? { value: { notIn: retainedValues } } : {}),
+            },
+          });
+          for (const option of normalizedPicklistValues) {
+            await transaction.picklistValue.upsert({
+              where: { fieldId_value: { fieldId: updated.id, value: option.value } },
+              create: { tenantId: req.tenantId!, fieldId: updated.id, ...option },
+              update: option,
+            });
+          }
+        }
+        await transaction.auditLog.create({
+          data: {
+            tenantId: req.tenantId!,
+            userId: req.user!.id,
+            action: 'FIELD_UPDATED',
+            objectType: 'FieldDefinition',
+            objectId: updated.id,
+            oldValues: {
+              label: existingField.label,
+              description: existingField.description,
+              helpText: existingField.helpText,
+              required: existingField.required,
+              defaultValue: existingField.defaultValue,
+              searchable: existingField.searchable,
+              sortable: existingField.sortable,
+              filterable: existingField.filterable,
+              visible: existingField.visible,
+              editable: existingField.editable,
+            },
+            newValues: {
+              label: updated.label,
+              description: updated.description,
+              helpText: updated.helpText,
+              required: updated.required,
+              defaultValue: updated.defaultValue,
+              searchable: updated.searchable,
+              sortable: updated.sortable,
+              filterable: updated.filterable,
+              visible: updated.visible,
+              editable: updated.editable,
+            },
+          },
+        });
+        return transaction.fieldDefinition.findFirst({
+          where: { id: updated.id, tenantId: req.tenantId!, objectId: object.id },
+          include: { picklistValues: { orderBy: { displayOrder: 'asc' } } },
+        });
+      });
+      if (!field) throw new Error('Failed to reload the updated field');
+      invalidateCache(req.tenantId!, object.name);
+      return res.json({ success: true, data: field });
+    }
+
+    if (
+      (existingField.isStandardField || existingField.isNativeField)
+      && !configurableLeadInterest
+      && (object.objectType !== 'standard' || !canConfigureNativeField(object.name, existingField))
+    ) {
       return res.status(400).json({ success: false, error: 'Standard fields cannot be modified' });
     }
 
@@ -337,13 +507,17 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
       if (
         normalizedPicklistValues.some((option) => !option.label || !option.value) ||
         new Set(normalizedPicklistValues.map((option) => option.value)).size !== normalizedPicklistValues.length ||
-        normalizedPicklistValues.filter((option) => option.isDefault).length > 1
+        normalizedPicklistValues.filter((option) => option.isDefault).length > 1 ||
+        normalizedPicklistValues.some((option) => option.isDefault && !option.isActive)
       ) {
         return res.status(400).json({ success: false, error: 'Picklist values must have unique values and at most one default' });
       }
     }
 
-    if ((required ?? existingField.required) === true && existingField.fieldType === 'picklist') {
+    if (
+      (required ?? existingField.required) === true
+      && (existingField.fieldType === 'picklist' || existingField.fieldType === 'multiPicklist')
+    ) {
       const activePicklistValues = normalizedPicklistValues
         ? normalizedPicklistValues.filter((option) => option.isActive).length
         : await prisma.picklistValue.count({ where: { fieldId: existingField.id, isActive: true } });
@@ -361,7 +535,9 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
           ...(helpText !== undefined && { helpText }),
           ...(required !== undefined && { required }),
           ...(unique !== undefined && { unique }),
-          ...(defaultValue !== undefined && { defaultValue }),
+          ...(normalizedPicklistValues
+            ? { defaultValue: normalizedPicklistValues.find((option) => option.isDefault)?.value ?? null }
+            : defaultValue !== undefined && { defaultValue }),
           ...(searchable !== undefined && { searchable }),
           ...(sortable !== undefined && { sortable }),
           ...(filterable !== undefined && { filterable }),
@@ -383,12 +559,11 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
 
       if (normalizedPicklistValues) {
         const retainedValues = normalizedPicklistValues.map((option) => option.value);
-        await transaction.picklistValue.updateMany({
+        await transaction.picklistValue.deleteMany({
           where: {
             fieldId: updatedField.id,
             ...(retainedValues.length ? { value: { notIn: retainedValues } } : {}),
           },
-          data: { isActive: false, isDefault: false },
         });
         for (const option of normalizedPicklistValues) {
           await transaction.picklistValue.upsert({
@@ -419,8 +594,20 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
         action: 'FIELD_UPDATED',
         objectType: 'FieldDefinition',
         objectId: field.id,
-        oldValues: { label: existingField.label, fieldType: existingField.fieldType, required: existingField.required },
-        newValues: { label: field.label, fieldType: field.fieldType, required: field.required },
+        oldValues: {
+          label: existingField.label,
+          fieldType: existingField.fieldType,
+          required: existingField.required,
+          lookupObject: existingField.lookupObject,
+          lookupField: existingField.lookupField,
+        },
+        newValues: {
+          label: field.label,
+          fieldType: field.fieldType,
+          required: field.required,
+          lookupObject: field.lookupObject,
+          lookupField: field.lookupField,
+        },
       },
     });
 
@@ -450,6 +637,9 @@ router.patch('/:objectName/:fieldId/toggle', requirePermission('PROFILE_PERMISSI
 
     if (existingField.isSystemField) {
       return res.status(400).json({ success: false, error: 'System fields cannot be deactivated' });
+    }
+    if (existingField.isNativeField) {
+      return res.status(400).json({ success: false, error: 'Workflow fields cannot be deactivated' });
     }
 
     const newActiveState = !existingField.isActive;
@@ -550,6 +740,10 @@ router.delete('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MAN
 
     if (existingField.isSystemField) {
       return res.status(400).json({ success: false, error: 'System fields cannot be deleted' });
+    }
+
+    if (existingField.isNativeField) {
+      return res.status(400).json({ success: false, error: 'Workflow fields cannot be deleted' });
     }
 
     if (existingField.isStandardField) {

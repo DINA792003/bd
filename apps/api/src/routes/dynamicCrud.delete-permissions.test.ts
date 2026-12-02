@@ -2,6 +2,7 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dynamicCrudRoutes } from './dynamicCrud';
 
 const state = vi.hoisted(() => ({
   getUserObjectPermissions: vi.fn(),
@@ -44,7 +45,6 @@ vi.mock('../services/recordAccess', () => ({
   getReportRecordAccessClause: vi.fn(),
 }));
 
-import { dynamicCrudRoutes } from './dynamicCrud';
 
 const servers: Server[] = [];
 

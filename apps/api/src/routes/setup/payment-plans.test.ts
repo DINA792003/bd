@@ -1,7 +1,8 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { paymentPlanTotal, quotationScheduleAmounts } from '@dct-crm/shared';
+import { paymentPlanTotal, quotationScheduleAmounts, quotationScheduleBreakdown, villaPaymentSchedule } from '@dct-crm/shared';
+import router from './payment-plans';
 
 const state = vi.hoisted(() => ({
   user: { id: 'user-a', isAdmin: true, isSuperAdmin: false } as Record<string, unknown>,
@@ -33,7 +34,6 @@ vi.mock('../../middleware/auth', () => ({
 
 vi.mock('../../middleware/audit', () => ({ auditLog: vi.fn() }));
 
-import router from './payment-plans';
 
 const servers: Server[] = [];
 
@@ -58,6 +58,8 @@ const milestones = (percentages: number[]) =>
 const planBody = (percentages: number[], overrides: Record<string, unknown> = {}) => ({
   name: 'Plan',
   description: null,
+  bookingAdvanceAmount: null,
+  corpusFundAmount: null,
   isActive: true,
   isDefault: false,
   availableInQuotations: true,
@@ -70,6 +72,8 @@ const stored = (percentages: number[]) => ({
   tenantId: 'tenant-a',
   name: 'Plan',
   description: null,
+  bookingAdvanceAmount: null,
+  corpusFundAmount: null,
   isActive: true,
   isDefault: false,
   availableInQuotations: true,
@@ -92,6 +96,36 @@ afterEach(async () => {
 });
 
 describe('payment plan validation', () => {
+  it('stores text due terms and rejects ambiguous or invalid due values', async () => {
+    const text = { name: 'Handover', percentage: 100, dueDays: null, dueText: '  7 days from the date of demand raise  ' };
+    expect((await call('POST', '/', planBody([100], { milestones: [text] }))).status).toBe(201);
+    expect(state.plan.create.mock.calls[0][0].data.milestones.create[0]).toMatchObject({
+      dueDays: null, dueText: '7 days from the date of demand raise',
+    });
+    expect((await call('POST', '/', planBody([100], { milestones: [{ ...text, dueDays: 7 }] }))).status).toBe(400);
+    expect((await call('POST', '/', planBody([100], { milestones: [{ ...text, dueText: ' ' }] }))).status).toBe(400);
+    expect((await call('POST', '/', planBody([100], { milestones: [{ ...text, dueDays: 3651, dueText: null }] }))).status).toBe(400);
+  });
+
+  it('stores the Corpus Fund GST and Handing Over settings', async () => {
+    const response = await call('POST', '/', planBody([10, 90], {
+      corpusFundGstApplicable: true,
+      milestones: milestones([10, 90]).map((item, index) => ({ ...item, corpusFundAtHandover: index === 1 })),
+    }));
+    expect(response.status).toBe(201);
+    const saved = state.plan.create.mock.calls[0][0].data;
+    expect(saved.corpusFundGstApplicable).toBe(true);
+    expect(saved.milestones.create.map((item: { corpusFundAtHandover: boolean }) => item.corpusFundAtHandover)).toEqual([false, true]);
+  });
+
+  it('rejects multiple Corpus Fund Handing Over milestones', async () => {
+    const response = await call('POST', '/', planBody([10, 90], {
+      milestones: milestones([10, 90]).map((item) => ({ ...item, corpusFundAtHandover: true })),
+    }));
+    expect(response.status).toBe(400);
+    expect(state.plan.create).not.toHaveBeenCalled();
+  });
+
   it.each([
     [[10, 40, 50]],
     [[10, 40, 15, 12.5, 12.5, 5, 5]],
@@ -114,6 +148,28 @@ describe('payment plan validation', () => {
   it('allows an inactive draft that does not total 100%', async () => {
     const response = await call('POST', '/', planBody([10, 20], { isActive: false }));
     expect(response.status).toBe(201);
+  });
+
+  it('stores the optional Booking Advance Amount on the plan', async () => {
+    const response = await call('POST', '/', planBody([100], { bookingAdvanceAmount: 125000.5 }));
+    expect(response.status).toBe(201);
+    expect(state.plan.create.mock.calls[0][0].data.bookingAdvanceAmount).toBe(125000.5);
+  });
+
+  it('stores the optional Corpus Fund Amount on the plan', async () => {
+    const response = await call('POST', '/', planBody([100], { corpusFundAmount: 12500.75 }));
+    expect(response.status).toBe(201);
+    expect(state.plan.create.mock.calls[0][0].data.corpusFundAmount).toBe(12500.75);
+  });
+
+  it.each([-1, 100.123])('rejects invalid Corpus Fund Amount %s', async (corpusFundAmount) => {
+    expect((await call('POST', '/', planBody([100], { corpusFundAmount }))).status).toBe(400);
+    expect(state.plan.create).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, 100.123])('rejects invalid Booking Advance Amount %s', async (bookingAdvanceAmount) => {
+    expect((await call('POST', '/', planBody([100], { bookingAdvanceAmount }))).status).toBe(400);
+    expect(state.plan.create).not.toHaveBeenCalled();
   });
 
   it('rejects duplicate or empty milestone names and a default that is inactive', async () => {
@@ -147,11 +203,22 @@ describe('authorization and tenant isolation', () => {
   });
 
   it('only offers active, quotation-enabled plans from the caller tenant', async () => {
-    state.plan.findMany.mockResolvedValue([stored([10, 40, 50])]);
+    state.plan.findMany.mockResolvedValue([{ ...stored([10, 40, 50]), bookingAdvanceAmount: 25000, corpusFundAmount: 3000 }]);
     const response = await call('GET', '/available');
     expect(state.plan.findMany.mock.calls[0][0].where).toEqual({ tenantId: 'tenant-a', isActive: true, availableInQuotations: true });
-    const body = await response.json() as { data: Array<{ installments: Array<{ percentage: number }> }> };
+    const body = await response.json() as { data: Array<{ bookingAdvanceAmount: number | null; corpusFundAmount: number | null; installments: Array<{ percentage: number }> }> };
+    expect(body.data[0].bookingAdvanceAmount).toBe(25000);
+    expect(body.data[0].corpusFundAmount).toBe(3000);
     expect(body.data[0].installments.map((item) => item.percentage)).toEqual([10, 40, 50]);
+  });
+
+  it('includes text due terms when offering a plan for quotations', async () => {
+    state.plan.findMany.mockResolvedValue([{ ...stored([100]), milestones: [
+      { ...stored([100]).milestones[0], dueDays: null, dueText: 'Handing Over stage' },
+    ] }]);
+    const response = await call('GET', '/available');
+    const body = await response.json() as { data: Array<{ installments: Array<{ dueDays: number | null; dueText: string | null }> }> };
+    expect(body.data[0].installments[0]).toMatchObject({ dueDays: null, dueText: 'Handing Over stage' });
   });
 
   it('returns 404 when editing another tenant\'s plan', async () => {
@@ -175,6 +242,29 @@ describe('authorization and tenant isolation', () => {
 });
 
 describe('installment calculation', () => {
+  it('reconciles paise for Villa stages with zero GST and an advance', () => {
+    const rows = villaPaymentSchedule(1000.01, 0, 0, 100, [33.33, 66.67]);
+    expect(rows).toEqual([
+      { originalAmount: 333.3, amount: 233.3, gstAmount: 0, stageDue: 233.3 },
+      { originalAmount: 666.71, amount: 666.71, gstAmount: 0, stageDue: 666.71 },
+    ]);
+    expect(Math.round((100 + rows.reduce((sum, row) => sum + row.stageDue, 0)) * 100)).toBe(100001);
+  });
+
+  it('calculates incomplete draft percentages without assigning the unallocated balance to the last row', () => {
+    expect(quotationScheduleBreakdown(900, 45, [10, 20], false)).toEqual([
+      { amount: 90, gstAmount: 4.5, stageDue: 94.5 },
+      { amount: 180, gstAmount: 9, stageDue: 189 },
+    ]);
+  });
+
+  it('reconciles paise for a completed plan when GST is zero', () => {
+    expect(quotationScheduleBreakdown(900.01, 0, [50, 50])).toEqual([
+      { amount: 450.01, gstAmount: 0, stageDue: 450.01 },
+      { amount: 450, gstAmount: 0, stageDue: 450 },
+    ]);
+  });
+
   it('splits 50,00,000 across 10/40/50', () => {
     expect(quotationScheduleAmounts(5000000, [10, 40, 50])).toEqual([500000, 2000000, 2500000]);
   });

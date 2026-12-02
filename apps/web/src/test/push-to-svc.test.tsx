@@ -94,7 +94,7 @@ vi.mock("@/components/admin/layout-driven-form", () => ({
       projectEditButton,
       React.createElement("span", null, String(props.data[fieldName] ?? "")),
       React.createElement("button", { type: "button", onClick: () => props.onBeginEdit(fieldName) }, "Edit Area"),
-      props.editingField === fieldName
+      props.editingFieldName === fieldName
         ? React.createElement(
             "div",
             null,
@@ -103,7 +103,6 @@ vi.mock("@/components/admin/layout-driven-form", () => ({
               value: props.data[fieldName] ?? "",
               onChange: (event: React.ChangeEvent<HTMLInputElement>) => props.onChange(fieldName, event.target.value),
             }),
-            React.createElement("button", { type: "button", onClick: props.onSaveField }, "Save Area"),
           )
         : null,
     );
@@ -340,7 +339,7 @@ describe("Push to SVC", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Edit Area" }));
     fireEvent.change(screen.getByLabelText("Preferred Area"), { target: { value: "Mountain" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Area" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
       expect(testState.updateLead).toHaveBeenCalledWith("lead-1", {

@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { Download, FileCheck2, Loader2, Receipt, RotateCw } from "lucide-react";
-import { bookingApi, receiptApi } from "@/lib/api";
+import { bookingApi, objectDefinitionApi, receiptApi } from "@/lib/api";
+import { quotationPaymentPlanTotal } from "@dct-crm/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,6 +36,7 @@ interface ReceiptBooking {
     area: number;
     pricePerSqFt: number;
     totalPrice: number;
+    paymentPlan?: { bookingAdvanceAmount?: number | null; calculationMode?: string; totalPaymentPlanAmount?: number };
   };
 }
 
@@ -44,6 +46,7 @@ interface ReceiptRecord {
   receiptDate: string;
   receivedFrom: string;
   amount: number;
+  purpose?: "GENERAL" | "BOOKING_ADVANCE";
   paymentMode: string;
   transactionId?: string | null;
   receivedDate: string;
@@ -93,7 +96,8 @@ type ReceiptForm = {
   receivedDate: string;
 };
 
-const paymentModes = ["Cash", "Cheque", "Bank Transfer", "UPI", "Card", "Other"];
+type PicklistOption = { value: string; label: string; isDefault?: boolean };
+
 const today = () => new Date().toISOString().slice(0, 10);
 const currency = (amount: number) =>
   new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(amount);
@@ -116,6 +120,8 @@ function ReceiptField({ label, children }: { label: string; children: React.Reac
 export function LeadReceipts({
   leadId,
   bookingId,
+  receiptPurpose = "GENERAL",
+  onReceiptPurposeChange,
   createMode = false,
   onCreateModeChange,
   refundMode = false,
@@ -123,6 +129,8 @@ export function LeadReceipts({
 }: {
   leadId: string;
   bookingId?: string;
+  receiptPurpose?: "GENERAL" | "BOOKING_ADVANCE";
+  onReceiptPurposeChange?: (purpose: "GENERAL" | "BOOKING_ADVANCE") => void;
   createMode?: boolean;
   onCreateModeChange?: (open: boolean) => void;
   refundMode?: boolean;
@@ -132,6 +140,7 @@ export function LeadReceipts({
   const [bookings, setBookings] = React.useState<ReceiptBooking[]>([]);
   const [receipts, setReceipts] = React.useState<ReceiptRecord[]>([]);
   const [refunds, setRefunds] = React.useState<RefundRequestRecord[]>([]);
+  const [paymentModeOptions, setPaymentModeOptions] = React.useState<PicklistOption[]>([]);
   const [refundForm, setRefundForm] = React.useState({ customerName: "", customerPhone: "", customerEmail: "", amount: "", reason: "", refundReference: "" });
   const refundRequestKey = React.useRef("");
   const [form, setForm] = React.useState<ReceiptForm>({
@@ -155,12 +164,22 @@ export function LeadReceipts({
     setLoading(true);
     setLoadError("");
     try {
-      const [bookingResponse, receiptResponse, refundResponse] = await Promise.all([
+      const [bookingResponse, receiptResponse, refundResponse, fieldResponse] = await Promise.all([
         bookingApi.listForLead(leadId),
         receiptApi.listForLead(leadId),
         receiptApi.listRefundsForLead(leadId),
+        objectDefinitionApi.fields("Receipt"),
       ]);
       const bookingRows = (bookingResponse.data.data || []) as ReceiptBooking[];
+      const paymentModeField = (fieldResponse.data.data || []).find((field: any) => field.name === "paymentMode");
+      const configuredPaymentModes = (paymentModeField?.picklistValues || [])
+        .filter((option: any) => option.isActive !== false)
+        .map((option: any) => ({
+          value: String(option.value),
+          label: String(option.label || option.value),
+          isDefault: option.isDefault === true,
+        }));
+      setPaymentModeOptions(configuredPaymentModes);
       setBookings(bookingRows);
       setReceipts((receiptResponse.data.data || []) as ReceiptRecord[]);
       setRefunds((refundResponse.data.data || []) as RefundRequestRecord[]);
@@ -173,6 +192,12 @@ export function LeadReceipts({
           ...current,
           bookingId: selected?.id || "",
           receivedFrom: current.receivedFrom || fieldValue(selected?.firstApplicant?.name),
+          paymentMode: configuredPaymentModes.some((option: PicklistOption) => option.value === current.paymentMode)
+            ? current.paymentMode
+            : configuredPaymentModes.find((option: PicklistOption) => option.isDefault)?.value
+              || paymentModeField?.defaultValue
+              || configuredPaymentModes[0]?.value
+              || "",
         };
       });
     } catch (cause) {
@@ -209,9 +234,25 @@ export function LeadReceipts({
   const reservedRefunds = selectedRefunds
     .filter((refund) => refund.status === "APPROVED" || refund.status === "PENDING_APPROVAL")
     .reduce((total, refund) => total + refund.amount, 0);
-  const remainingBalance = Math.max(0, (selectedBooking?.quotation.totalPrice || 0) - approvedTotal + approvedRefunds);
-  const availableBalance = Math.max(0, (selectedBooking?.quotation.totalPrice || 0) - submittedTotal + approvedRefunds);
+  const quotationTotal = selectedBooking ? quotationPaymentPlanTotal(selectedBooking.quotation.totalPrice, selectedBooking.quotation.paymentPlan) : 0;
+  const remainingBalance = Math.max(0, quotationTotal - approvedTotal + approvedRefunds);
+  const availableBalance = Math.max(0, quotationTotal - submittedTotal + approvedRefunds);
   const refundableBalance = Math.max(0, approvedTotal - reservedRefunds);
+  const advanceReceipts = selectedReceipts.filter((receipt) =>
+    receipt.purpose === "BOOKING_ADVANCE" && receipt.approvalStatus !== "REJECTED");
+  const bookingAdvanceAmount = selectedBooking?.quotation.paymentPlan?.bookingAdvanceAmount || 0;
+  const bookingAdvanceAvailable = Math.max(
+    0,
+    bookingAdvanceAmount - advanceReceipts.reduce((total, receipt) => total + receipt.amount, 0),
+  );
+  const maxReceiptAmount = receiptPurpose === "BOOKING_ADVANCE"
+    ? Math.min(availableBalance, bookingAdvanceAvailable)
+    : availableBalance;
+  const receiptPurposeLabel = receiptPurpose === "BOOKING_ADVANCE" ? "Booking Advance" : "General Payment";
+  React.useEffect(() => {
+    if (receiptPurpose !== "BOOKING_ADVANCE") return;
+    setForm((current) => ({ ...current, amount: maxReceiptAmount > 0 ? String(maxReceiptAmount) : "" }));
+  }, [maxReceiptAmount, receiptPurpose, selectedBooking?.id]);
   React.useEffect(() => {
     if (!selectedBooking) return;
     setRefundForm((current) => ({
@@ -236,8 +277,8 @@ export function LeadReceipts({
       toast({ title: "Enter a valid amount", description: "The receipt amount must be greater than zero.", variant: "destructive" });
       return;
     }
-    if (amount > availableBalance + 0.005) {
-      toast({ title: "Amount exceeds the available balance", description: `Enter an amount up to ${currency(availableBalance)}.`, variant: "destructive" });
+    if (amount > maxReceiptAmount + 0.005) {
+      toast({ title: "Amount exceeds the available balance", description: `Enter an amount up to ${currency(maxReceiptAmount)}.`, variant: "destructive" });
       return;
     }
     setPreview({ ...form });
@@ -250,6 +291,7 @@ export function LeadReceipts({
       const response = await receiptApi.createForLead(leadId, {
         ...preview,
         amount: Number(preview.amount),
+        purpose: receiptPurpose,
         transactionId: preview.transactionId.trim(),
       });
       const receipt = response.data.data as ReceiptRecord;
@@ -271,14 +313,14 @@ export function LeadReceipts({
   };
 
   const createCustomerReceipt = async () => {
-    if (!selectedBooking || availableBalance <= 0) return;
+    if (!selectedBooking || maxReceiptAmount <= 0) return;
     if (!form.receivedFrom.trim() || !form.receiptDate || !form.receivedDate || !form.paymentMode || !form.transactionId.trim()) {
       toast({ title: "Complete the required fields", description: "Enter the customer and payment details, including the transaction ID.", variant: "destructive" });
       return;
     }
     const amount = Number(form.amount);
-    if (!Number.isFinite(amount) || amount <= 0 || amount > availableBalance + 0.005) {
-      toast({ title: "Enter a valid payment amount", description: `Enter an amount up to ${currency(availableBalance)}.`, variant: "destructive" });
+    if (!Number.isFinite(amount) || amount <= 0 || amount > maxReceiptAmount + 0.005) {
+      toast({ title: "Enter a valid payment amount", description: `Enter an amount up to ${currency(maxReceiptAmount)}.`, variant: "destructive" });
       return;
     }
     setSaving(true);
@@ -287,6 +329,7 @@ export function LeadReceipts({
         receiptDate: form.receiptDate,
         receivedFrom: form.receivedFrom,
         amount,
+        purpose: receiptPurpose,
         paymentMode: form.paymentMode,
         transactionId: form.transactionId.trim(),
         receivedDate: form.receivedDate,
@@ -457,6 +500,9 @@ export function LeadReceipts({
                   {bookings.map((booking) => <option key={booking.id} value={booking.id}>{booking.bookingNumber} · Plot {booking.unit.number} · {booking.status}</option>)}
                 </select>
               </ReceiptField>
+              <ReceiptField label="Payment Purpose">
+                <Input value={receiptPurposeLabel} readOnly aria-label="Payment Purpose" />
+              </ReceiptField>
 
               {selectedBooking?.status === "CONFIRMED" ? (
                 <div className="rounded-md border border-emerald-200 bg-emerald-50 p-4">
@@ -471,13 +517,13 @@ export function LeadReceipts({
               ) : approvedMisReceipt ? (
                 <>
                   <div className="grid gap-3 rounded-md border bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <ReceiptSummary label="Quotation Total" value={currency(selectedBooking?.quotation.totalPrice || 0)} />
+                    <ReceiptSummary label="Payment Plan Total" value={currency(quotationTotal)} />
                     <ReceiptSummary label="Paid and Approved" value={currency(approvedTotal)} />
                     <ReceiptSummary label="Pending Approval" value={currency(pendingTotal)} />
                     <ReceiptSummary label="Remaining Balance" value={currency(remainingBalance)} emphasized />
                   </div>
                   {remainingBalance > 0.005 ? (
-                    availableBalance > 0.005 ? (
+                    maxReceiptAmount > 0.005 ? (
                     <div className="space-y-4">
                       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                         <ReceiptField label="Receipt Date">
@@ -486,8 +532,8 @@ export function LeadReceipts({
                         <ReceiptField label="Received With Thanks From">
                           <Input value={form.receivedFrom} onChange={(event) => updateField("receivedFrom", event.target.value)} placeholder="Customer name" maxLength={200} />
                         </ReceiptField>
-                        <ReceiptField label="Amount Received (INR)">
-                          <CurrencyInput min="0.01" max={availableBalance} step="0.01" value={form.amount} onChange={(event) => updateField("amount", event.target.value)} placeholder={`Up to ${currency(availableBalance)}`} />
+                        <ReceiptField label={receiptPurpose === "BOOKING_ADVANCE" ? "Booking Advance Amount (INR)" : "Amount Received (INR)"}>
+                          <CurrencyInput min="0.01" max={maxReceiptAmount} step="0.01" value={form.amount} onChange={(event) => updateField("amount", event.target.value)} placeholder={`Up to ${currency(maxReceiptAmount)}`} />
                         </ReceiptField>
                         <ReceiptField label="Mode of Payment">
                           <select
@@ -496,7 +542,8 @@ export function LeadReceipts({
                             value={form.paymentMode}
                             onChange={(event) => updateField("paymentMode", event.target.value)}
                           >
-                            {paymentModes.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                            <option value="">Select a payment mode</option>
+                            {paymentModeOptions.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
                           </select>
                         </ReceiptField>
                         <ReceiptField label="Transaction ID">
@@ -507,7 +554,7 @@ export function LeadReceipts({
                         </ReceiptField>
                       </div>
                       <div className="flex justify-end border-t pt-4">
-                        <Button type="button" disabled={saving} onClick={() => void createCustomerReceipt()} className="bg-rose-700 text-white hover:bg-rose-800">
+                        <Button type="button" disabled={saving || maxReceiptAmount <= 0.005} onClick={() => void createCustomerReceipt()} className="bg-rose-700 text-white hover:bg-rose-800">
                           {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FileCheck2 className="mr-2 h-4 w-4" />}
                           {saving ? "Sending…" : "Send to Finance"}
                         </Button>
@@ -551,8 +598,8 @@ export function LeadReceipts({
                         <ReceiptField label="Received With Thanks From">
                           <Input value={form.receivedFrom} onChange={(event) => updateField("receivedFrom", event.target.value)} placeholder="Customer name" maxLength={200} />
                         </ReceiptField>
-                        <ReceiptField label="Amount (INR)">
-                          <CurrencyInput min="0.01" step="0.01" value={form.amount} onChange={(event) => updateField("amount", event.target.value)} placeholder="Enter payment amount" />
+                        <ReceiptField label={receiptPurpose === "BOOKING_ADVANCE" ? "Booking Advance Amount (INR)" : "Amount (INR)"}>
+                          <CurrencyInput min="0.01" max={maxReceiptAmount} step="0.01" value={form.amount} onChange={(event) => updateField("amount", event.target.value)} placeholder={`Up to ${currency(maxReceiptAmount)}`} />
                         </ReceiptField>
                         <ReceiptField label="Mode of Payment">
                           <select
@@ -561,7 +608,8 @@ export function LeadReceipts({
                             value={form.paymentMode}
                             onChange={(event) => updateField("paymentMode", event.target.value)}
                           >
-                            {paymentModes.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+                            <option value="">Select a payment mode</option>
+                            {paymentModeOptions.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
                           </select>
                         </ReceiptField>
                         <ReceiptField label="Transaction ID">
@@ -572,7 +620,7 @@ export function LeadReceipts({
                         </ReceiptField>
                       </div>
                       <div className="flex justify-end border-t pt-4">
-                        <Button type="button" onClick={generatePreview} className="bg-rose-700 text-white hover:bg-rose-800">
+                        <Button type="button" disabled={maxReceiptAmount <= 0.005} onClick={generatePreview} className="bg-rose-700 text-white hover:bg-rose-800">
                           <FileCheck2 className="mr-2 h-4 w-4" />Generate Receipt
                         </Button>
                       </div>
@@ -674,12 +722,13 @@ export function LeadReceipts({
           <div className="border-b bg-rose-50 px-5 py-4 text-center">
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-rose-700">Receipt Preview</p>
             <h2 className="mt-1 text-xl font-bold text-slate-900">{selectedBooking.project.name}</h2>
-            <p className="mt-1 text-sm text-slate-600">Payment Receipt · {selectedBooking.bookingNumber}</p>
+            <p className="mt-1 text-sm text-slate-600">{receiptPurposeLabel} Receipt · {selectedBooking.bookingNumber}</p>
           </div>
           <CardContent className="p-5">
             <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2">
               <ReceiptSummary label="Receipt Date" value={preview.receiptDate} date />
               <ReceiptSummary label="Received With Thanks From" value={preview.receivedFrom} />
+              <ReceiptSummary label="Payment Purpose" value={receiptPurposeLabel} />
               <ReceiptSummary label="Plot No." value={selectedBooking.unit.number} />
               <ReceiptSummary label="Area" value={selectedBooking.unit.area ? `${selectedBooking.unit.area.toLocaleString("en-IN")} sq ft` : "—"} />
               <ReceiptSummary label="Rate" value={currency(selectedBooking.quotation.pricePerSqFt)} />
@@ -687,7 +736,7 @@ export function LeadReceipts({
               <ReceiptSummary label="Mode of Payment" value={preview.paymentMode} />
               <ReceiptSummary label="Transaction ID" value={preview.transactionId || "—"} />
               <ReceiptSummary label="Received Date" value={preview.receivedDate} date />
-              <ReceiptSummary label="Quotation Total" value={currency(selectedBooking.quotation.totalPrice)} />
+              <ReceiptSummary label="Payment Plan Total" value={currency(quotationTotal)} />
             </div>
             <p className="mt-5 rounded-md bg-slate-50 p-3 text-xs leading-5 text-slate-600">
               {isFirstLeadReceipt
@@ -718,7 +767,10 @@ export function LeadReceipts({
                   <RotateCw className="mr-1.5 h-4 w-4" />Request Refund
                 </Button>
               )}
-              <Button type="button" size="sm" onClick={() => onCreateModeChange(true)}>
+              <Button type="button" size="sm" onClick={() => {
+                onReceiptPurposeChange?.("GENERAL");
+                onCreateModeChange(true);
+              }}>
                 <Receipt className="mr-1.5 h-4 w-4" />Create Receipt
               </Button>
             </div>
@@ -734,7 +786,7 @@ export function LeadReceipts({
                   <div className="flex h-9 w-9 items-center justify-center rounded-md bg-rose-50 text-rose-700"><Receipt className="h-4 w-4" /></div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-semibold text-slate-900">{receipt.receiptNumber} <span className="font-normal text-slate-500">· {receipt.booking.bookingNumber}</span></p>
-                    <p className="mt-0.5 text-xs text-slate-500">Plot {receipt.booking.unit.number} · {receipt.receivedFrom} · {receipt.paymentMode} · {displayDate(receipt.receivedDate)}</p>
+                    <p className="mt-0.5 text-xs text-slate-500">Plot {receipt.booking.unit.number} · {receipt.receivedFrom} · {receipt.purpose === "BOOKING_ADVANCE" ? "Booking Advance · " : ""}{receipt.paymentMode} · {displayDate(receipt.receivedDate)}</p>
                   </div>
                   <p className="text-sm font-semibold text-slate-900">{currency(receipt.amount)}</p>
                   <Badge variant={receipt.approvalStatus === "APPROVED" || receipt.approvalStatus === "ISSUED" ? "default" : "secondary"}>

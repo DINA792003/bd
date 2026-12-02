@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { changeLeadOwner } from './leadOwnerChange';
 
 const mocks = vi.hoisted(() => ({
   leadFindFirst: vi.fn(),
@@ -37,7 +38,6 @@ vi.mock('./recordAccess', () => ({
 vi.mock('./ownerHistory', () => ({ createOwnerHistory: mocks.createOwnerHistory }));
 vi.mock('./leadNotes', () => ({ appendLeadProcessNote: mocks.appendLeadProcessNote }));
 
-import { changeLeadOwner } from './leadOwnerChange';
 
 describe('manual lead owner change', () => {
   beforeEach(() => {
@@ -46,8 +46,8 @@ describe('manual lead owner change', () => {
       id: 'lead-1',
       tenantId: 'tenant-1',
       ownerId: 'old-owner',
-      status: 'LOST',
-      customFields: { sf_Lead_Status__c: 'Recovery - Sales' },
+      status: 'PROSPECT',
+      customFields: {},
       owner: { id: 'old-owner', firstName: 'Old', lastName: 'Owner' },
     });
     mocks.leadUpdate.mockResolvedValue({
@@ -91,5 +91,25 @@ describe('manual lead owner change', () => {
       where: { tenantId: 'tenant-1', leadId: 'lead-1', status: 'SCHEDULED' },
       data: { assigneeId: 'new-owner' },
     });
+  });
+
+  it('does not reassign scheduled children when a Lead is in Salesforce Recovery', async () => {
+    mocks.leadFindFirst.mockResolvedValue({
+      id: 'lead-1',
+      tenantId: 'tenant-1',
+      ownerId: 'old-owner',
+      status: 'LOST',
+      customFields: { sf_Lead_Status__c: 'Recovery - Sales' },
+      owner: { id: 'old-owner', firstName: 'Old', lastName: 'Owner' },
+    });
+
+    await changeLeadOwner({
+      leadId: 'lead-1',
+      newOwnerId: 'new-owner',
+      changedBy: { id: 'admin-1', tenantId: 'tenant-1' },
+    });
+
+    expect(mocks.followUpUpdateMany).not.toHaveBeenCalled();
+    expect(mocks.siteVisitUpdateMany).not.toHaveBeenCalled();
   });
 });

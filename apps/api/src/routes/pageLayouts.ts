@@ -154,7 +154,7 @@ router.put('/:objectName/:layoutId', requirePermission('PROFILE_PERMISSION_MANAG
     const { name, isDefault, sections } = req.body;
 
     if (sections !== undefined) {
-      const invalid = await validateIncomingSections(req.tenantId!, object.id, object.name, sections);
+      const invalid = await validateIncomingSections(req.tenantId!, object.id, object.name, sections, existing.sections);
       if (invalid) {
         return res.status(400).json({ success: false, error: invalid });
       }

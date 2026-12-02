@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { bulkImportRecords } from './dynamicCrud';
+import { importUserRows } from './userImport';
 
 const mocks = vi.hoisted(() => ({
   count: vi.fn(),
@@ -33,8 +35,6 @@ vi.mock('./userPhone', () => ({
 }));
 vi.mock('bcryptjs', () => ({ default: { hash: vi.fn().mockResolvedValue('hash') } }));
 
-import { bulkImportRecords } from './dynamicCrud';
-import { importUserRows } from './userImport';
 
 beforeEach(() => {
   vi.clearAllMocks();

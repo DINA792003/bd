@@ -34,8 +34,10 @@ async function main() {
         fieldType: field.fieldType,
         lookupObject: field.lookupObject,
         editable: field.editable !== false,
-        isCustomField: true,
-        isStandardField: false,
+        isSystemField: field.editable === false,
+        isCustomField: false,
+        isStandardField: true,
+        isNativeField: true,
         searchable: true,
         sortable: true,
         filterable: true,
@@ -46,8 +48,15 @@ async function main() {
     });
 
     await prisma.fieldDefinition.updateMany({
-      where: { tenantId: tenant.id, objectId: object.id },
-      data: { isCustomField: true, isStandardField: false },
+      where: { tenantId: tenant.id, objectId: object.id, name: { in: BOOKING_FIELDS.map(({ name }) => name) } },
+      data: { isCustomField: false, isStandardField: true, isNativeField: true },
+    });
+    const protectedBookingFieldNames = BOOKING_FIELDS
+      .filter((field) => field.editable === false)
+      .map(({ name }) => name);
+    await prisma.fieldDefinition.updateMany({
+      where: { tenantId: tenant.id, objectId: object.id, name: { in: protectedBookingFieldNames } },
+      data: { isSystemField: true, editable: false },
     });
 
     await prisma.fieldDefinition.updateMany({
@@ -71,9 +80,29 @@ async function main() {
       });
     }
 
-    const layoutRow = await prisma.pageLayout.findFirst({ where: { objectId: object.id, isDefault: true }, select: { id: true } });
+    const layoutRow = await prisma.pageLayout.findFirst({
+      where: { objectId: object.id, isDefault: true },
+      select: { id: true, sections: true },
+    });
     if (layoutRow) {
-      await prisma.pageLayout.update({ where: { id: layoutRow.id }, data: { sections: bookingLayoutSections() } });
+      const currentSections = typeof layoutRow.sections === 'string'
+        ? JSON.parse(layoutRow.sections)
+        : layoutRow.sections;
+      const mergedSections = Array.isArray(currentSections)
+        ? currentSections as Array<{ name: string; fields?: string[] }>
+        : [];
+      for (const section of bookingLayoutSections()) {
+        const current = mergedSections.find((candidate) => candidate.name === section.name);
+        if (current) {
+          current.fields = [...new Set([...(current.fields ?? []), ...section.fields])];
+        } else {
+          mergedSections.push(section);
+        }
+      }
+      await prisma.pageLayout.update({
+        where: { id: layoutRow.id },
+        data: { sections: mergedSections },
+      });
     }
 
     const layout = await prisma.pageLayout.findFirst({ where: { objectId: object.id, isDefault: true }, select: { id: true } });

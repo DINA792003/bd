@@ -127,7 +127,7 @@ const unitHints: FieldHints = {
 const unitUpdateHints: FieldHints = {
   ...unitHints,
   status: {
-    enumValues: ['AVAILABLE', 'RESERVED', 'BOOKED', 'HOLD', 'SOLD', 'BLOCKED'],
+    enumValues: ['AVAILABLE', 'RESERVED', 'BOOKED', 'REGISTERED', 'HOLD', 'SOLD', 'BLOCKED'],
     sample: 'AVAILABLE',
     description: 'Update also accepts RESERVED and BOOKED.',
   },

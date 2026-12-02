@@ -2,6 +2,9 @@ import express from 'express';
 import type { Server } from 'http';
 import bcrypt from 'bcryptjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { authenticate, generateToken } from '../middleware/auth';
+import { companyImpersonationRouter } from './impersonation';
+import { impersonationStore } from '../services/impersonationContext';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'impersonation-test-secret';
 
@@ -59,9 +62,6 @@ vi.mock('@dct-crm/db', () => {
   return { prisma };
 });
 
-import { authenticate, generateToken } from '../middleware/auth';
-import { companyImpersonationRouter } from './impersonation';
-import { impersonationStore } from '../services/impersonationContext';
 
 const servers: Server[] = [];
 const superadminRecord = {

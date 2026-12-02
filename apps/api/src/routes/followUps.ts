@@ -16,6 +16,7 @@ import { canAccessLeadId, getRecordScope } from '../services/recordAccess';
 import { followUpAccessWhere, followUpWriteAccessWhere } from '../services/followUpAccess';
 import { normalizeOverdueFollowUps, promoteNewLeadOnFirstActivity } from '../services/leadWorkflowExtras';
 import { tagLeadFollowUpEvents } from '../services/leadEventTagging';
+import { followUpStatusChangeData, logFollowUpStatusChangeRules } from '../services/salesforceFollowUpRules';
 import { appendLeadProcessNote } from '../services/leadNotes';
 import { getTenantTimezone } from '../services/tenantTimezone';
 
@@ -231,33 +232,35 @@ router.get('/:id', authorize('FollowUp', 'read'), async (req: AuthRequest, res: 
   }
 });
 
-router.post('/', authorize('FollowUp', 'create'), async (req: AuthRequest, res: Response) => {
-  try {
-    const data = followUpSchema.parse(req.body);
+export async function createFollowUpRecord(req: AuthRequest, input: unknown) {
+    const data = followUpSchema.parse(input);
     const scheduleError = (data.status || 'SCHEDULED') === 'SCHEDULED'
       ? futureFollowUpError(data.dueDate)
       : null;
-    if (scheduleError) return res.status(400).json({ success: false, error: scheduleError });
+    if (scheduleError) return { status: 400 as const, error: scheduleError };
     const links = await resolveFollowUpLinks(prisma, req.tenantId!, data);
-    if ('error' in links) return res.status(400).json({ success: false, error: links.error });
+    if ('error' in links) return { status: 400 as const, error: links.error };
 
-    if (links.leadId && !(await canAccessLeadId(req.user!, links.leadId))) {
-      return res.status(403).json({ success: false, error: 'You do not have access to the linked lead' });
+    if (links.leadId && (
+      !(await prisma.lead.findFirst({ where: { id: links.leadId, tenantId: req.tenantId! }, select: { id: true } }))
+      || !(await canAccessLeadId(req.user!, links.leadId))
+    )) {
+      return { status: 403 as const, error: 'You do not have access to the linked lead' };
     }
     const ownerId = data.ownerId || req.user!.id;
     if (!(await userIsInReportingScope(req, ownerId))) {
-      return res.status(403).json({ success: false, error: 'Assigned user is outside your reporting hierarchy' });
+      return { status: 403 as const, error: 'Assigned user is outside your reporting hierarchy' };
     }
     const activeOwner = await prisma.user.findFirst({
       where: { id: ownerId, tenantId: req.tenantId!, isActive: true },
       select: { id: true },
     });
     if (!activeOwner) {
-      return res.status(400).json({ success: false, error: 'Assigned user is not active in this company' });
+      return { status: 400 as const, error: 'Assigned user is not active in this company' };
     }
     const assignedToId = data.assignedToId || ownerId;
     if (!(await userIsInReportingScope(req, assignedToId))) {
-      return res.status(403).json({ success: false, error: 'Assigned user is outside your reporting hierarchy' });
+      return { status: 403 as const, error: 'Assigned user is outside your reporting hierarchy' };
     }
     if (assignedToId !== ownerId) {
       const activeAssignedTo = await prisma.user.findFirst({
@@ -265,7 +268,7 @@ router.post('/', authorize('FollowUp', 'create'), async (req: AuthRequest, res: 
         select: { id: true },
       });
       if (!activeAssignedTo) {
-        return res.status(400).json({ success: false, error: 'Assigned user is not active in this company' });
+        return { status: 400 as const, error: 'Assigned user is not active in this company' };
       }
     }
     const status = data.status || 'SCHEDULED';
@@ -348,7 +351,14 @@ router.post('/', authorize('FollowUp', 'create'), async (req: AuthRequest, res: 
       return created;
     });
 
-    res.status(201).json({ success: true, data: followUp });
+    return { status: 201 as const, data: followUp };
+}
+
+router.post('/', authorize('FollowUp', 'create'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await createFollowUpRecord(req, req.body);
+    if (result.status !== 201) return res.status(result.status).json({ success: false, error: result.error });
+    res.status(201).json({ success: true, data: result.data });
   } catch (error: any) {
     if (error.name === 'ZodError') {
       return res.status(400).json({ success: false, error: error.errors[0].message });
@@ -411,9 +421,6 @@ export async function updateFollowUpRecord(req: AuthRequest, id: string, input: 
     if ('error' in links) return { status: 400 as const, error: links.error || 'Invalid follow-up links' };
     const updateData: any = { ...data, leadId: links.leadId, enquiryId: links.enquiryId, bookingId: links.bookingId };
     if (data.dueDate) updateData.dueDate = new Date(data.dueDate);
-    if (data.status && data.status !== existingFollowUp.status && data.isSystemCancelled !== true) {
-      updateData.isSystemCancelled = false;
-    }
     if (data.status === 'COMPLETED') {
       updateData.isCompleted = true;
       updateData.completedAt = existingFollowUp.completedAt || new Date();
@@ -454,6 +461,15 @@ export async function updateFollowUpRecord(req: AuthRequest, id: string, input: 
           excludeId: existingFollowUp.id,
         });
       }
+      // Salesforce FollowUpTrigger before update: any status change resets Is_System_Cancelled__c;
+      // a change to Completed fills Owner's TL / Owner's Manager from the owner's role hierarchy.
+      const statusRuleData = await followUpStatusChangeData(tx, {
+        tenantId: req.tenantId!,
+        ownerId: updateData.ownerId ?? existingFollowUp.ownerId,
+        previousStatus: existingFollowUp.status,
+        nextStatus: resultingStatus,
+      });
+      Object.assign(updateData, statusRuleData);
       const updated = await tx.followUp.update({
         where: { id },
         data: updateData,
@@ -461,6 +477,13 @@ export async function updateFollowUpRecord(req: AuthRequest, id: string, input: 
           owner: { select: { id: true, firstName: true, lastName: true } },
           lead: { select: { id: true, firstName: true, lastName: true } },
         },
+      });
+      await logFollowUpStatusChangeRules(tx, {
+        tenantId: req.tenantId!,
+        leadId: updated.leadId,
+        followUpId: updated.id,
+        previous: existingFollowUp,
+        data: statusRuleData,
       });
 
       await tx.auditLog.create({
@@ -569,9 +592,23 @@ router.put('/:id/complete', authorize('FollowUp', 'edit'), async (req: AuthReque
     }
 
     const updatedFollowUp = await prisma.$transaction(async (tx) => {
+      // Salesforce FollowUpTrigger before update (status -> Completed): reset Is_System_Cancelled__c, fill Owner's TL / Manager
+      const statusRuleData = await followUpStatusChangeData(tx, {
+        tenantId: req.tenantId!,
+        ownerId: followUp.ownerId,
+        previousStatus: followUp.status,
+        nextStatus: 'COMPLETED',
+      });
       const updated = await tx.followUp.update({
         where: { id: req.params.id },
-        data: { isCompleted: true, completedAt: new Date(), isMissed: false, missedAt: null, status: 'COMPLETED', isSystemCancelled: false },
+        data: { isCompleted: true, completedAt: new Date(), isMissed: false, missedAt: null, status: 'COMPLETED', isSystemCancelled: false, ...statusRuleData },
+      });
+      await logFollowUpStatusChangeRules(tx, {
+        tenantId: req.tenantId!,
+        leadId: followUp.leadId,
+        followUpId: followUp.id,
+        previous: followUp,
+        data: statusRuleData,
       });
       await tx.auditLog.create({
         data: {
@@ -629,6 +666,14 @@ router.put('/:id/reopen', authorize('FollowUp', 'edit'), async (req: AuthRequest
           status: followUp.dueDate <= new Date() ? 'MISSED' : 'SCHEDULED',
           isSystemCancelled: false,
         },
+      });
+      // Salesforce FollowUpTrigger:77-79 - status change resets Is_System_Cancelled__c (history only; value set above)
+      await logFollowUpStatusChangeRules(tx, {
+        tenantId: req.tenantId!,
+        leadId: followUp.leadId,
+        followUpId: followUp.id,
+        previous: followUp,
+        data: { isSystemCancelled: false },
       });
       await tx.auditLog.create({
         data: {

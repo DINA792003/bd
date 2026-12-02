@@ -1,0 +1,109 @@
+industry	AUTOMOTIVE
+industry	CONSTRUCTION
+industry	EDUCATION
+industry	ENERGY
+industry	FINANCE
+industry	GOVERNMENT
+industry	HEALTHCARE
+industry	HOSPITALITY
+industry	MANUFACTURING
+industry	MEDIA
+industry	OTHER
+industry	REAL_ESTATE
+industry	RETAIL
+industry	TECHNOLOGY
+industry	TELECOMMUNICATIONS
+leadInterest	COLD
+leadInterest	DROPPED
+leadInterest	HOT
+leadInterest	PROSPECT
+leadInterest	UNABLE_TO_CONNECT
+leadInterest	WARM
+rating	COLD
+rating	HOT
+rating	WARM
+salutation	DR
+salutation	MR
+salutation	MRS
+salutation	MS
+salutation	PROF
+source	ADVERTISEMENT
+source	CHANNEL_PARTNER
+source	COLD_CALL
+source	FACEBOOK
+source	INSTAGRAM
+source	OTHER
+source	PORTAL
+source	REFERRAL
+source	TWITTER
+source	WALK_IN
+source	WEBSITE
+source	WHATSAPP
+source	YOUTUBE
+status	INCOMING
+status	LOST
+status	NEW
+status	PROSPECT
+status	SITE_VISIT_HAPPENED
+status	SITE_VISIT_SCHEDULED
+svc_bedroom_preference	1 BHK
+svc_bedroom_preference	2 BHK
+svc_bedroom_preference	3 BHK
+svc_bedroom_preference	4 BHK
+svc_bedroom_preference	5 BHK
+svc_bedroom_preference	6+ BHK
+svc_bedroom_preference	N/A
+svc_maximum_budget	1 crore
+svc_maximum_budget	1.5 crore
+svc_maximum_budget	10 crore
+svc_maximum_budget	10 lakhs
+svc_maximum_budget	15 lakhs
+svc_maximum_budget	2 crore
+svc_maximum_budget	20 lakhs
+svc_maximum_budget	25 lakhs
+svc_maximum_budget	3 crore
+svc_maximum_budget	30 lakhs
+svc_maximum_budget	35 lakhs
+svc_maximum_budget	40 lakhs
+svc_maximum_budget	45 lakhs
+svc_maximum_budget	5 crore
+svc_maximum_budget	5 lakhs
+svc_maximum_budget	50 lakhs
+svc_maximum_budget	75 lakhs
+svc_maximum_budget	Not Revealed
+svc_minimum_budget	1 crore
+svc_minimum_budget	1.5 crore
+svc_minimum_budget	10 crore
+svc_minimum_budget	10 lakhs
+svc_minimum_budget	15 lakhs
+svc_minimum_budget	2 crore
+svc_minimum_budget	20 lakhs
+svc_minimum_budget	25 lakhs
+svc_minimum_budget	3 crore
+svc_minimum_budget	30 lakhs
+svc_minimum_budget	35 lakhs
+svc_minimum_budget	40 lakhs
+svc_minimum_budget	45 lakhs
+svc_minimum_budget	5 crore
+svc_minimum_budget	5 lakhs
+svc_minimum_budget	50 lakhs
+svc_minimum_budget	75 lakhs
+svc_minimum_budget	Not Revealed
+svc_possession	1-2 Years
+svc_possession	2+ Years
+svc_possession	6-12 Months
+svc_possession	Ready to Move
+svc_possession	Within 6 Months
+svc_property_type	Apartment
+svc_property_type	Commercial
+svc_property_type	Duplex
+svc_property_type	Floor Villa
+svc_property_type	Independent House
+svc_property_type	Other
+svc_property_type	Plot
+svc_property_type	Villa
+svc_reason_to_buy	Family Use
+svc_reason_to_buy	Investment
+svc_reason_to_buy	Other
+svc_reason_to_buy	Rental Income
+svc_reason_to_buy	Self Use

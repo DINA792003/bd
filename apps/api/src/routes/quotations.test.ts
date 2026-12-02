@@ -2,7 +2,8 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { quotationScheduleAmounts } from '@dct-crm/shared';
+import { quotationScheduleBreakdown } from '@dct-crm/shared';
+import quotationsRouter from './quotations';
 
 const database = vi.hoisted(() => ({
   leadFindFirst: vi.fn(),
@@ -43,7 +44,6 @@ vi.mock('../middleware/authorization', () => ({
 vi.mock('../middleware/audit', () => ({ auditLog: vi.fn() }));
 vi.mock('../services/recordAccess', () => ({ canAccessLead: vi.fn(async () => true) }));
 
-import quotationsRouter from './quotations';
 
 const servers: Server[] = [];
 const tx = {
@@ -125,10 +125,148 @@ afterEach(async () => {
 });
 
 describe('POST /api/quotations/lead/:leadId', () => {
-  it('snapshots the tenant\'s configured plan server-side and records its id', async () => {
+  it.each([false, true])('saves the Unit Corpus Fund without GST even when the plan GST setting is %s', async (corpusFundGstApplicable) => {
+    database.unitFindFirst.mockResolvedValue({
+      id: 'unit-a', number: 'V-5', type: 'Villa', buildupArea: 1, status: 'AVAILABLE', gst: 5,
+      customFields: {
+        Villa_Land_Area__c: 1, Land_Rate__c: 7679100, Buildup_Rate__c: 7679100,
+        Corpus_Fund_Amount__c: 100000,
+      },
+    });
+    const percentages = [10, 40, 15, 12.5, 12.5, 5, 5];
+    database.templateFindFirst.mockResolvedValue({
+      id: 'template-a', name: 'Final Payment', bookingAdvanceAmount: '100000',
+      corpusFundAmount: '999999', corpusFundGstApplicable,
+      milestones: percentages.map((percentage, index) => ({
+        name: `Stage ${index + 1}`, percentage: String(percentage), dueDays: index * 10,
+        description: null, corpusFundAtHandover: index === 2,
+      })),
+    });
+    const response = await createQuotation({
+      ...quotationInput, pricePerSqFt: 1, plcPerSqFt: 0, discountPerSqFt: 0, paymentPlanId: 'template-a',
+    });
+    expect(response.status).toBe(201);
+    const created = database.quotationCreate.mock.calls[0][0].data;
+    expect(created.totalPrice).toBe(16126110);
+    expect(created.corpusFundAmount).toBe(100000);
+    expect(created.paymentPlan).toMatchObject({
+      calculationMode: 'VILLA_COST_V1',
+      bookingAdvanceAmount: 100000,
+      totalPaymentPlanAmount: 16226110,
+      corpusFundGstApplicable: false,
+    });
+    const rows: Array<{ milestone: string; kind?: string; amountBeforeGst: number; gstAmount: number; stageDue: number }> = created.paymentPlan.installments;
+    expect(rows[0]).toMatchObject({ amountBeforeGst: 1435820, gstAmount: 76791, stageDue: 1512611 });
+    expect(rows[1]).toMatchObject({ amountBeforeGst: 6143280, gstAmount: 307164, stageDue: 6450444 });
+    expect(rows[6].milestone).toBe('Stage 7');
+    expect(rows[7]).toMatchObject({
+      kind: 'CORPUS_FUND', amountBeforeGst: 100000, gstAmount: 0, stageDue: 100000,
+    });
+    expect(rows[7]).not.toHaveProperty('dueDays');
+    expect(rows[7]).not.toHaveProperty('dueMonths');
+    expect(Math.round(rows.reduce((sum, row) => sum + row.stageDue, 100000) * 100))
+      .toBe(Math.round(created.paymentPlan.totalPaymentPlanAmount * 100));
+  });
+
+  it('rejects a Villa advance that exceeds the first milestone before GST', async () => {
+    database.unitFindFirst.mockResolvedValue({
+      id: 'unit-a', number: 'V-5', type: 'Villa', buildupArea: 1, status: 'AVAILABLE', gst: 5,
+      customFields: { Villa_Land_Area__c: 1, Land_Rate__c: 500000, Buildup_Rate__c: 500000, Booking_Advance__c: 100001 },
+    });
+    const response = await createQuotation({ ...quotationInput, pricePerSqFt: 1, plcPerSqFt: 0, discountPerSqFt: 0 });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'Booking Advance cannot exceed the first milestone amount before GST' });
+    expect(database.quotationCreate).not.toHaveBeenCalled();
+  });
+
+  it('adds a Unit Corpus Fund without requiring a Handing Over milestone', async () => {
+    database.unitFindFirst.mockResolvedValue({
+      id: 'unit-a', number: 'V-5', type: 'Villa', buildupArea: 1, status: 'AVAILABLE', gst: 0,
+      customFields: { Villa_Land_Area__c: 1, Land_Rate__c: 500000, Buildup_Rate__c: 500000, Corpus_Fund_Amount__c: 10000 },
+    });
+
+    const response = await createQuotation({ ...quotationInput, pricePerSqFt: 1, plcPerSqFt: 0, discountPerSqFt: 0 });
+    expect(response.status).toBe(201);
+    const plan = database.quotationCreate.mock.calls[0][0].data.paymentPlan;
+    expect(plan.installments.at(-1)).toMatchObject({ kind: 'CORPUS_FUND', stageDue: 10000, gstAmount: 0 });
+    expect(plan.installments.at(-1)).not.toHaveProperty('dueDays');
+  });
+
+  it('does not add a Corpus Fund charge when the Unit amount is unset', async () => {
+    database.unitFindFirst.mockResolvedValue({
+      id: 'unit-a', number: 'V-5', type: 'Villa', buildupArea: 1, status: 'AVAILABLE', gst: 0,
+      customFields: { Villa_Land_Area__c: 1, Land_Rate__c: 500000, Buildup_Rate__c: 500000 },
+    });
+    const response = await createQuotation({
+      ...quotationInput, pricePerSqFt: 1, plcPerSqFt: 0, discountPerSqFt: 0,
+      paymentPlan: {
+        ...paymentPlan,
+        installments: paymentPlan.installments.map((item, index) => ({ ...item, corpusFundAtHandover: index === 2 })),
+      },
+    });
+    expect(response.status).toBe(201);
+    const plan = database.quotationCreate.mock.calls[0][0].data.paymentPlan;
+    expect(plan.installments).not.toContainEqual(expect.objectContaining({ kind: 'CORPUS_FUND' }));
+  });
+
+  it('saves the GST-inclusive remaining balance as the 100% milestone base without adding GST twice', async () => {
+    database.unitFindFirst.mockResolvedValueOnce({
+      id: 'unit-a', number: 'A-101', type: '2BHK', area: 1000, price: 18185950,
+      status: 'AVAILABLE', gst: 5,
+    });
+    const percentages = [10, 40, 15, 12.5, 12.5, 5, 5];
     database.templateFindFirst.mockResolvedValue({
       id: 'template-a',
       name: 'Construction linked',
+      bookingAdvanceAmount: '100000.00',
+      milestones: percentages.map((percentage, index) => ({
+        name: `Stage ${index + 1}`, percentage: String(percentage), dueDays: 0, description: null,
+      })),
+    });
+
+    const response = await createQuotation({
+      ...quotationInput, pricePerSqFt: 18185.95, plcPerSqFt: 0, discountPerSqFt: 0, paymentPlanId: 'template-a',
+    });
+
+    expect(response.status).toBe(201);
+    const created = database.quotationCreate.mock.calls[0][0].data;
+    expect(created.totalPrice).toBe(19095247.5);
+    expect(created.paymentPlan.bookingAdvanceAmount).toBe(100000);
+    expect(created.paymentPlan.remainingAmount).toBe(18995247.5);
+    const installments: Array<{ amountBeforeGst: number; gstAmount: number; stageDue: number }> = created.paymentPlan.installments;
+    expect(installments.map(({ amountBeforeGst, gstAmount, stageDue }) => [amountBeforeGst, gstAmount, stageDue])).toEqual([
+      [1809071.19, 90453.56, 1899524.75],
+      [7236284.76, 361814.24, 7598099],
+      [2713606.79, 135680.34, 2849287.13],
+      [2261338.99, 113066.95, 2374405.94],
+      [2261338.99, 113066.95, 2374405.94],
+      [904535.6, 45226.78, 949762.38],
+      [904535.58, 45226.78, 949762.36],
+    ]);
+    const totalPaise = (key: 'amountBeforeGst' | 'gstAmount' | 'stageDue') =>
+      installments.reduce((sum, item) => sum + Math.round(item[key] * 100), 0);
+    expect(totalPaise('amountBeforeGst')).toBe(1809071190);
+    expect(totalPaise('gstAmount')).toBe(90453560);
+    expect(totalPaise('stageDue')).toBe(1899524750);
+    expect(totalPaise('stageDue') + 100000 * 100).toBe(1909524750);
+  });
+
+  it('uses the plan Booking Advance in preference to the selected Unit field', async () => {
+    database.unitFindFirst.mockResolvedValueOnce({
+      id: 'unit-a',
+      number: 'A-101',
+      type: '2BHK',
+      area: 1000,
+      price: 1000000,
+      status: 'AVAILABLE',
+      gst: 5,
+      customFields: { Booking_Advance__c: 50000 },
+    });
+
+    database.templateFindFirst.mockResolvedValue({
+      id: 'template-a',
+      name: 'Construction linked',
+      bookingAdvanceAmount: '100000.00',
       milestones: [
         { name: 'Booking', percentage: '10', dueDays: 0, description: null },
         { name: 'Agreement', percentage: '40', dueDays: 30, description: 'Within 30 days' },
@@ -145,11 +283,116 @@ describe('POST /api/quotations/lead/:leadId', () => {
     const created = database.quotationCreate.mock.calls[0][0].data;
     expect(created.paymentPlanTemplateId).toBe('template-a');
     expect(created.paymentPlanName).toBe('Construction linked');
+    expect(created.paymentPlan.bookingAdvanceAmount).toBe(100000);
+    expect(created.paymentPlan.remainingAmount).toBe(965750);
+    expect(created.paymentPlan.bookingAdvanceAmount + created.paymentPlan.remainingAmount).toBe(created.totalPrice);
+    expect(created.paymentPlan.installments.reduce((sum: number, item: any) => sum + item.stageDue, 0))
+      .toBe(created.paymentPlan.remainingAmount);
     expect(created.paymentPlan.installments.map((item: any) => [item.milestone, item.percentage, item.amount])).toEqual([
-      ['Booking', 10, 101500],
-      ['Agreement', 40, 406000],
-      ['Possession', 50, 507500],
+      ['Booking', 10, 96575],
+      ['Agreement', 40, 386300],
+      ['Possession', 50, 482875],
     ]);
+  });
+
+  it('snapshots text due terms from the selected payment plan', async () => {
+    database.templateFindFirst.mockResolvedValue({
+      id: 'template-a',
+      name: 'Construction linked',
+      bookingAdvanceAmount: null,
+      milestones: [{ name: 'Handover', percentage: '100', dueDays: null, dueText: '7 days from the date of demand raise', description: null }],
+    });
+    const response = await createQuotation({ ...quotationInput, paymentPlanId: 'template-a' });
+    expect(response.status).toBe(201);
+    expect(database.quotationCreate.mock.calls[0][0].data.paymentPlan.installments[0]).toMatchObject({
+      dueDays: null, dueText: '7 days from the date of demand raise',
+    });
+  });
+
+  it('uses the Unit Booking Advance when the selected plan amount is blank', async () => {
+    database.unitFindFirst.mockResolvedValueOnce({
+      id: 'unit-a',
+      number: 'A-101',
+      type: '2BHK',
+      area: 1000,
+      price: 1000000,
+      status: 'AVAILABLE',
+      customFields: { Booking_Advance__c: 75000 },
+    });
+    database.templateFindFirst.mockResolvedValue({
+      id: 'template-a',
+      name: 'Construction linked',
+      bookingAdvanceAmount: null,
+      milestones: [
+        { name: 'Booking', percentage: '10', dueDays: 0, description: null },
+        { name: 'Agreement', percentage: '40', dueDays: 30, description: null },
+        { name: 'Possession', percentage: '50', dueDays: 365, description: null },
+      ],
+    });
+
+    const response = await createQuotation({ ...quotationInput, paymentPlanId: 'template-a' });
+
+    expect(response.status).toBe(201);
+    const created = database.quotationCreate.mock.calls[0][0].data;
+    expect(created.paymentPlan.bookingAdvanceAmount).toBe(75000);
+    expect(created.paymentPlan.bookingAdvanceAmount + created.paymentPlan.remainingAmount).toBe(created.totalPrice);
+  });
+
+  it('snapshots Corpus Fund Amount from the selected Unit', async () => {
+    database.unitFindFirst.mockResolvedValueOnce({
+      id: 'unit-a',
+      number: 'A-101',
+      type: '2BHK',
+      area: 1000,
+      price: 1000000,
+      status: 'AVAILABLE',
+      customFields: { Corpus_Fund_Amount__c: '12500.75' },
+    });
+
+    const response = await createQuotation();
+
+    expect(response.status).toBe(201);
+    expect(database.quotationCreate.mock.calls[0][0].data.corpusFundAmount).toBe(12500.75);
+  });
+
+  it('rejects a non-numeric Corpus Fund Amount from the selected Unit', async () => {
+    database.unitFindFirst.mockResolvedValueOnce({
+      id: 'unit-a',
+      number: 'A-101',
+      type: '2BHK',
+      area: 1000,
+      price: 1000000,
+      status: 'AVAILABLE',
+      customFields: { Corpus_Fund_Amount__c: 'not-an-amount' },
+    });
+
+    const response = await createQuotation();
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: 'The selected unit has an invalid Corpus Fund Amount',
+    });
+    expect(database.quotationCreate).not.toHaveBeenCalled();
+  });
+
+  it('rejects a unit booking advance greater than the quotation total', async () => {
+    database.unitFindFirst.mockResolvedValueOnce({
+      id: 'unit-a',
+      number: 'A-101',
+      type: '2BHK',
+      area: 1000,
+      price: 1000000,
+      status: 'AVAILABLE',
+      customFields: { Booking_Advance__c: 1015000.01 },
+    });
+
+    const response = await createQuotation();
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: 'Booking Advance cannot exceed the total quotation amount',
+    });
+    expect(database.quotationCreate).not.toHaveBeenCalled();
   });
 
   it('rejects an inactive, unavailable or other-tenant plan id', async () => {
@@ -165,10 +408,18 @@ describe('POST /api/quotations/lead/:leadId', () => {
     const body = await response.json();
 
     expect(response.status).toBe(201);
-    const amounts = quotationScheduleAmounts(1015000, [10, 25, 65]);
+    const breakdown = quotationScheduleBreakdown(1015000, 0, [10, 25, 65]);
     const savedPlan = {
       name: paymentPlan.name,
-      installments: paymentPlan.installments.map((installment, index) => ({ ...installment, amount: amounts[index] })),
+      bookingAdvanceAmount: 0,
+      remainingAmount: 1015000,
+      installments: paymentPlan.installments.map((installment, index) => ({
+        ...installment,
+        amount: breakdown[index].stageDue,
+        amountBeforeGst: breakdown[index].amount,
+        gstAmount: breakdown[index].gstAmount,
+        stageDue: breakdown[index].stageDue,
+      })),
     };
     expect(body).toMatchObject({
       success: true,
@@ -201,15 +452,41 @@ describe('POST /api/quotations/lead/:leadId', () => {
     };
     const response = await createQuotation({ ...quotationInput, paymentPlan: dayPlan });
     expect(response.status).toBe(201);
-    const amounts = quotationScheduleAmounts(1015000, [10, 40, 50]);
+    const breakdown = quotationScheduleBreakdown(1015000, 0, [10, 40, 50]);
     expect(database.quotationCreate).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         paymentPlan: {
           name: 'Day linked plan',
+          bookingAdvanceAmount: 0,
+          remainingAmount: 1015000,
           installments: [
-            { milestone: 'Booking', percentage: 10, dueDays: 0, amount: amounts[0] },
-            { milestone: 'Agreement', percentage: 40, dueDays: 60, amount: amounts[1] },
-            { milestone: 'Possession', percentage: 50, dueDays: 365, amount: amounts[2] },
+            {
+              milestone: 'Booking',
+              percentage: 10,
+              dueDays: 0,
+              amount: breakdown[0].stageDue,
+              amountBeforeGst: breakdown[0].amount,
+              gstAmount: breakdown[0].gstAmount,
+              stageDue: breakdown[0].stageDue,
+            },
+            {
+              milestone: 'Agreement',
+              percentage: 40,
+              dueDays: 60,
+              amount: breakdown[1].stageDue,
+              amountBeforeGst: breakdown[1].amount,
+              gstAmount: breakdown[1].gstAmount,
+              stageDue: breakdown[1].stageDue,
+            },
+            {
+              milestone: 'Possession',
+              percentage: 50,
+              dueDays: 365,
+              amount: breakdown[2].stageDue,
+              amountBeforeGst: breakdown[2].amount,
+              gstAmount: breakdown[2].gstAmount,
+              stageDue: breakdown[2].stageDue,
+            },
           ],
         },
       }),
@@ -322,6 +599,76 @@ describe('POST /api/quotations/lead/:leadId', () => {
         plcAmount: 50_000,
         discountAmount: 100_000,
         totalPrice: 1_950_000,
+      }),
+    }));
+  });
+
+  it('uses the selected Villa fields, calculates each component, and snapshots all Villa values', async () => {
+    database.unitFindFirst.mockResolvedValue({
+      id: 'unit-a',
+      number: 'V-101',
+      type: 'Villa',
+      area: 2000,
+      buildupArea: 1800,
+      price: 10_100_000,
+      status: 'AVAILABLE',
+      gst: 0,
+      plc: null,
+      customFields: {
+        Villa_Type__c: 'Type A',
+        Main_Door_Facing__c: 'EAST',
+        Villa_Land_Area__c: 1500,
+        Common_Land_Area__c: 200,
+        Common_Buildup_Area__c: 200,
+        Land_Rate__c: 3000,
+        Buildup_Rate__c: 2500,
+        Carpet_Area__c: 1500,
+      },
+    });
+
+    const response = await createQuotation({
+      ...quotationInput,
+      pricePerSqFt: 1,
+      plcPerSqFt: 150,
+      landDiscountPerSqFt: 200,
+      buildupDiscountPerSqFt: 100,
+    });
+
+    expect(response.status).toBe(201);
+    expect(database.quotationCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        area: 2000,
+        pricePerSqFt: 2500,
+        villaType: 'Type A',
+        facing: 'EAST',
+        villaLandArea: 1500,
+        commonLandArea: 200,
+        totalVillaLandArea: 1700,
+        landRate: 3000,
+        landDiscountPerSqFt: 200,
+        originalLandCost: 5_100_000,
+        landDiscountAmount: 340_000,
+        finalLandRate: 2800,
+        finalLandCost: 4_760_000,
+        villaBuildupArea: 1800,
+        commonBuildupArea: 200,
+        totalVillaSaleableArea: 2000,
+        buildupRate: 2500,
+        buildupDiscountPerSqFt: 100,
+        plcPerSqFt: 150,
+        originalBuildupCost: 5_000_000,
+        buildupDiscountAmount: 200_000,
+        totalPlcAmount: 300_000,
+        finalBuildupRate: 2550,
+        finalBuildupCost: 5_100_000,
+        carpetArea: 1500,
+        originalVillaCost: 10_100_000,
+        totalDiscountAmount: 540_000,
+        finalVillaAmount: 9_860_000,
+        basePrice: 10_100_000,
+        plcAmount: 300_000,
+        discountAmount: 540_000,
+        totalPrice: 9_860_000,
       }),
     }));
   });

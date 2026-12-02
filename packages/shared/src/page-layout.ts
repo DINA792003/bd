@@ -327,14 +327,19 @@ export function splitLargeSections(doc: LayoutDocument, size = LARGE_SECTION_SIZ
   return next.sections.length ? next : doc;
 }
 
-export function validateLayoutDocument(doc: LayoutDocument, fields: LayoutFieldRef[], objectName: string): string | null {
+export function validateLayoutDocument(
+  doc: LayoutDocument,
+  fields: LayoutFieldRef[],
+  objectName: string,
+  existingFieldNames: ReadonlySet<string> = new Set(),
+): string | null {
   const known = new Set(fields.map((field) => field.name));
   const seen = new Set<string>();
   for (const section of doc.sections) {
     if (!section.title.trim()) return 'Every section needs a name';
     for (const item of section.items) {
       if (item.type !== 'field' || !item.fieldApiName) continue;
-      if (known.size > 0 && !known.has(item.fieldApiName)) return `Unknown field ${item.fieldApiName}`;
+      if (known.size > 0 && !known.has(item.fieldApiName) && !existingFieldNames.has(item.fieldApiName)) return `Unknown field ${item.fieldApiName}`;
       if (seen.has(item.fieldApiName)) return `${item.fieldApiName} is placed more than once`;
       seen.add(item.fieldApiName);
     }

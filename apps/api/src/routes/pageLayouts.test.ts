@@ -1,10 +1,16 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pageLayoutRoutes } from './pageLayouts';
+import { pageLayoutRestRoutes } from './pageLayoutRest';
+import { parseLayoutDocument } from '@dct-crm/shared';
 
 const database = vi.hoisted(() => ({
   objectFindFirst: vi.fn(),
+  layoutFindFirst: vi.fn(),
   layoutUpdate: vi.fn(),
+  transaction: vi.fn(),
+  auditCreate: vi.fn(),
 }));
 
 const metadata = vi.hoisted(() => ({
@@ -16,7 +22,9 @@ const metadata = vi.hoisted(() => ({
 vi.mock('@dct-crm/db', () => ({
   prisma: {
     objectDefinition: { findFirst: database.objectFindFirst },
-    pageLayout: { update: database.layoutUpdate },
+    pageLayout: { findFirst: database.layoutFindFirst, update: database.layoutUpdate },
+    auditLog: { create: database.auditCreate },
+    $transaction: database.transaction,
   },
 }));
 
@@ -34,7 +42,6 @@ vi.mock('../middleware/permissions', () => ({
 
 vi.mock('../services/metadata', () => metadata);
 
-import { pageLayoutRoutes } from './pageLayouts';
 
 const servers: Server[] = [];
 
@@ -64,6 +71,23 @@ async function createDefaultLeadLayout(body: unknown) {
   });
 }
 
+async function updateSiteVisitLayout(route: 'object' | 'rest', sections: unknown) {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/layouts', pageLayoutRoutes);
+  app.use('/api/page-layouts', pageLayoutRestRoutes);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  const path = route === 'object' ? '/api/layouts/SiteVisit/layout-a' : '/api/page-layouts/layout-a';
+  return fetch(`http://127.0.0.1:${address.port}${path}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sections }),
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   database.objectFindFirst.mockResolvedValue({ id: 'lead-object-a', name: 'Lead' });
@@ -73,11 +97,70 @@ beforeEach(() => {
   ]);
   database.layoutUpdate.mockImplementation(({ data }: { data: { sections: string } }) => ({
     id: 'lead-layout-a',
+    name: 'Default Layout',
     sections: data.sections,
   }));
+  database.transaction.mockImplementation((callback) => callback({ pageLayout: { update: database.layoutUpdate } }));
+  database.auditCreate.mockResolvedValue({});
   metadata.getPageLayout.mockResolvedValue({
     id: 'lead-layout-a',
     sections: [{ name: 'Prospect Information', fields: ['svc_call_summary_remarks'] }],
+  });
+});
+
+describe.each(['object', 'rest'] as const)('PUT %s layout', (route) => {
+    const legacySections = [{ name: 'Site Visit Information', fields: ['name', 'description'] }];
+
+    beforeEach(() => {
+      database.objectFindFirst.mockResolvedValue({ id: 'sitevisit-object', name: 'SiteVisit' });
+      database.layoutFindFirst.mockResolvedValue({
+        id: 'layout-a',
+        objectId: 'sitevisit-object',
+        name: 'Default Layout',
+        sections: JSON.stringify(legacySections),
+        object: { id: 'sitevisit-object', name: 'SiteVisit' },
+      });
+      metadata.getAllFieldDefinitions.mockResolvedValue([{ name: 'Account__c', label: 'Account' }]);
+    });
+
+    it.each(['legacy', 'version 2'] as const)('saves a renamed section and preserves unavailable fields from a %s layout', async (format) => {
+      const doc = parseLayoutDocument(legacySections, 'Default Layout');
+      if (format === 'version 2') {
+        database.layoutFindFirst.mockResolvedValue({
+          id: 'layout-a',
+          objectId: 'sitevisit-object',
+          name: 'Default Layout',
+          sections: JSON.stringify(doc),
+          object: { id: 'sitevisit-object', name: 'SiteVisit' },
+        });
+      }
+      doc.sections[0].title = 'Information 55555';
+      const response = await updateSiteVisitLayout(route, doc);
+
+      expect(response.status).toBe(200);
+      const saved = JSON.parse(database.layoutUpdate.mock.calls[0][0].data.sections);
+      expect(saved.sections[0].title).toBe('Information 55555');
+      expect(saved.sections[0].items.map((item: { fieldApiName: string }) => item.fieldApiName))
+        .toEqual(['name', 'description']);
+    });
+
+    it('rejects new unknown fields even when the layout contains legacy references', async () => {
+      const doc = parseLayoutDocument(legacySections, 'Default Layout');
+      doc.sections[0].items.push({ ...doc.sections[0].items[0], id: 'new', fieldApiName: 'notAField' });
+      const response = await updateSiteVisitLayout(route, doc);
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({ error: 'Unknown field notAField' });
+      expect(database.transaction).not.toHaveBeenCalled();
+  });
+
+  it('still rejects duplicate legacy fields', async () => {
+    const doc = parseLayoutDocument(legacySections, 'Default Layout');
+    doc.sections[0].items.push({ ...doc.sections[0].items[0], id: 'duplicate' });
+    const response = await updateSiteVisitLayout(route, doc);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'name is placed more than once' });
   });
 });
 

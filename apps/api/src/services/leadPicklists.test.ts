@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getLeadPicklistOptions, validateLeadPicklists } from './leadPicklists';
 
 const mocks = vi.hoisted(() => ({
   findObject: vi.fn(),
@@ -12,7 +13,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { getLeadPicklistOptions, validateLeadPicklists } from './leadPicklists';
 
 describe('Lead picklist configuration', () => {
   beforeEach(() => {

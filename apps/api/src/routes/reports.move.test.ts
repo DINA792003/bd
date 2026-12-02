@@ -2,6 +2,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import reportRouter from './reports';
 
 const state = vi.hoisted(() => ({
   reportFind: vi.fn(),
@@ -38,7 +39,6 @@ vi.mock('../middleware/authorization', () => ({ authorize: () => (_req: Request,
 vi.mock('../middleware/permissions', () => ({ loadEffectivePermissions: (_req: Request, _res: Response, next: NextFunction) => next() }));
 vi.mock('../middleware/audit', () => ({ auditLog: state.audit }));
 
-import reportRouter from './reports';
 
 const servers: Server[] = [];
 

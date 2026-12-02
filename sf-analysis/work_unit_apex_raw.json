@@ -1,0 +1,1557 @@
+[
+ {
+  "file": "classes/AllDocument_MobileAPITest.cls",
+  "line": 22,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c(Name='U1',Project__c=project.id)",
+  "conditions": []
+ },
+ {
+  "file": "classes/ApprovalWrapperControllerTest.cls",
+  "line": 67,
+  "method": "setupTestData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/ApprovalWrapperControllerTest.cls",
+  "line": 68,
+  "method": "setupTestData",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/ApprovalWrapperControllerTest.cls",
+  "line": 69,
+  "method": "setupTestData",
+  "var": "pl",
+  "field": "Unit_Facing_Direction__c",
+  "op": "=",
+  "statement": "pl.Unit_Facing_Direction__c = 'South'",
+  "conditions": []
+ },
+ {
+  "file": "classes/ApprovalWrapperControllerTest.cls",
+  "line": 70,
+  "method": "setupTestData",
+  "var": "pl",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "pl.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BatchBirthdayReminderTest.cls",
+  "line": 30,
+  "method": "setUpData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/BatchBirthdayReminderTest.cls",
+  "line": 31,
+  "method": "setUpData",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c = pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 154,
+  "method": "releaseBookingAndUnit",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c()",
+  "conditions": [
+   "try",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 155,
+  "method": "releaseBookingAndUnit",
+  "var": "plot",
+  "field": "Id",
+  "op": "=",
+  "statement": "plot.Id = booking.Plot__c",
+  "conditions": [
+   "try",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 156,
+  "method": "releaseBookingAndUnit",
+  "var": "plot",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plot.Status__c = 'Available'",
+  "conditions": [
+   "try",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 196,
+  "method": "releaseAllExpiredBookings",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c p = new Plot__c()",
+  "conditions": [
+   "for (Booking__c booking : expiredBookings)",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 197,
+  "method": "releaseAllExpiredBookings",
+  "var": "p",
+  "field": "Id",
+  "op": "=",
+  "statement": "p.Id = booking.Plot__c",
+  "conditions": [
+   "for (Booking__c booking : expiredBookings)",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 198,
+  "method": "releaseAllExpiredBookings",
+  "var": "p",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "p.Status__c = 'Available'",
+  "conditions": [
+   "for (Booking__c booking : expiredBookings)",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 448,
+  "method": "changeUnitStatus",
+  "var": "plt",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plt.Status__c = plotIds.get(plt.Id)",
+  "conditions": [
+   "for (Plot__c plt : plotList)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 487,
+  "method": "saveBookingWithValidation",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c()",
+  "conditions": [
+   "try",
+   "if (bookingRecord.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 488,
+  "method": "saveBookingWithValidation",
+  "var": "plot",
+  "field": "Id",
+  "op": "=",
+  "statement": "plot.Id = bookingRecord.Plot__c",
+  "conditions": [
+   "try",
+   "if (bookingRecord.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 489,
+  "method": "saveBookingWithValidation",
+  "var": "plot",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plot.Status__c = 'Blocked'",
+  "conditions": [
+   "try",
+   "if (bookingRecord.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 524,
+  "method": "updatePaymentStatus",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c()",
+  "conditions": [
+   "if (paymentStatus == 'Received')",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 525,
+  "method": "updatePaymentStatus",
+  "var": "plot",
+  "field": "Id",
+  "op": "=",
+  "statement": "plot.Id = booking.Plot__c",
+  "conditions": [
+   "if (paymentStatus == 'Received')",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 526,
+  "method": "updatePaymentStatus",
+  "var": "plot",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plot.Status__c = 'Booked'",
+  "conditions": [
+   "if (paymentStatus == 'Received')",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingControllerTest.cls",
+  "line": 51,
+  "method": "setupTestData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "plots.add(new Plot__c( Name = 'Plot ' + i ))",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingControllerTest.cls",
+  "line": 223,
+  "method": "testReleaseBookingAndUnit",
+  "var": "plot",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plot.Status__c = 'Blocked'",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/BookingControllerTest.cls",
+  "line": 263,
+  "method": "testReleaseAllExpiredBookings",
+  "var": "plot",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plot.Status__c = 'Blocked'",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/BookingControllerTest.cls",
+  "line": 652,
+  "method": "testUpdatePaymentStatus_Received",
+  "var": "plot",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plot.Status__c = 'Blocked'",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/BookingDashboardController.cls",
+  "line": 164,
+  "method": "updateStatus",
+  "var": "ap",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "ap.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardControllerTest.cls",
+  "line": 14,
+  "method": "unitStatus",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot1 = new Plot__c( Name = '01', Status__c = 'Available', Tower__c = 'B', BHK_Type__c = '4BHK', Floor__c = '1', Project__c = project.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardControllerTest.cls",
+  "line": 24,
+  "method": "unitStatus",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot2 = new Plot__c( Name = '02', Status__c = 'Available', Tower__c = 'A', BHK_Type__c = '4BHK', Floor__c = '2', Project__c = project.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 205,
+  "method": "reserveUnit",
+  "var": "unit",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "unit.Status__c = 'Reserved'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 206,
+  "method": "reserveUnit",
+  "var": "unit",
+  "field": "Customer_Name__c",
+  "op": "=",
+  "statement": "unit.Customer_Name__c = customerName",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 207,
+  "method": "reserveUnit",
+  "var": "unit",
+  "field": "Executive__c",
+  "op": "=",
+  "statement": "unit.Executive__c = executiveId",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 214,
+  "method": "unreserveUnit",
+  "var": "unit",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "unit.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 215,
+  "method": "unreserveUnit",
+  "var": "unit",
+  "field": "Customer_Name__c",
+  "op": "=",
+  "statement": "unit.Customer_Name__c = null",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 216,
+  "method": "unreserveUnit",
+  "var": "unit",
+  "field": "Executive__c",
+  "op": "=",
+  "statement": "unit.Executive__c = null",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 299,
+  "method": "updateStatus",
+  "var": "ap",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "ap.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 300,
+  "method": "updateStatus",
+  "var": "ap",
+  "field": "Customer_Name__c",
+  "op": "=",
+  "statement": "ap.Customer_Name__c = null",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 301,
+  "method": "updateStatus",
+  "var": "ap",
+  "field": "Executive__c",
+  "op": "=",
+  "statement": "ap.Executive__c = null",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabControllerTest.cls",
+  "line": 14,
+  "method": "unitStatus",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot1 = new Plot__c( Name = '01', Status__c = 'Available', Tower__c = 'B', BHK_Type__c = '4BHK', Floor__c = '1', Project__c = project.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabControllerTest.cls",
+  "line": 24,
+  "method": "unitStatus",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot2 = new Plot__c( Name = '02', Status__c = 'Available', Tower__c = 'A', BHK_Type__c = '4BHK', Floor__c = '2', Project__c = project.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingFileUploadControllerTest.cls",
+  "line": 80,
+  "method": "setUpData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingFileUploadControllerTest.cls",
+  "line": 81,
+  "method": "setUpData",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingImageControllerTest.cls",
+  "line": 31,
+  "method": "testBookingImageController",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingImageControllerTest.cls",
+  "line": 32,
+  "method": "testBookingImageController",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingTriggerTest.cls",
+  "line": 205,
+  "method": "setUpData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingTriggerTest.cls",
+  "line": 206,
+  "method": "setUpData",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/BulkApprovalControllerTest.cls",
+  "line": 50,
+  "method": "setupTestData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/BulkApprovalControllerTest.cls",
+  "line": 51,
+  "method": "setupTestData",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/BulkLeadOwnerChangeTest.cls",
+  "line": 93,
+  "method": "setupTestData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/BulkLeadOwnerChangeTest.cls",
+  "line": 94,
+  "method": "setupTestData",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/BulkLeadOwnerChangeTest.cls",
+  "line": 95,
+  "method": "setupTestData",
+  "var": "pl",
+  "field": "Unit_Facing_Direction__c",
+  "op": "=",
+  "statement": "pl.Unit_Facing_Direction__c = 'South'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BulkLeadOwnerChangeTest.cls",
+  "line": 96,
+  "method": "setupTestData",
+  "var": "pl",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "pl.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/ConsolidatedReceiptControllerTest.cls",
+  "line": 44,
+  "method": "samp1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/ConsolidatedReceiptControllerTest.cls",
+  "line": 45,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/ConsolidatedReceiptControllerTest.cls",
+  "line": 46,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Name",
+  "op": "=",
+  "statement": "pl.Name='SI-23'",
+  "conditions": []
+ },
+ {
+  "file": "classes/DeleteResale_MobileAPITest.cls",
+  "line": 24,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/EMailControllerTest.cls",
+  "line": 45,
+  "method": "samp1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/EMailControllerTest.cls",
+  "line": 46,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/EditResale_MobileAPITest.cls",
+  "line": 24,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/FinalNOCControllerTest.cls",
+  "line": 27,
+  "method": "testmeth",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/FinalNOCControllerTest.cls",
+  "line": 28,
+  "method": "testmeth",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/HierarchialNotificationTest.cls",
+  "line": 99,
+  "method": "sitevisit",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pt = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/HierarchialNotificationTest.cls",
+  "line": 100,
+  "method": "sitevisit",
+  "var": "pt",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "pt.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/HierarchialNotificationTest.cls",
+  "line": 101,
+  "method": "sitevisit",
+  "var": "pt",
+  "field": "Name",
+  "op": "=",
+  "statement": "pt.Name = 'AD-23'",
+  "conditions": []
+ },
+ {
+  "file": "classes/HierarchialNotificationTest.cls",
+  "line": 102,
+  "method": "sitevisit",
+  "var": "pt",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pt.Project__c = pj.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/MyProjectDetails_MobileAPITest.cls",
+  "line": 31,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name='PDUnit', Project__c=proj.Id, Plot_Land_Area__c=123, Basic_Price__c=2500, Status__c='Available', Phase_Detail__c='Phase-1' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/MyWallet_MobileAPITest.cls",
+  "line": 25,
+  "method": "setupTestData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/NOCControllerTest.cls",
+  "line": 45,
+  "method": "samp1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/NOCControllerTest.cls",
+  "line": 46,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/NOCControllerTest.cls",
+  "line": 47,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Name",
+  "op": "=",
+  "statement": "pl.Name='SI-23'",
+  "conditions": []
+ },
+ {
+  "file": "classes/NOCControllerTest.cls",
+  "line": 48,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Plot_Land_Area__c",
+  "op": "=",
+  "statement": "pl.Plot_Land_Area__c = 2345",
+  "conditions": []
+ },
+ {
+  "file": "classes/NOCControllerTest.cls",
+  "line": 49,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Basic_Price__c",
+  "op": "=",
+  "statement": "pl.Basic_Price__c =787",
+  "conditions": []
+ },
+ {
+  "file": "classes/NewProjectBoardControllerClassTest.cls",
+  "line": 14,
+  "method": "method1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pp = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/NewProjectBoardControllerClassTest.cls",
+  "line": 15,
+  "method": "method1",
+  "var": "pp",
+  "field": "Name",
+  "op": "=",
+  "statement": "pp.Name='Test'",
+  "conditions": []
+ },
+ {
+  "file": "classes/NewProjectBoardControllerClassTest.cls",
+  "line": 16,
+  "method": "method1",
+  "var": "pp",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pp.Project__c=p.id",
+  "conditions": []
+ },
+ {
+  "file": "classes/NewResale_MobileAPITest.cls",
+  "line": 34,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/PaymentLegalDocument_APITest.cls",
+  "line": 25,
+  "method": "setupData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Unit101', Project__c = proj.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/PlotScreen_MobileAPITest.cls",
+  "line": 28,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "plots.add(new Plot__c( Name = 'Unit-' + status, Project__c = proj.Id, Phase_detail__c = 'Phase-1', Plot_Land_Area__c = 200, Unit_Facing_Direction__c = 'East', Status__c = status ))",
+  "conditions": []
+ },
+ {
+  "file": "classes/ProjectBoardControllerClassTest.cls",
+  "line": 14,
+  "method": "method1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pp = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/ProjectBoardControllerClassTest.cls",
+  "line": 15,
+  "method": "method1",
+  "var": "pp",
+  "field": "Name",
+  "op": "=",
+  "statement": "pp.Name='Test'",
+  "conditions": []
+ },
+ {
+  "file": "classes/ProjectBoardControllerClassTest.cls",
+  "line": 16,
+  "method": "method1",
+  "var": "pp",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pp.Project__c=p.id",
+  "conditions": []
+ },
+ {
+  "file": "classes/PushToCrmControllerTest.cls",
+  "line": 61,
+  "method": "samp1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/PushToCrmControllerTest.cls",
+  "line": 62,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/ReVisitControllerTest.cls",
+  "line": 46,
+  "method": "samp1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/ReVisitControllerTest.cls",
+  "line": 47,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Name",
+  "op": "=",
+  "statement": "pl.Name='Test'",
+  "conditions": []
+ },
+ {
+  "file": "classes/ReVisitControllerTest.cls",
+  "line": 48,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/ReceiptControllerTest.cls",
+  "line": 42,
+  "method": "samp1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/ReceiptControllerTest.cls",
+  "line": 43,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/ReceiptPDFControllerTest.cls",
+  "line": 43,
+  "method": "samp1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/ReceiptPDFControllerTest.cls",
+  "line": 44,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/ReceiptPDFControllerTest.cls",
+  "line": 45,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Name",
+  "op": "=",
+  "statement": "pl.Name = 'SI-12'",
+  "conditions": []
+ },
+ {
+  "file": "classes/RequestBuildAHome_MobileAPITest.cls",
+  "line": 24,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/RequestBuildingApproval_MobileAPITest.cls",
+  "line": 24,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/RequestForASV_MobileAPITest.cls",
+  "line": 24,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/RequestInteriorDesign_MobileAPITest.cls",
+  "line": 24,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/RequestQuote_MobileAPITest.cls",
+  "line": 32,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'RQPlot', Project__c = proj.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/RequestRegistration_MobileAPITest.cls",
+  "line": 24,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/ResaleList_MobileAPITest.cls",
+  "line": 24,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/SMSTemplateMsgControllerTest.cls",
+  "line": 19,
+  "method": "setupData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c(Name='U1',Project__c=project.id)",
+  "conditions": []
+ },
+ {
+  "file": "classes/SendEmailControllerTest.cls",
+  "line": 42,
+  "method": "testmeth",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/SendEmailControllerTest.cls",
+  "line": 43,
+  "method": "testmeth",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/SendReceiptToCustomerClassTest.cls",
+  "line": 27,
+  "method": "testmeth",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/SendReceiptToCustomerClassTest.cls",
+  "line": 28,
+  "method": "testmeth",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/SimplyfyFilesCntrlTest.cls",
+  "line": 80,
+  "method": "setUpData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/SimplyfyFilesCntrlTest.cls",
+  "line": 81,
+  "method": "setUpData",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/StatusControllerTest.cls",
+  "line": 150,
+  "method": "testAllMethods",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/StatusControllerTest.cls",
+  "line": 151,
+  "method": "testAllMethods",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c = pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/TestBirthdayEmailBatch.cls",
+  "line": 27,
+  "method": "setUpData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c(Project__c = pr.Id)",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitPriceChangeController.cls",
+  "line": 58,
+  "method": "updateOwner",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c c = new Plot__c()",
+  "conditions": [
+   "for(Plot__c con : contacts)"
+  ]
+ },
+ {
+  "file": "classes/UnitPriceChangeController.cls",
+  "line": 59,
+  "method": "updateOwner",
+  "var": "c",
+  "field": "Id",
+  "op": "=",
+  "statement": "c.Id = con.Id",
+  "conditions": [
+   "for(Plot__c con : contacts)"
+  ]
+ },
+ {
+  "file": "classes/UnitPriceChangeController.cls",
+  "line": 62,
+  "method": "updateOwner",
+  "var": "c",
+  "field": "Basic_Price__c",
+  "op": "=",
+  "statement": "c.Basic_Price__c =price",
+  "conditions": [
+   "for(Plot__c con : contacts)",
+   "if(price != null)"
+  ]
+ },
+ {
+  "file": "classes/UnitPriceChangeControllerTest.cls",
+  "line": 45,
+  "method": "samp1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitPriceChangeControllerTest.cls",
+  "line": 46,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Name",
+  "op": "=",
+  "statement": "pl.Name='Test'",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitPriceChangeControllerTest.cls",
+  "line": 47,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitReservationTriggerTest.cls",
+  "line": 12,
+  "method": "testUnreserveUpdatesPlot",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Test Plot', Status__c = 'Reserved', Customer_Name__c = 'John Doe', Executive__c = null, Reservation_Comments__c = 'Reserved for testing', Project__c =pj.id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitReservationTriggerTest.cls",
+  "line": 45,
+  "method": "testNoChangeWhenStatusNotUnreserved",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Test Plot 2', Status__c = 'Reserved', Customer_Name__c = 'Jane Doe', Executive__c = null, Reservation_Comments__c = 'Keep reserved', Project__c=pj.Id )",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 212,
+  "method": "swapOneToMany",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = oldUnitId, Status__c = 'Available', Booking__c = null)",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 228,
+  "method": "swapOneToMany",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = firstUnit.Id, Status__c = 'Booked', Booking__c = originalBooking.Id)",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 266,
+  "method": "swapOneToMany",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "unitsToUpdate.add(new Plot__c( Id = newUnits[i].Id, Status__c = 'Booked', Booking__c = newBookings[i-1].Id ))",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 357,
+  "method": "swapManyToOne",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "oldUnitsToFree.add(new Plot__c(Id = b.Plot__c, Status__c = 'Available', Booking__c = null))",
+  "conditions": [
+   "try",
+   "for(Booking__c b : sourceBookings)",
+   "if(b.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 392,
+  "method": "swapManyToOne",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = newUnitId, Status__c = 'Booked', Booking__c = consolidatedBooking.Id)",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 505,
+  "method": "performSameProjectSwap",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = oldUnitId, Status__c = 'Available', Booking__c = null)",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 515,
+  "method": "performSameProjectSwap",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = newUnitId, Status__c = 'Booked', Booking__c = originalBooking.Id)",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 524,
+  "method": "performDifferentProjectSwap",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = oldUnitId, Status__c = 'Available', Booking__c = null)",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 544,
+  "method": "performDifferentProjectSwap",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = newUnitId, Status__c = 'Booked', Booking__c = newBooking.Id)",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapControllerTest.cls",
+  "line": 12,
+  "method": "setupTestData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c unit23 = new Plot__c( Name = '23', Project__c = project1.Id, Status__c = 'Booked', Plot_Size__c = 1200, Plot_Type__c = 'Land' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapControllerTest.cls",
+  "line": 20,
+  "method": "setupTestData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c unit34 = new Plot__c( Name = '34', Project__c = project1.Id, Status__c = 'Available', Plot_Size__c = 1200, Plot_Type__c = 'Land' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapControllerTest.cls",
+  "line": 28,
+  "method": "setupTestData",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c unit23B = new Plot__c( Name = '23B', Project__c = project2.Id, Status__c = 'Available', Plot_Size__c = 1200, Plot_Type__c = 'Land' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapControllerTest.cls",
+  "line": 52,
+  "method": "setupTestData",
+  "var": "unit23",
+  "field": "Booking__c",
+  "op": "=",
+  "statement": "unit23.Booking__c = booking.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitTriggerTest.cls",
+  "line": 10,
+  "method": "testclas",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pt = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitTriggerTest.cls",
+  "line": 11,
+  "method": "testclas",
+  "var": "pt",
+  "field": "Name",
+  "op": "=",
+  "statement": "pt.Name='ES-789'",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitTriggerTest.cls",
+  "line": 12,
+  "method": "testclas",
+  "var": "pt",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "pt.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitTriggerTest.cls",
+  "line": 13,
+  "method": "testclas",
+  "var": "pt",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pt.Project__c = pj.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitTriggerTest.cls",
+  "line": 23,
+  "method": "testclas",
+  "var": "pt",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "pt.Status__c='Blocked'",
+  "conditions": []
+ },
+ {
+  "file": "classes/UpdateLastNotesTest.cls",
+  "line": 77,
+  "method": "notes",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/UpdateLastNotesTest.cls",
+  "line": 78,
+  "method": "notes",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/UpdateLastNotesTest.cls",
+  "line": 80,
+  "method": "notes",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c p2 = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/UpdateLastNotesTest.cls",
+  "line": 81,
+  "method": "notes",
+  "var": "p2",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "p2.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/UsersProjectList_MobileAPITest.cls",
+  "line": 24,
+  "method": "setup",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c( Name = 'Plot 101', Project__c = project.Id, Plot_Land_Area__c = 1000, Status__c = 'Booked' )",
+  "conditions": []
+ },
+ {
+  "file": "classes/convertValueToWordsTest.cls",
+  "line": 48,
+  "method": "samp1",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/convertValueToWordsTest.cls",
+  "line": 49,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "classes/convertValueToWordsTest.cls",
+  "line": 50,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Name",
+  "op": "=",
+  "statement": "pl.Name='SI-8'",
+  "conditions": []
+ },
+ {
+  "file": "classes/convertValueToWordsTest.cls",
+  "line": 51,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Basic_Price__c",
+  "op": "=",
+  "statement": "pl.Basic_Price__c = 1000",
+  "conditions": []
+ },
+ {
+  "file": "classes/convertValueToWordsTest.cls",
+  "line": 52,
+  "method": "samp1",
+  "var": "pl",
+  "field": "Plot_Land_Area__c",
+  "op": "=",
+  "statement": "pl.Plot_Land_Area__c = 780",
+  "conditions": []
+ },
+ {
+  "file": "classes/transferLeadControllerTest.cls",
+  "line": 44,
+  "method": "WelcomeMailtest",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c pl = new Plot__c()",
+  "conditions": []
+ },
+ {
+  "file": "classes/transferLeadControllerTest.cls",
+  "line": 45,
+  "method": "WelcomeMailtest",
+  "var": "pl",
+  "field": "Project__c",
+  "op": "=",
+  "statement": "pl.Project__c=pr.Id",
+  "conditions": []
+ },
+ {
+  "file": "triggers/UnitReservationTrigger.trigger",
+  "line": 20,
+  "method": "Unit_Reservation__c",
+  "var": "u",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "u.Status__c = 'Available'",
+  "conditions": [
+   "if (!unitIdsToUpdate.isEmpty())",
+   "for (Plot__c u : [SELECT Id, Status__c, Customer_Name__c, Executive__c, Reservation_Comments__c FROM Plot__c WHERE Id IN :unitIdsToUpdate])"
+  ]
+ },
+ {
+  "file": "triggers/UnitReservationTrigger.trigger",
+  "line": 21,
+  "method": "Unit_Reservation__c",
+  "var": "u",
+  "field": "Customer_Name__c",
+  "op": "=",
+  "statement": "u.Customer_Name__c = null",
+  "conditions": [
+   "if (!unitIdsToUpdate.isEmpty())",
+   "for (Plot__c u : [SELECT Id, Status__c, Customer_Name__c, Executive__c, Reservation_Comments__c FROM Plot__c WHERE Id IN :unitIdsToUpdate])"
+  ]
+ },
+ {
+  "file": "triggers/UnitReservationTrigger.trigger",
+  "line": 22,
+  "method": "Unit_Reservation__c",
+  "var": "u",
+  "field": "Executive__c",
+  "op": "=",
+  "statement": "u.Executive__c = null",
+  "conditions": [
+   "if (!unitIdsToUpdate.isEmpty())",
+   "for (Plot__c u : [SELECT Id, Status__c, Customer_Name__c, Executive__c, Reservation_Comments__c FROM Plot__c WHERE Id IN :unitIdsToUpdate])"
+  ]
+ },
+ {
+  "file": "triggers/UnitReservationTrigger.trigger",
+  "line": 23,
+  "method": "Unit_Reservation__c",
+  "var": "u",
+  "field": "Reservation_Comments__c",
+  "op": "=",
+  "statement": "u.Reservation_Comments__c = null",
+  "conditions": [
+   "if (!unitIdsToUpdate.isEmpty())",
+   "for (Plot__c u : [SELECT Id, Status__c, Customer_Name__c, Executive__c, Reservation_Comments__c FROM Plot__c WHERE Id IN :unitIdsToUpdate])"
+  ]
+ }
+]

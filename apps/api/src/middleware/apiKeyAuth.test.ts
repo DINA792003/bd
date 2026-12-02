@@ -1,6 +1,9 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireApiKey } from './requireApiKey';
+import type { AuthRequest } from './auth';
+import { hashApiKey, resetApiKeyCache, resetApiKeyRateLimits } from '../services/apiKeys';
 
 const database = vi.hoisted(() => ({
   apiKeyFindUnique: vi.fn(),
@@ -24,9 +27,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { requireApiKey } from './requireApiKey';
-import type { AuthRequest } from './auth';
-import { hashApiKey, resetApiKeyCache, resetApiKeyRateLimits } from '../services/apiKeys';
 
 const servers: Server[] = [];
 

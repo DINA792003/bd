@@ -220,6 +220,26 @@ export function extractEnquiryAttributes(customFields: unknown): Record<string, 
   return attributes;
 }
 
+/**
+ * Attributes Salesforce copies from the INCOMING duplicate lead onto the Related Source, even when blank
+ * (RelatedSourceHandler.cls addRelatedSource:294,299 and addRelatedSource2:393,397).
+ */
+export const INCOMING_ENQUIRY_ATTRIBUTE_KEYS = ['Allocated_Project__c', 'type_of_lead__c'] as const;
+
+/** Attributes for an enquiry matched to an existing lead: existing lead values, except the keys above. */
+export function extractMatchedEnquiryAttributes(
+  existingCustomFields: unknown,
+  incomingCustomFields: unknown,
+): Record<string, string | boolean> {
+  const attributes = extractEnquiryAttributes(existingCustomFields);
+  const incoming = extractEnquiryAttributes(incomingCustomFields);
+  for (const key of INCOMING_ENQUIRY_ATTRIBUTE_KEYS) {
+    if (incoming[key] !== undefined) attributes[key] = incoming[key];
+    else delete attributes[key];
+  }
+  return attributes;
+}
+
 export function applyEnquiryAttributePatch(current: unknown, patch: Record<string, unknown>): Record<string, string | boolean> {
   const next = current && typeof current === 'object' && !Array.isArray(current)
     ? { ...(current as Record<string, string | boolean>) }

@@ -21,6 +21,8 @@ type ObjectSpec = {
 const options = (...values: string[]) => values.map((value) => ({ value, label: value.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).replace(/\B\w+/g, (w) => w.toLowerCase()) }));
 
 const QUOTATION_FIELDS: Spec[] = [
+  { name: 'id', label: 'Quotation Record Id', fieldType: 'text', section: 'Quotation Information' },
+  { name: 'tenantId', label: 'Tenant Id', fieldType: 'text', section: 'Quotation Information' },
   { name: 'quotationNumber', label: 'Quotation Number', fieldType: 'text', section: 'Quotation Information' },
   { name: 'status', label: 'Status', fieldType: 'picklist', section: 'Quotation Information', options: options('CONFIRMED') },
   { name: 'confirmedAt', label: 'Confirmed At', fieldType: 'dateTime', section: 'Quotation Information' },
@@ -47,6 +49,33 @@ const QUOTATION_FIELDS: Spec[] = [
   { name: 'gstPercent', label: 'GST (%)', fieldType: 'percentage', section: 'Pricing' },
   { name: 'gstAmount', label: 'GST Amount', fieldType: 'currency', section: 'Pricing' },
   { name: 'totalPrice', label: 'Final Payable Amount', fieldType: 'currency', section: 'Pricing' },
+  { name: 'corpusFundAmount', label: 'Corpus Fund Amount', fieldType: 'currency', section: 'Pricing' },
+  { name: 'villaType', label: 'Villa Type', fieldType: 'text', section: 'Villa Details' },
+  { name: 'facing', label: 'Facing', fieldType: 'text', section: 'Villa Details' },
+  { name: 'villaLandArea', label: 'Villa Land Area (Sq. Ft.)', fieldType: 'decimal', section: 'Villa Land Calculation' },
+  { name: 'commonLandArea', label: 'Common Land Area (Sq. Ft.)', fieldType: 'decimal', section: 'Villa Land Calculation' },
+  { name: 'totalVillaLandArea', label: 'Total Villa Land Area (Sq. Ft.)', fieldType: 'decimal', section: 'Villa Details' },
+  { name: 'landRate', label: 'Land Rate (Per Sq. Ft.)', fieldType: 'currency', section: 'Villa Land Calculation' },
+  { name: 'landDiscountPerSqFt', label: 'Land Discount (Per Sq. Ft.)', fieldType: 'currency', section: 'Villa Land Calculation' },
+  { name: 'originalLandCost', label: 'Original Land Cost', fieldType: 'currency', section: 'Villa Land Calculation' },
+  { name: 'landDiscountAmount', label: 'Land Discount Amount', fieldType: 'currency', section: 'Villa Land Calculation' },
+  { name: 'finalLandRate', label: 'Final Land Rate (Per Sq. Ft.)', fieldType: 'currency', section: 'Villa Land Calculation' },
+  { name: 'finalLandCost', label: 'Final Land Cost', fieldType: 'currency', section: 'Villa Land Calculation' },
+  { name: 'villaBuildupArea', label: 'Villa Buildup Area (Sq. Ft.)', fieldType: 'decimal', section: 'Villa Buildup Calculation' },
+  { name: 'commonBuildupArea', label: 'Common Buildup Area (Sq. Ft.)', fieldType: 'decimal', section: 'Villa Buildup Calculation' },
+  { name: 'totalVillaSaleableArea', label: 'Total Villa Saleable Area (Sq. Ft.)', fieldType: 'decimal', section: 'Villa Buildup Calculation' },
+  { name: 'buildupRate', label: 'Buildup Area Rate (Per Sq. Ft.)', fieldType: 'currency', section: 'Villa Buildup Calculation' },
+  { name: 'buildupDiscountPerSqFt', label: 'Buildup Discount (Per Sq. Ft.)', fieldType: 'currency', section: 'Villa Buildup Calculation' },
+  { name: 'plcPerSqFt', label: 'PLC (Per Sq. Ft.)', fieldType: 'currency', section: 'Villa Buildup Calculation' },
+  { name: 'originalBuildupCost', label: 'Original Buildup Cost', fieldType: 'currency', section: 'Villa Buildup Calculation' },
+  { name: 'buildupDiscountAmount', label: 'Buildup Discount Amount', fieldType: 'currency', section: 'Villa Buildup Calculation' },
+  { name: 'totalPlcAmount', label: 'Total PLC Amount', fieldType: 'currency', section: 'Villa Buildup Calculation' },
+  { name: 'finalBuildupRate', label: 'Final Buildup Rate (Per Sq. Ft.)', fieldType: 'currency', section: 'Villa Buildup Calculation' },
+  { name: 'finalBuildupCost', label: 'Final Buildup Cost', fieldType: 'currency', section: 'Villa Buildup Calculation' },
+  { name: 'carpetArea', label: 'Carpet Area (Sq. Ft.)', fieldType: 'decimal', section: 'Villa Details' },
+  { name: 'originalVillaCost', label: 'Original Villa Cost (Excluding PLC)', fieldType: 'currency', section: 'Final Quotation Summary' },
+  { name: 'totalDiscountAmount', label: 'Total Discount Amount', fieldType: 'currency', section: 'Final Quotation Summary' },
+  { name: 'finalVillaAmount', label: 'Final Villa Quotation Amount (Before GST)', fieldType: 'currency', section: 'Final Quotation Summary' },
   { name: 'paymentPlanName', label: 'Payment Plan Name', fieldType: 'text', section: 'Payment Plan' },
   { name: 'paymentPlanTemplateId', label: 'Payment Plan Template Id', fieldType: 'text', section: 'Payment Plan' },
   { name: 'paymentPlan', label: 'Payment Plan Snapshot', fieldType: 'longText', section: 'Payment Plan' },
@@ -58,10 +87,16 @@ const INSTALLMENT_FIELDS: Spec[] = [
   { name: 'leadId', label: 'Lead', fieldType: 'lookup', lookupObject: 'Lead', section: 'Installment Information' },
   { name: 'installmentIndex', label: 'Installment Sequence', fieldType: 'integer', section: 'Installment Information' },
   { name: 'milestone', label: 'Milestone', fieldType: 'text', section: 'Installment Information' },
+  { name: 'kind', label: 'Installment Kind', fieldType: 'picklist', section: 'Installment Information', options: options('STANDARD', 'CORPUS_FUND') },
   { name: 'percentage', label: 'Percentage (%)', fieldType: 'percentage', section: 'Installment Information' },
   { name: 'amount', label: 'Installment Amount', fieldType: 'currency', section: 'Installment Information' },
+  { name: 'amountBeforeGst', label: 'Amount Before GST', fieldType: 'currency', section: 'Installment Information' },
+  { name: 'gstAmount', label: 'GST Amount', fieldType: 'currency', section: 'Installment Information' },
+  { name: 'stageDue', label: 'Stage Due', fieldType: 'currency', section: 'Installment Information' },
   { name: 'dueDays', label: 'Due Days', fieldType: 'integer', section: 'Installment Information' },
   { name: 'dueMonths', label: 'Due Months', fieldType: 'integer', section: 'Installment Information' },
+  { name: 'dueText', label: 'Due Text', fieldType: 'text', section: 'Installment Information' },
+  { name: 'description', label: 'Description', fieldType: 'longText', section: 'Installment Information' },
   { name: 'dueDate', label: 'Due Date', fieldType: 'date', section: 'Installment Information' },
   { name: 'raiseDemandEnabled', label: 'Raise Demand Enabled', fieldType: 'boolean', section: 'Installment Information' },
   { name: 'paidAmount', label: 'Paid Amount', fieldType: 'currency', section: 'Payment Status' },
@@ -90,6 +125,13 @@ const OBJECTS: ObjectSpec[] = [
   { name: 'Quotation', label: 'Quotation', pluralLabel: 'Quotations', icon: 'file-text', description: 'Customer quotations created from the Quotation Builder', fields: QUOTATION_FIELDS },
   { name: 'PaymentInstallment', label: 'Payment Installment', pluralLabel: 'Payment Installments', icon: 'credit-card', description: 'Installment schedule and payments for bookings', fields: INSTALLMENT_FIELDS },
 ];
+
+const VILLA_AREA_FIELD_SECTIONS: Record<string, string> = {
+  villaLandArea: 'Villa Land Calculation',
+  commonLandArea: 'Villa Land Calculation',
+  villaBuildupArea: 'Villa Buildup Calculation',
+  commonBuildupArea: 'Villa Buildup Calculation',
+};
 
 const fullAccess = { canCreate: true, canRead: true, canUpdate: true, canDelete: true, viewAll: true, modifyAll: true };
 
@@ -136,6 +178,7 @@ async function main() {
           isActive: true,
           isCustomField: false,
           isStandardField: true,
+          isNativeField: true,
           searchable: true,
           sortable: true,
           filterable: true,
@@ -144,6 +187,10 @@ async function main() {
           updatedBy: admin.id,
         })),
         skipDuplicates: true,
+      });
+      await prisma.fieldDefinition.updateMany({
+        where: { tenantId: tenant.id, objectId: object.id, name: { in: spec.fields.map(({ name }) => name) } },
+        data: { isCustomField: false, isStandardField: true, isNativeField: true },
       });
 
       for (const field of spec.fields.filter((item) => item.options)) {
@@ -165,11 +212,62 @@ async function main() {
       const sections = new Map<string, string[]>();
       for (const field of spec.fields) sections.set(field.section, [...(sections.get(field.section) ?? []), field.name]);
       const layoutSections = [...sections].map(([name, fields]) => ({ name, fields }));
-      const layout = await prisma.pageLayout.findFirst({ where: { objectId: object.id, isDefault: true }, select: { id: true } });
+      const layout = await prisma.pageLayout.findFirst({
+        where: { objectId: object.id, isDefault: true },
+        select: { id: true, sections: true },
+      });
       if (!layout) {
         await prisma.pageLayout.create({
           data: { tenantId: tenant.id, objectId: object.id, name: 'Default Layout', isDefault: true, sections: layoutSections, createdBy: admin.id },
         });
+      } else {
+        const currentSections = typeof layout.sections === 'string'
+          ? JSON.parse(layout.sections)
+          : layout.sections;
+        const mergedSections = Array.isArray(currentSections)
+          ? currentSections as Array<{ name: string; fields?: string[] }>
+          : [];
+        let changed = false;
+        if (spec.name === 'Quotation') {
+          for (const current of mergedSections) {
+            const fields = current.fields ?? [];
+            const retainedFields = fields.filter((field) => {
+              const targetSection = VILLA_AREA_FIELD_SECTIONS[field];
+              return !targetSection || targetSection === current.name;
+            });
+            if (retainedFields.length !== fields.length) {
+              current.fields = retainedFields;
+              changed = true;
+            }
+          }
+          for (let index = mergedSections.length - 1; index >= 0; index--) {
+            const section = mergedSections[index];
+            if (
+              ['Land Details', 'Buildup Details'].includes(section.name) &&
+              (section.fields ?? []).length === 0
+            ) {
+              mergedSections.splice(index, 1);
+              changed = true;
+            }
+          }
+        }
+        for (const section of layoutSections) {
+          const current = mergedSections.find((item) => item.name === section.name);
+          if (current) {
+            const fields = [...new Set([...(current.fields ?? []), ...section.fields])];
+            if (fields.length !== (current.fields ?? []).length) changed = true;
+            current.fields = fields;
+          } else {
+            mergedSections.push(section);
+            changed = true;
+          }
+        }
+        if (changed) {
+          await prisma.pageLayout.update({
+            where: { id: layout.id },
+            data: { sections: mergedSections, updatedBy: admin.id },
+          });
+        }
       }
 
       const adminProfiles = await prisma.profile.findMany({

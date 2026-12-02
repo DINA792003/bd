@@ -63,3 +63,7 @@ apps/ai/venv/
 *.pid.lock
 api-output.txt
 cookies.txt
+# Salesforce metadata retrieved for analysis (contains org credentials hard-coded in Apex) - re-create with sf project retrieve
+sf-analysis/force-app/
+sf-analysis/.sf/
+sf-analysis/.sfdx/

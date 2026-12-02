@@ -67,6 +67,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { objectManagerApi, profileApi } from "@/lib/api";
+import { canConfigureNativeField, canConfigureNativePicklist } from "@dct-crm/shared";
 
 const FIELD_TYPES = [
   { value: "text", label: "Text", category: "Text" },
@@ -118,6 +119,7 @@ interface FieldDef {
   isSystemField: boolean;
   isStandardField: boolean;
   isCustomField: boolean;
+  isNativeField?: boolean;
   displayOrder: number;
   minLength?: number;
   maxLength?: number;
@@ -143,6 +145,8 @@ interface FieldFormData {
   searchable: boolean;
   sortable: boolean;
   filterable: boolean;
+  visible: boolean;
+  editable: boolean;
   lookupObject: string;
   lookupField: string;
   minLength: string;
@@ -157,7 +161,7 @@ interface FieldFormData {
 const EMPTY_FORM: FieldFormData = {
   name: "", label: "", fieldType: "text", description: "", helpText: "",
   required: false, unique: false, defaultValue: "",
-  searchable: false, sortable: false, filterable: false,
+  searchable: false, sortable: false, filterable: false, visible: true, editable: true,
   lookupObject: "", lookupField: "",
   minLength: "", maxLength: "", minValue: "", maxValue: "", precision: "", scale: "",
   picklistValues: [],
@@ -238,6 +242,26 @@ export default function ObjectSettingsPage() {
   const validateForm = (): boolean => {
     const errors: Record<string, string> = {};
     if (!formData.label.trim()) errors.label = "Label is required";
+    if (
+      editField
+      && object?.objectType === "standard"
+      && (canConfigureNativeField(objectName, editField) || canConfigureNativePicklist(objectName, editField))
+    ) {
+      if (canConfigureNativePicklist(objectName, editField)) {
+        const values = formData.picklistValues;
+        if (values.filter((option) => option.isActive).length === 0) {
+          errors.picklistValues = "At least one active option is required";
+        } else if (values.some((option) => !option.label.trim() || !option.value.trim())) {
+          errors.picklistValues = "Every picklist option needs a label and value";
+        } else if (new Set(values.map((option) => option.value.trim())).size !== values.length) {
+          errors.picklistValues = "Picklist values must be unique";
+        } else if (values.filter((option) => option.isDefault).length > 1) {
+          errors.picklistValues = "Only one option can be the default";
+        }
+      }
+      setFormErrors(errors);
+      return Object.keys(errors).length === 0;
+    }
     if (!formData.fieldType) errors.fieldType = "Field type is required";
     if (formData.name && RESERVED_NAMES.includes(formData.name.toLowerCase())) {
       errors.name = `"${formData.name}" is a reserved system name`;
@@ -252,8 +276,11 @@ export default function ObjectSettingsPage() {
     if ((formData.fieldType === "lookup" || formData.fieldType === "relationship") && !formData.lookupObject) {
       errors.lookupObject = "Related object is required";
     }
-    if ((formData.fieldType === "picklist" || formData.fieldType === "multiPicklist") && formData.picklistValues.length === 0) {
-      errors.picklistValues = "At least one picklist value is required";
+    if (
+      (formData.fieldType === "picklist" || formData.fieldType === "multiPicklist")
+      && formData.picklistValues.filter((option) => option.isActive).length === 0
+    ) {
+      errors.picklistValues = "At least one active picklist value is required";
     }
     if (["integer", "number", "decimal", "currency", "percentage"].includes(formData.fieldType)) {
       if (formData.minValue && formData.maxValue && Number(formData.minValue) > Number(formData.maxValue)) {
@@ -280,6 +307,8 @@ export default function ObjectSettingsPage() {
         searchable: formData.searchable,
         sortable: formData.sortable,
         filterable: formData.filterable,
+        visible: formData.visible,
+        editable: formData.editable,
         lookupObject: formData.lookupObject || undefined,
         lookupField: formData.lookupField || undefined,
         minLength: formData.minLength ? Number(formData.minLength) : undefined,
@@ -305,16 +334,35 @@ export default function ObjectSettingsPage() {
     if (!editField || !validateForm()) return;
     setIsSaving(true);
     try {
-      const payload: any = {
+      const nativeField = object?.objectType === "standard" && (
+        canConfigureNativeField(objectName, editField) || canConfigureNativePicklist(objectName, editField)
+      );
+      const payload: any = nativeField ? {
+        label: formData.label,
+        description: formData.description || null,
+        helpText: formData.helpText || null,
+        required: formData.required,
+        defaultValue: formData.defaultValue || null,
+        searchable: formData.searchable,
+        sortable: formData.sortable,
+        filterable: formData.filterable,
+        visible: formData.visible,
+        editable: formData.editable,
+        ...(canConfigureNativePicklist(objectName, editField) && {
+          picklistValues: formData.picklistValues,
+        }),
+      } : {
         label: formData.label,
         description: formData.description || undefined,
         helpText: formData.helpText || undefined,
         required: formData.required,
         unique: formData.unique,
-        defaultValue: formData.defaultValue || undefined,
+        defaultValue: formData.defaultValue || null,
         searchable: formData.searchable,
         sortable: formData.sortable,
         filterable: formData.filterable,
+        visible: formData.visible,
+        editable: formData.editable,
         lookupObject: formData.lookupObject || undefined,
         lookupField: formData.lookupField || undefined,
         minLength: formData.minLength ? Number(formData.minLength) : undefined,
@@ -338,7 +386,14 @@ export default function ObjectSettingsPage() {
 
   const handleToggleField = async (field: FieldDef) => {
     try {
-      await objectManagerApi.toggleField(objectName, field.id);
+      const nativeField = object?.objectType === "standard" && (
+        canConfigureNativeField(objectName, field) || canConfigureNativePicklist(objectName, field)
+      );
+      if (nativeField) {
+        await objectManagerApi.updateField(objectName, field.id, { visible: field.visible === false });
+      } else {
+        await objectManagerApi.toggleField(objectName, field.id);
+      }
       loadData();
     } catch (error: any) {
       alert(error.response?.data?.error || "Failed to toggle field");
@@ -348,7 +403,11 @@ export default function ObjectSettingsPage() {
   const handleDeleteField = async () => {
     if (!deleteField) return;
     try {
-      await objectManagerApi.deleteField(objectName, deleteField.id);
+      if (deleteField.isStandardField || deleteField.isNativeField) {
+        await objectManagerApi.updateField(objectName, deleteField.id, { visible: false });
+      } else {
+        await objectManagerApi.deleteField(objectName, deleteField.id);
+      }
       setDeleteField(null);
       loadData();
     } catch (error: any) {
@@ -397,6 +456,8 @@ export default function ObjectSettingsPage() {
       searchable: field.searchable,
       sortable: field.sortable,
       filterable: field.filterable,
+      visible: field.visible !== false,
+      editable: field.editable !== false,
       lookupObject: field.lookupObject || "",
       lookupField: field.lookupField || "",
       minLength: field.minLength?.toString() || "",
@@ -436,10 +497,24 @@ export default function ObjectSettingsPage() {
   };
 
   const removePicklistValue = (index: number) => {
-    setFormData((prev) => ({
-      ...prev,
-      picklistValues: prev.picklistValues.filter((_, i) => i !== index),
-    }));
+    setFormData((prev) => {
+      const removedValue = prev.picklistValues[index]?.value;
+      return {
+        ...prev,
+        defaultValue: prev.defaultValue === removedValue ? "" : prev.defaultValue,
+        picklistValues: prev.picklistValues.filter((_, i) => i !== index),
+      };
+    });
+  };
+
+  const movePicklistValue = (index: number, direction: "up" | "down") => {
+    setFormData((prev) => {
+      const nextIndex = index + (direction === "up" ? -1 : 1);
+      if (nextIndex < 0 || nextIndex >= prev.picklistValues.length) return prev;
+      const picklistValues = [...prev.picklistValues];
+      [picklistValues[index], picklistValues[nextIndex]] = [picklistValues[nextIndex], picklistValues[index]];
+      return { ...prev, picklistValues };
+    });
   };
 
   const needsTypeSpecificSettings = (fieldType: string) => {
@@ -473,6 +548,10 @@ export default function ObjectSettingsPage() {
   const showLookupSettings = formData.fieldType === "lookup" || formData.fieldType === "relationship";
   const showNumericSettings = ["integer", "number", "decimal", "currency", "percentage"].includes(formData.fieldType);
   const showTextSettings = ["text", "longText"].includes(formData.fieldType);
+  const editingNativeField = !!editField && object?.objectType === "standard" && (
+    canConfigureNativeField(objectName, editField) || canConfigureNativePicklist(objectName, editField)
+  );
+  const editingNativePicklistField = !!editField && canConfigureNativePicklist(objectName, editField);
 
   return (
     <div className="space-y-6">
@@ -567,7 +646,7 @@ export default function ObjectSettingsPage() {
                       const sortIdx = fields.filter((f) => !f.isSystemField).sort((a, b) => a.displayOrder - b.displayOrder).findIndex((f) => f.id === field.id);
                       const totalCustom = fields.filter((f) => !f.isSystemField).length;
                       return (
-                        <TableRow key={field.id} className={!field.isActive ? "opacity-50" : ""}>
+                        <TableRow key={field.id} className={!field.isActive || field.visible === false ? "opacity-50" : ""}>
                           <TableCell>
                             {!field.isSystemField && (
                               <div className="flex flex-col">
@@ -632,6 +711,10 @@ export default function ObjectSettingsPage() {
                           <TableCell className="text-center">
                             {field.isSystemField ? (
                               <Badge variant="secondary" className="text-xs">System</Badge>
+                            ) : field.isNativeField ? (
+                              <Badge variant="default" className="text-xs bg-green-600" title="Custom field backed by the standard object">Custom</Badge>
+                            ) : object?.objectType === "standard" && canConfigureNativeField(objectName, field) ? (
+                              <Badge variant="default" className="text-xs bg-green-600" title="Customizable field backed by the standard object">Custom (native)</Badge>
                             ) : field.isStandardField ? (
                               <Badge variant="default" className="text-xs bg-blue-600">Standard</Badge>
                             ) : field.isCustomField ? (
@@ -643,14 +726,24 @@ export default function ObjectSettingsPage() {
                             )}
                           </TableCell>
                           <TableCell className="text-right">
-                            {!field.isSystemField && (!field.isStandardField || (objectName.toLowerCase() === "lead" && field.name === "leadInterest")) && (
+                                            {!field.isSystemField && (
+                                              (!field.isStandardField && !field.isNativeField)
+                                              || (objectName.toLowerCase() === "lead" && field.name === "leadInterest")
+                                              || (object?.objectType === "standard" && canConfigureNativeField(objectName, field))
+                                              || canConfigureNativePicklist(objectName, field)
+                                            ) && (
                               <div className="flex justify-end gap-1">
-                                <Button variant="ghost" size="sm" onClick={() => openEditDialog(field)}>
+                                <Button variant="ghost" size="sm" aria-label={`Edit ${field.label}`} onClick={() => openEditDialog(field)}>
                                   <Pencil className="h-4 w-4" />
                                 </Button>
-                                {!field.isStandardField && (
+                                {!field.isStandardField && !field.isNativeField ? (
                                   <>
-                                    <Button variant="ghost" size="sm" onClick={() => handleToggleField(field)}>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      aria-label={`${field.isActive ? "Deactivate" : "Activate"} ${field.label}`}
+                                      onClick={() => handleToggleField(field)}
+                                    >
                                       {field.isActive ? (
                                         <EyeOff className="h-4 w-4 text-orange-500" />
                                       ) : (
@@ -661,6 +754,24 @@ export default function ObjectSettingsPage() {
                                       <Trash2 className="h-4 w-4 text-destructive" />
                                     </Button>
                                   </>
+                                ) : field.visible === false ? (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-label={`Show ${field.label}`}
+                                    onClick={() => handleToggleField(field)}
+                                  >
+                                    <Eye className="h-4 w-4 text-green-500" />
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-label={`Remove ${field.label}`}
+                                    onClick={() => setDeleteField(field)}
+                                  >
+                                    <Trash2 className="h-4 w-4 text-destructive" />
+                                  </Button>
                                 )}
                               </div>
                             )}
@@ -753,6 +864,7 @@ export default function ObjectSettingsPage() {
           )}
 
           <div className="space-y-6">
+            {editingNativeField && <p className="text-sm text-muted-foreground">Labels, descriptions, required/default values, visibility, editability, search settings and picklist choices can be configured. Field type, storage and system-managed behavior remain protected.</p>}
             {/* Basic Settings */}
             <div className="space-y-4">
               <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Basic Settings</h4>
@@ -846,6 +958,25 @@ export default function ObjectSettingsPage() {
               </div>
             </div>
 
+            {editingNativeField && showPicklistEditor && !editingNativePicklistField && (
+              <div className="space-y-2">
+                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Picklist Values</h4>
+                <p className="text-sm text-muted-foreground">These choices are used by the existing workflow and cannot yet be changed here.</p>
+                {formData.picklistValues.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No picklist values configured.</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {formData.picklistValues.map((option) => (
+                      <li key={option.value} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+                        <span>{option.label}</span>
+                        <span className="text-muted-foreground">{option.value}{option.isActive ? "" : " (Inactive)"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             <Separator />
 
             {/* Field Behavior */}
@@ -855,6 +986,7 @@ export default function ObjectSettingsPage() {
                 <div className="flex items-center justify-between">
                   <Label>Required</Label>
                   <Switch
+                    aria-label="Required"
                     checked={formData.required}
                     onCheckedChange={(v: boolean) => setFormData((prev) => ({ ...prev, required: v }))}
                   />
@@ -862,6 +994,8 @@ export default function ObjectSettingsPage() {
                 <div className="flex items-center justify-between">
                   <Label>Unique</Label>
                   <Switch
+                    aria-label="Unique"
+                    disabled={editingNativeField}
                     checked={formData.unique}
                     onCheckedChange={(v: boolean) => setFormData((prev) => ({ ...prev, unique: v }))}
                   />
@@ -869,6 +1003,7 @@ export default function ObjectSettingsPage() {
                 <div className="flex items-center justify-between">
                   <Label>Searchable</Label>
                   <Switch
+                    aria-label="Searchable"
                     checked={formData.searchable}
                     onCheckedChange={(v: boolean) => setFormData((prev) => ({ ...prev, searchable: v }))}
                   />
@@ -876,6 +1011,7 @@ export default function ObjectSettingsPage() {
                 <div className="flex items-center justify-between">
                   <Label>Filterable</Label>
                   <Switch
+                    aria-label="Filterable"
                     checked={formData.filterable}
                     onCheckedChange={(v: boolean) => setFormData((prev) => ({ ...prev, filterable: v }))}
                   />
@@ -883,24 +1019,41 @@ export default function ObjectSettingsPage() {
                 <div className="flex items-center justify-between">
                   <Label>Sortable</Label>
                   <Switch
+                    aria-label="Sortable"
                     checked={formData.sortable}
                     onCheckedChange={(v: boolean) => setFormData((prev) => ({ ...prev, sortable: v }))}
                   />
                 </div>
                 <div className="flex items-center justify-between">
-                  <Label>Default Value</Label>
-                  <Input
-                    value={formData.defaultValue}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, defaultValue: e.target.value }))}
-                    placeholder="Optional"
-                    className="h-8"
+                  <Label>Visible</Label>
+                  <Switch
+                    aria-label="Visible"
+                    checked={formData.visible}
+                    onCheckedChange={(v: boolean) => setFormData((prev) => ({ ...prev, visible: v }))}
                   />
                 </div>
+                <div className="flex items-center justify-between">
+                  <Label>Editable</Label>
+                  <Switch
+                    aria-label="Editable"
+                    checked={formData.editable}
+                    onCheckedChange={(v: boolean) => setFormData((prev) => ({ ...prev, editable: v }))}
+                  />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="field-default-value">Default Value</Label>
+                <Input
+                  id="field-default-value"
+                  value={formData.defaultValue}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, defaultValue: e.target.value }))}
+                  placeholder="Optional"
+                />
               </div>
             </div>
 
             {/* Type-Specific Settings */}
-            {needsTypeSpecificSettings(formData.fieldType) && (
+            {(!editingNativeField || editingNativePicklistField) && needsTypeSpecificSettings(formData.fieldType) && (
               <>
                 <Separator />
                 <div className="space-y-4">
@@ -1025,7 +1178,7 @@ export default function ObjectSettingsPage() {
                       ) : (
                         <div className="space-y-2 max-h-48 overflow-y-auto">
                           {formData.picklistValues.map((pv, idx) => (
-                            <div key={idx} className="flex items-center gap-2">
+                            <div key={`${pv.value}-${idx}`} className="flex items-center gap-2">
                               <Input
                                 value={pv.label}
                                 onChange={(e) => {
@@ -1044,14 +1197,52 @@ export default function ObjectSettingsPage() {
                                 placeholder="Value"
                                 className="w-32 font-mono text-sm"
                               />
+                              <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                                <input
+                                  type="radio"
+                                  name="default-picklist-value"
+                                  aria-label={`Set ${pv.label || `option ${idx + 1}`} as default`}
+                                  checked={pv.isDefault}
+                                  onChange={() => setFormData((prev) => ({
+                                    ...prev,
+                                    picklistValues: prev.picklistValues.map((option, optionIndex) => ({
+                                      ...option,
+                                      isDefault: optionIndex === idx,
+                                    })),
+                                  }))}
+                                />
+                                Default
+                              </label>
                               <Switch
+                                aria-label={`Activate ${pv.label || `option ${idx + 1}`}`}
                                 checked={pv.isActive}
                                 onCheckedChange={(v: boolean) => updatePicklistValue(idx, { isActive: v })}
                               />
                               <Button
                                 type="button"
                                 variant="ghost"
+                                size="icon"
+                                aria-label={`Move ${pv.label || `option ${idx + 1}`} up`}
+                                disabled={idx === 0}
+                                onClick={() => movePicklistValue(idx, "up")}
+                              >
+                                <ChevronUp className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`Move ${pv.label || `option ${idx + 1}`} down`}
+                                disabled={idx === formData.picklistValues.length - 1}
+                                onClick={() => movePicklistValue(idx, "down")}
+                              >
+                                <ChevronDown className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
                                 size="sm"
+                                aria-label={`Remove ${pv.label || `option ${idx + 1}`}`}
                                 onClick={() => removePicklistValue(idx)}
                               >
                                 <X className="h-4 w-4 text-destructive" />
@@ -1067,8 +1258,9 @@ export default function ObjectSettingsPage() {
             )}
           </div>
 
-          <DialogFooter>
+          <DialogFooter className="mt-6">
             <Button
+              type="button"
               variant="outline"
               onClick={() => {
                 setShowCreateDialog(false);
@@ -1090,11 +1282,19 @@ export default function ObjectSettingsPage() {
       <AlertDialog open={!!deleteField} onOpenChange={() => setDeleteField(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete Field?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {deleteField?.isStandardField || deleteField?.isNativeField ? "Remove Field from Forms?" : "Delete Field?"}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete the <strong>{deleteField?.label}</strong> field.
-              {deleteField?.isSystemField && " System fields cannot be deleted."}
-              {deleteField?.isStandardField && " Standard fields cannot be deleted."}
+              {deleteField?.isStandardField || deleteField?.isNativeField ? (
+                <>
+                  This will hide <strong>{deleteField?.label}</strong> from forms. Existing data and the underlying field will be preserved.
+                </>
+              ) : (
+                <>
+                  This will permanently delete the <strong>{deleteField?.label}</strong> field.
+                </>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1104,7 +1304,7 @@ export default function ObjectSettingsPage() {
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               disabled={deleteField?.isSystemField}
             >
-              Delete
+              {deleteField?.isStandardField || deleteField?.isNativeField ? "Remove" : "Delete"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

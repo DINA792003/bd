@@ -10,14 +10,27 @@ import { listOrderBy, listViewConstraint, mergeListWhere } from '../services/lis
 import { authorize, authorizeEffectivePermission } from '../middleware/authorization';
 import { auditLog } from '../middleware/audit';
 import { canAccessLead, getReportRecordAccessClause } from '../services/recordAccess';
+import { readDocumentBanner } from '../services/documentBanner';
 import { moveLeadToBookedBucket } from '../services/bookedBucket';
 import { withImpersonatorNames } from '../services/impersonation';
+import { impersonationStore } from '../services/impersonationContext';
 import { createOwnerHistory } from '../services/ownerHistory';
 import { withRaiseDemandFlags } from '../services/raiseDemand';
 import { appendLeadProcessNote } from '../services/leadNotes';
-import { BOOKING_DETAIL_FIELDS, INDIAN_STATES, ORGANIZATION_TYPES, PAN_PATTERN } from '@dct-crm/shared';
+import { applySalesforceRuleWrites, SALESFORCE_LEAD_RULES, tagLeadBookingRegistration } from '../services/salesforceLeadRules';
+import { recalculateFilesAllottedForBooking } from '../services/salesforceUserRules';
+import {
+  applySalesforceBookingCreateRules,
+  applySalesforceBookingRuleWrites,
+  bookingCancellationRejectionRuleWrites,
+  bookingDetailFlowRuleWrites,
+} from '../services/salesforceBookingRules';
+import { applySalesforceBookingCancellationUnitRule } from '../services/salesforceUnitRules';
+import { cancelScheduledFollowUpsForRecoveryOrBooked } from '../services/salesforceFollowUpRules';
+import { BOOKING_DETAIL_FIELDS, INDIAN_STATES, ORGANIZATION_TYPES, PAN_PATTERN, quotationPaymentPlanTotal } from '@dct-crm/shared';
 
 const router = Router();
+const BOOKING_ADVANCE_FIELD_API_NAME = 'Booking_Advance__c';
 
 const optionalText = z.string().max(500).optional().nullable();
 const photoUrl = z.union([
@@ -133,6 +146,15 @@ const asJsonObject = (value: Prisma.JsonValue): Record<string, Prisma.JsonValue>
 
 class UnitUnavailableError extends Error {}
 
+class BookingWorkflowError extends Error {
+  constructor(
+    readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 }
@@ -199,6 +221,7 @@ const STAGE_LABELS: Record<string, string> = {
   WELCOME_MAIL_RECEIPT_SENT: 'Welcome Mail & Receipt Sent',
   PARENT_DOCUMENT_SENT: 'Parent Document Sent',
   QUERIES: 'Queries',
+  REGISTERED: 'Registered',
   CANCELLED: 'Cancelled',
 };
 
@@ -226,13 +249,27 @@ const BOOKING_STAGES = [
   'WELCOME_MAIL_RECEIPT_SENT',
   'PARENT_DOCUMENT_SENT',
   'QUERIES',
+  'REGISTERED',
   'CANCELLED',
 ] as const;
 
 const stageSchema = z.object({ stage: z.enum(BOOKING_STAGES).refine((value) => value !== 'CANCELLED', 'Cancellation requires MIS approval') });
+const registrationSchema = z.object({
+  registrationNumber: z.string({ required_error: 'Registration number is required' }).trim().min(1, 'Registration number is required').max(100),
+  registrationDate: z.string({ required_error: 'Registration date is required' })
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a valid registration date')
+    .refine((value) => {
+      const date = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    }, 'Enter a valid registration date'),
+  registrationTime: z.string({ required_error: 'Registration time is required' }).regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Enter a valid registration time'),
+});
 const cancelRequestSchema = z.object({ notes: z.string().trim().min(3).max(1000) });
 const cancelReviewSchema = z.object({ decision: z.enum(['APPROVE', 'REJECT']), note: z.string().trim().max(1000).optional() });
-const bookingNoteSchema = z.object({ note: z.string().trim().min(1).max(5000) });
+const bookingNoteSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  note: z.string().trim().min(1).max(5000),
+});
 
 const requireMisReviewer = (req: AuthRequest, res: Response, next: () => void) => {
   const isMis = /^mis(?:\s|$)/i.test(req.user?.profileName?.trim() || '');
@@ -273,24 +310,39 @@ router.post(
     try {
       const { notes } = cancelRequestSchema.parse(req.body);
       const { tenantId, id: userId } = req.user!;
-      const updated = await prisma.booking.updateMany({
-        where: await bookingAccessWhere(req.user, {
+      const requested = await prisma.$transaction(async (tx) => {
+        const where = await bookingAccessWhere(req.user, {
           id: req.params.bookingId,
           tenantId,
-          status: { not: 'CANCELLED' },
-          OR: [{ cancellationStatus: null }, { cancellationStatus: 'REJECTED' }],
-        }),
-        data: {
-          cancellationStatus: 'PENDING',
-          cancellationReason: notes,
-          cancellationRequestedById: userId,
-          cancellationRequestedAt: new Date(),
-          cancellationReviewedById: null,
-          cancellationReviewedAt: null,
-          cancellationReviewNote: null,
-        },
+        });
+        const booking = await tx.booking.findFirst({ where, select: { id: true, unitId: true } });
+        if (!booking) return false;
+        const updated = await tx.booking.updateMany({
+          where: {
+            ...where,
+            status: { not: 'CANCELLED' },
+            OR: [{ cancellationStatus: null }, { cancellationStatus: 'REJECTED' }],
+          },
+          data: {
+            cancellationStatus: 'PENDING',
+            cancellationReason: notes,
+            cancellationRequestedById: userId,
+            cancellationRequestedAt: new Date(),
+            cancellationReviewedById: null,
+            cancellationReviewedAt: null,
+            cancellationReviewNote: null,
+          },
+        });
+        if (updated.count !== 1) return false;
+        await applySalesforceBookingCancellationUnitRule(tx, {
+          tenantId,
+          unitId: booking.unitId,
+          status: 'Pending',
+          event: 'booking cancellation requested',
+        });
+        return true;
       });
-      if (updated.count !== 1) {
+      if (!requested) {
         return res.status(409).json({ success: false, error: 'Booking is already cancelled or has a pending cancellation request' });
       }
       await auditLog(tenantId, userId, 'BOOKING_CANCELLATION_REQUESTED', 'Booking', req.params.bookingId, undefined, {
@@ -321,7 +373,7 @@ router.post(
       const cancellationResult = await prisma.$transaction(async (tx) => {
         const booking = await tx.booking.findFirst({
           where: await bookingAccessWhere(req.user, { id: req.params.bookingId, tenantId, cancellationStatus: 'PENDING' }),
-          select: { id: true, unitId: true, leadId: true },
+          select: { id: true, unitId: true, leadId: true, bookingStage: true, details: true },
         });
         if (!booking) throw new Error('NO_PENDING_REQUEST');
         const claimed = await tx.booking.updateMany({
@@ -335,6 +387,31 @@ router.post(
           },
         });
         if (claimed.count !== 1) throw new Error('NO_PENDING_REQUEST');
+        if (approve) {
+          // Flow Active_Booking_Count_for_CRM_User: stage changed -> recalculate the owner's files allotted
+          await recalculateFilesAllottedForBooking(tx, { tenantId, bookingId: booking.id, event: 'booking cancelled' });
+        }
+        if (approve) {
+          await applySalesforceBookingCancellationUnitRule(tx, {
+            tenantId,
+            unitId: booking.unitId,
+            status: 'Approved',
+            event: 'booking cancellation approved',
+          });
+        }
+        if (!approve) {
+          await applySalesforceBookingRuleWrites(tx, {
+            tenantId,
+            bookingId: booking.id,
+            event: 'booking cancellation rejected',
+            current: { details: booking.details, bookingStage: booking.bookingStage },
+            writes: bookingCancellationRejectionRuleWrites(booking.details),
+          });
+        }
+        if (approve && booking.bookingStage === 'REGISTERED') {
+          // BookingTrigger after update: Stage changed away from 'Registration' -> recalculate
+          await tagLeadBookingRegistration(tx, { tenantId, leadId: booking.leadId, event: 'booking stage changed from REGISTERED to CANCELLED' });
+        }
         if (approve) {
           await tx.unit.updateMany({
             where: { id: booking.unitId, tenantId, status: { in: ['RESERVED', 'BOOKED'] } },
@@ -578,39 +655,61 @@ router.patch(
     try {
       const { details: changedDetails } = bookingDetailsSchema.parse(req.body);
       const { tenantId, id: userId } = req.user!;
-      const current = await prisma.booking.findFirst({
-        where: await bookingAccessWhere(req.user, { id: req.params.bookingId, tenantId }),
-        select: { id: true, details: true },
-      });
-      if (!current) return res.status(404).json({ success: false, error: 'Booking not found' });
-
-      const previousDetails = asJsonObject(current.details);
-      const changedFields = Object.entries(changedDetails)
-        .filter(([field, value]) => JSON.stringify(previousDetails[field] ?? null) !== JSON.stringify(value))
-        .map(([field, newValue]) => {
-          const fieldDefinition = BOOKING_DETAIL_FIELDS.find((entry) => entry.name === field);
-          const oldValue = previousDetails[field];
-          const isPrivate = PRIVATE_BOOKING_AUDIT_FIELD.test(field);
-          return {
-            field,
-            label: fieldDefinition?.label || field,
-            oldValue: isPrivate ? 'Hidden for privacy' : oldValue ?? null,
-            newValue: isPrivate ? 'Hidden for privacy' : newValue,
-          };
+      const { booking, changedFields } = await prisma.$transaction(async (tx) => {
+        const current = await tx.booking.findFirst({
+          where: await bookingAccessWhere(req.user, { id: req.params.bookingId, tenantId }),
+          select: { id: true, details: true, bookingStage: true },
         });
-      const details = { ...previousDetails, ...changedDetails } as Prisma.InputJsonObject;
-      const booking = await prisma.booking.update({
-        where: { id: current.id },
-        data: { details },
-        select: { id: true, details: true, updatedAt: true },
+        if (!current) return { booking: null, changedFields: [] };
+
+        const previousDetails = asJsonObject(current.details);
+        const changedFields = Object.entries(changedDetails)
+          .filter(([field, value]) => JSON.stringify(previousDetails[field] ?? null) !== JSON.stringify(value))
+          .map(([field, newValue]) => {
+            const fieldDefinition = BOOKING_DETAIL_FIELDS.find((entry) => entry.name === field);
+            const oldValue = previousDetails[field];
+            const isPrivate = PRIVATE_BOOKING_AUDIT_FIELD.test(field);
+            return {
+              field,
+              label: fieldDefinition?.label || field,
+              oldValue: isPrivate ? 'Hidden for privacy' : oldValue ?? null,
+              newValue: isPrivate ? 'Hidden for privacy' : newValue,
+            };
+          });
+        const details = { ...previousDetails, ...changedDetails } as Prisma.InputJsonObject;
+        let booking = await tx.booking.update({
+          where: { id: current.id },
+          data: { details },
+          select: { id: true, details: true, updatedAt: true },
+        });
+        const ruleWrites = bookingDetailFlowRuleWrites(previousDetails, changedDetails, new Date());
+        if (ruleWrites.length > 0) {
+          await applySalesforceBookingRuleWrites(tx, {
+            tenantId,
+            bookingId: current.id,
+            event: 'booking updated',
+            writes: ruleWrites,
+          });
+          const refreshedBooking = await tx.booking.findUnique({
+            where: { id: current.id },
+            select: { id: true, details: true, updatedAt: true },
+          });
+          if (!refreshedBooking) throw new Error('Booking disappeared while applying Salesforce rules');
+          booking = refreshedBooking;
+        }
+        return {
+          booking,
+          changedFields,
+        };
       });
+      if (!booking) return res.status(404).json({ success: false, error: 'Booking not found' });
       if (changedFields.length) {
         await auditLog(
           tenantId,
           userId,
           'BOOKING_DETAILS_UPDATED',
           'Booking',
-          current.id,
+          booking.id,
           undefined,
           { changes: changedFields },
           req.ip,
@@ -635,22 +734,41 @@ router.patch(
     try {
       const { stage } = stageSchema.parse(req.body);
       const { tenantId, id: userId } = req.user!;
+      if (stage === 'REGISTERED') {
+        return res.status(409).json({ success: false, error: 'Use the Registration action to complete registration' });
+      }
       const current = await prisma.booking.findFirst({
         where: await bookingAccessWhere(req.user, { id: req.params.bookingId, tenantId }),
-        select: { id: true, unitId: true, status: true, bookingStage: true },
+        select: { id: true, unitId: true, bookingNumber: true, status: true, bookingStage: true },
       });
       if (!current) return res.status(404).json({ success: false, error: 'Booking not found' });
       if (current.status === 'CANCELLED' || current.bookingStage === 'CANCELLED') {
         return res.status(409).json({ success: false, error: 'A cancelled booking cannot be changed' });
       }
+      if (current.bookingStage === 'REGISTERED') {
+        return res.status(409).json({ success: false, error: 'A registered booking stage cannot be changed' });
+      }
 
       const booking = await prisma.$transaction(async (tx) => {
-        const updated = await tx.booking.update({
-          where: { id: current.id },
+        const updated = await tx.booking.updateMany({
+          where: {
+            id: current.id,
+            tenantId,
+            status: current.status,
+            bookingStage: current.bookingStage,
+          },
           data: { bookingStage: stage },
-          select: { id: true, bookingNumber: true, status: true, bookingStage: true },
         });
-        return updated;
+        if (updated.count !== 1) {
+          throw new BookingWorkflowError(409, 'Booking stage changed. Refresh and try again.');
+        }
+        await recalculateFilesAllottedForBooking(tx, { tenantId, bookingId: current.id, event: `booking stage changed to ${stage}` });
+        return {
+          id: current.id,
+          bookingNumber: current.bookingNumber,
+          status: current.status,
+          bookingStage: stage,
+        };
       });
 
       await auditLog(tenantId, userId, 'BOOKING_STAGE_CHANGED', 'Booking', current.id, { bookingStage: current.bookingStage }, { bookingStage: stage }, req.ip);
@@ -661,6 +779,9 @@ router.patch(
       );
       return res.json({ success: true, data: booking });
     } catch (error) {
+      if (error instanceof BookingWorkflowError) {
+        return res.status(error.statusCode).json({ success: false, error: error.message });
+      }
       if (error instanceof z.ZodError) {
         return res.status(400).json({ success: false, error: 'Invalid booking status' });
       }
@@ -671,12 +792,167 @@ router.patch(
 );
 
 router.post(
+  '/:bookingId/registration',
+  authenticate,
+  requireAdminOrCrm,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const input = registrationSchema.parse(req.body);
+      const { tenantId, id: userId } = req.user!;
+      const accessWhere = await bookingAccessWhere(req.user, {
+        id: req.params.bookingId,
+        tenantId,
+      });
+      const registrationDate = new Date(`${input.registrationDate}T00:00:00.000Z`);
+      const registeredAt = new Date();
+
+      const data = await prisma.$transaction(async (tx) => {
+        const current = await tx.booking.findFirst({
+          where: accessWhere,
+          select: {
+            id: true,
+            bookingNumber: true,
+            tenantId: true,
+            leadId: true,
+            unitId: true,
+            projectId: true,
+            status: true,
+            bookingStage: true,
+            cancellationStatus: true,
+            details: true,
+          },
+        });
+        if (!current) throw new BookingWorkflowError(404, 'Booking not found');
+        if (current.status === 'CANCELLED' || current.bookingStage === 'CANCELLED') {
+          throw new BookingWorkflowError(409, 'A cancelled booking cannot be registered');
+        }
+        if (current.cancellationStatus === 'PENDING') {
+          throw new BookingWorkflowError(409, 'A booking with a pending cancellation cannot be registered');
+        }
+
+        const details = asJsonObject(current.details);
+        if (current.bookingStage === 'REGISTERED' || details.registrationDone === true || details.registrationNumber) {
+          throw new BookingWorkflowError(409, 'Registration has already been completed for this booking');
+        }
+
+        const unit = await tx.unit.findFirst({
+          where: { id: current.unitId, tenantId, projectId: current.projectId },
+          select: { id: true, number: true, status: true },
+        });
+        if (!unit) {
+          throw new BookingWorkflowError(409, 'This booking does not have a valid associated unit');
+        }
+        if (!['RESERVED', 'BOOKED', 'SOLD'].includes(unit.status)) {
+          throw new BookingWorkflowError(409, 'The associated unit is not in a state that can be registered');
+        }
+
+        const updatedDetails = {
+          ...details,
+          registrationNumber: input.registrationNumber,
+          registrationDate: input.registrationDate,
+          registrationTime: input.registrationTime,
+          registrationDone: true,
+        } as Prisma.InputJsonObject;
+        const claimedBooking = await tx.booking.updateMany({
+          where: {
+            id: current.id,
+            tenantId,
+            status: current.status,
+            bookingStage: current.bookingStage,
+          },
+          data: { bookingStage: 'REGISTERED', details: updatedDetails },
+        });
+        if (claimedBooking.count !== 1) {
+          throw new BookingWorkflowError(409, 'Registration could not be completed because the booking changed. Refresh and try again.');
+        }
+        // BookingTrigger after update: Stage changed to 'Registration' -> recalculate Is_Lead_Registered__c
+        await tagLeadBookingRegistration(tx, { tenantId, leadId: current.leadId, event: 'booking stage changed to REGISTERED' });
+        await recalculateFilesAllottedForBooking(tx, { tenantId, bookingId: current.id, event: 'booking stage changed to REGISTERED' });
+
+        const updatedUnit = await tx.unit.updateMany({
+          where: { id: unit.id, tenantId, status: unit.status },
+          data: { status: 'REGISTERED', registrationDate, updatedById: userId },
+        });
+        if (updatedUnit.count !== 1) {
+          throw new BookingWorkflowError(409, 'Registration could not be completed because the unit status changed. Refresh and try again.');
+        }
+
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            leadId: current.leadId,
+            userId,
+            action: 'BOOKING_REGISTRATION_CONFIRMED',
+            objectType: 'Booking',
+            objectId: current.id,
+            oldValues: {
+              bookingStage: current.bookingStage,
+              unitStatus: unit.status,
+            },
+            newValues: {
+              bookingStage: 'REGISTERED',
+              unitStatus: 'REGISTERED',
+              registrationNumber: input.registrationNumber,
+              registrationDate: input.registrationDate,
+              registrationTime: input.registrationTime,
+              registeredAt: registeredAt.toISOString(),
+            },
+            ipAddress: req.ip,
+            impersonatedById: impersonationStore.getStore()?.impersonatedById,
+          },
+        });
+        await tx.activity.create({
+          data: {
+            tenantId,
+            bookingId: current.id,
+            leadId: current.leadId,
+            userId,
+            type: 'SYSTEM',
+            subject: `Booking registration completed - ${current.bookingNumber}`,
+            description: `Registration ${input.registrationNumber} recorded for unit ${unit.number} on ${input.registrationDate} at ${input.registrationTime}.`,
+            status: 'COMPLETED',
+            completedAt: registeredAt,
+          },
+        });
+
+        return {
+          id: current.id,
+          bookingNumber: current.bookingNumber,
+          bookingStage: 'REGISTERED',
+          details: updatedDetails,
+          unit: { id: unit.id, number: unit.number, status: 'REGISTERED', registrationDate },
+          registeredAt,
+        };
+      });
+
+      return res.json({ success: true, data });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({
+          success: false,
+          error: error.issues[0]?.message || 'Enter all required registration details',
+          details: error.flatten(),
+        });
+      }
+      if (error instanceof BookingWorkflowError) {
+        return res.status(error.statusCode).json({ success: false, error: error.message });
+      }
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+        return res.status(409).json({ success: false, error: 'Booking or unit changed during registration. Refresh and try again.' });
+      }
+      console.error('Failed to complete booking registration:', error);
+      return res.status(500).json({ success: false, error: 'Failed to complete booking registration' });
+    }
+  },
+);
+
+router.post(
   '/:bookingId/notes',
   authenticate,
   requireAdminOrCrm,
   async (req: AuthRequest, res: Response) => {
     try {
-      const { note } = bookingNoteSchema.parse(req.body);
+      const { title, note } = bookingNoteSchema.parse(req.body);
       const { tenantId, id: userId } = req.user!;
       const booking = await prisma.booking.findFirst({
         where: await bookingAccessWhere(req.user, { id: req.params.bookingId, tenantId }),
@@ -691,7 +967,7 @@ router.post(
           leadId: booking.leadId,
           userId,
           type: 'NOTE',
-          subject: 'Booking Note',
+          subject: title || 'Booking Note',
           description: note,
           status: 'COMPLETED',
           completedAt: new Date(),
@@ -762,7 +1038,7 @@ router.post(
         const current = await tx.booking.findFirst({
           where: { id: req.params.bookingId, leadId: lead.id, tenantId, status: { in: ['RESERVED', 'BOOKED'] } },
           include: {
-            quotation: { select: { totalPrice: true } },
+            quotation: { select: { totalPrice: true, paymentPlan: true } },
             receipts: {
               where: { approvalStatus: { in: ['APPROVED', 'ISSUED'] } },
               select: { amount: true },
@@ -772,7 +1048,7 @@ router.post(
         if (!current) throw new Error('BOOKING_NOT_ACTIVE');
 
         const totalPaid = current.receipts.reduce((total, receipt) => total + receipt.amount, 0);
-        if (totalPaid + 0.005 < current.quotation.totalPrice) throw new Error('PAYMENT_INCOMPLETE');
+        if (totalPaid + 0.005 < quotationPaymentPlanTotal(current.quotation.totalPrice, current.quotation.paymentPlan)) throw new Error('PAYMENT_INCOMPLETE');
 
         const completedAt = new Date();
         const updated = await tx.booking.updateMany({
@@ -786,6 +1062,7 @@ router.post(
           },
         });
         if (updated.count !== 1) throw new Error('WELCOME_CALL_ALREADY_COMPLETED');
+        await recalculateFilesAllottedForBooking(tx, { tenantId, bookingId: current.id, event: 'booking stage changed to WELCOME_CALL' });
 
         const unitUpdate = await tx.unit.updateMany({
           where: { id: current.unitId, tenantId, status: 'RESERVED' },
@@ -924,7 +1201,18 @@ function applicantFields(json: Prisma.JsonValue): Array<{ label: string; value: 
   ];
 }
 
-function paymentInstallments(value: Prisma.JsonValue): Array<{ milestone: string; percentage: number; dueMonths: number; dueDays?: number }> {
+function paymentInstallments(value: Prisma.JsonValue): Array<{
+  milestone: string;
+  percentage: number;
+  dueMonths?: number;
+  dueDays?: number;
+  dueText?: string;
+  amount?: number;
+  amountBeforeGst?: number;
+  gstAmount?: number;
+  stageDue?: number;
+  kind?: string;
+}> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
   const installments = (value as Prisma.JsonObject).installments;
   if (!Array.isArray(installments)) return [];
@@ -938,10 +1226,29 @@ function paymentInstallments(value: Prisma.JsonValue): Array<{ milestone: string
     return [{
       milestone: typeof record.milestone === 'string' ? record.milestone : 'Installment',
       percentage,
-      dueMonths: Number.isFinite(dueMonths) ? dueMonths : 0,
-      ...(Number.isFinite(dueDays) ? { dueDays } : {}),
+      ...(record.kind === 'CORPUS_FUND' ? { kind: 'CORPUS_FUND' } : {}),
+      ...(record.kind === 'CORPUS_FUND' && record.dueMonths == null && record.dueDays == null
+        ? {} : { dueMonths: Number.isFinite(dueMonths) ? dueMonths : 0 }),
+      ...(record.dueDays != null && Number.isFinite(dueDays) ? { dueDays } : {}),
+      ...(typeof record.dueText === 'string' && record.dueText.trim() ? { dueText: record.dueText } : {}),
+      ...(typeof record.amount === 'number' && Number.isFinite(record.amount) ? { amount: record.amount } : {}),
+      ...(typeof record.amountBeforeGst === 'number' && Number.isFinite(record.amountBeforeGst)
+        ? { amountBeforeGst: record.amountBeforeGst }
+        : {}),
+      ...(typeof record.gstAmount === 'number' && Number.isFinite(record.gstAmount)
+        ? { gstAmount: record.gstAmount }
+        : {}),
+      ...(typeof record.stageDue === 'number' && Number.isFinite(record.stageDue)
+        ? { stageDue: record.stageDue }
+        : {}),
     }];
   });
+}
+
+function paymentPlanAmount(value: Prisma.JsonValue, key: string): number | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const amount = (value as Prisma.JsonObject)[key];
+  return typeof amount === 'number' && Number.isFinite(amount) ? amount : undefined;
 }
 
 router.get(
@@ -973,7 +1280,7 @@ router.get(
       if (!booking) return res.status(404).json({ success: false, error: 'Booking not found' });
       const tenant = await prisma.tenant.findFirst({
         where: { id: tenantId },
-        select: { name: true, logo: true, email: true, phone: true, website: true, address: true, city: true, state: true, country: true, postalCode: true, timezone: true },
+        select: { name: true, logo: true, email: true, phone: true, website: true, address: true, city: true, state: true, country: true, postalCode: true, timezone: true, settings: true },
       });
 
       const fileName = `${booking.bookingNumber.replace(/[^A-Za-z0-9_-]/g, '-')}.pdf`;
@@ -1004,7 +1311,7 @@ router.get(
           });
         });
       }
-      const area = booking.quotation.area || booking.unit.area || 0;
+      const area = booking.quotation.totalVillaSaleableArea ?? (booking.quotation.area || booking.unit.area || 0);
       const pricePerSqFt = booking.quotation.pricePerSqFt || (area ? booking.quotation.basePrice / area : 0);
       const customerName = [firstApplicant.salutation, firstApplicant.name].filter((value) => typeof value === 'string' && value.trim()).join(' ')
         || [lead.firstName, lead.lastName].filter(Boolean).join(' ')
@@ -1015,6 +1322,7 @@ router.get(
         companyPhone: tenant?.phone,
         companyEmail: tenant?.email,
         companyWebsite: tenant?.website,
+        banner: readDocumentBanner(tenant?.settings ?? null),
         logo: bookingCompanyLogo(tenant?.logo),
         documentLabel: 'BOOKING',
         headerNumber: booking.bookingNumber,
@@ -1033,6 +1341,7 @@ router.get(
         projectAddress: bookingLocation([booking.project.address, booking.project.city, booking.project.state]),
         unitType: booking.quotation.unitType || booking.unit.type,
         unitNumber: booking.quotation.unitNumber || booking.unit.number,
+        facing: booking.quotation.facing,
         block: booking.unit.block,
         floor: booking.unit.floor,
         area,
@@ -1042,8 +1351,35 @@ router.get(
         discountAmount: booking.quotation.discountAmount,
         gstPercent: booking.quotation.gstPercent,
         gstAmount: booking.quotation.gstAmount,
+        corpusFundAmount: booking.quotation.corpusFundAmount,
         totalPrice: booking.quotation.totalPrice,
+        villaPricing: booking.quotation.finalVillaAmount == null ? null : {
+          villaType: booking.quotation.villaType,
+          totalVillaLandArea: booking.quotation.totalVillaLandArea ?? 0,
+          landRate: booking.quotation.landRate ?? 0,
+          landDiscountPerSqFt: booking.quotation.landDiscountPerSqFt ?? 0,
+          originalLandCost: booking.quotation.originalLandCost ?? 0,
+          landDiscountAmount: booking.quotation.landDiscountAmount ?? 0,
+          finalLandRate: booking.quotation.finalLandRate ?? 0,
+          finalLandCost: booking.quotation.finalLandCost ?? 0,
+          totalVillaSaleableArea: booking.quotation.totalVillaSaleableArea ?? 0,
+          buildupRate: booking.quotation.buildupRate ?? 0,
+          buildupDiscountPerSqFt: booking.quotation.buildupDiscountPerSqFt ?? 0,
+          plcPerSqFt: booking.quotation.plcPerSqFt ?? 0,
+          originalBuildupCost: booking.quotation.originalBuildupCost ?? 0,
+          buildupDiscountAmount: booking.quotation.buildupDiscountAmount ?? 0,
+          totalPlcAmount: booking.quotation.totalPlcAmount ?? 0,
+          finalBuildupRate: booking.quotation.finalBuildupRate ?? 0,
+          finalBuildupCost: booking.quotation.finalBuildupCost ?? 0,
+          carpetArea: booking.quotation.carpetArea,
+          originalVillaCost: booking.quotation.originalVillaCost ?? 0,
+          totalDiscountAmount: booking.quotation.totalDiscountAmount ?? 0,
+          finalVillaAmount: booking.quotation.finalVillaAmount,
+        },
         paymentPlanName: booking.quotation.paymentPlanName,
+        villaCostSchedule: asJsonObject(booking.quotation.paymentPlan).calculationMode === 'VILLA_COST_V1',
+        bookingAdvanceAmount: paymentPlanAmount(booking.quotation.paymentPlan, 'bookingAdvanceAmount'),
+        remainingAmount: paymentPlanAmount(booking.quotation.paymentPlan, 'remainingAmount'),
         installments: paymentInstallments(booking.quotation.paymentPlan),
         terms: booking.quotation.terms,
         preparedBy: [booking.createdBy?.firstName, booking.createdBy?.lastName].filter(Boolean).join(' '),
@@ -1145,6 +1481,25 @@ router.post(
         });
         if (reservedUnit.count !== 1) throw new UnitUnavailableError();
 
+        const unit = await tx.unit.findFirst({
+          where: { id: quotation.unitId, tenantId },
+          select: { customFields: true },
+        });
+        if (!unit) throw new UnitUnavailableError();
+        const customFields = unit.customFields && typeof unit.customFields === 'object' && !Array.isArray(unit.customFields)
+          ? unit.customFields as Record<string, unknown>
+          : {};
+        await tx.unit.update({
+          where: { id: quotation.unitId },
+          data: {
+            customFields: {
+              ...customFields,
+              [BOOKING_ADVANCE_FIELD_API_NAME]: input.bookingAmount,
+            } as Prisma.InputJsonValue,
+            updatedById: userId,
+          },
+        });
+
         const sequence = await tx.sequence.upsert({
           where: { tenantId_type: { tenantId, type: 'BOOKING' } },
           update: { nextValue: { increment: 1 } },
@@ -1152,7 +1507,7 @@ router.post(
         });
         const bookingNumber = `BK-${new Date().getFullYear()}-${String(sequence.nextValue).padStart(6, '0')}`;
 
-        return tx.booking.create({
+        const createdBooking = await tx.booking.create({
           data: {
             tenantId,
             leadId: lead.id,
@@ -1194,6 +1549,26 @@ router.post(
             createdAt: true,
           },
         });
+        await applySalesforceBookingCreateRules(tx, {
+          tenantId,
+          bookingId: createdBooking.id,
+          leadId: lead.id,
+          projectId: quotation.projectId,
+          createdById: userId,
+          ownerId: userId,
+          createdAt: createdBooking.createdAt,
+          leadCustomFields: lead.customFields,
+        });
+        // BookingTrigger after insert -> BookingController.changeLeadStatus (BookingController.cls:347-362)
+        await applySalesforceRuleWrites(tx, {
+          tenantId,
+          leadId: lead.id,
+          event: 'booking created',
+          writes: [{ ruleId: SALESFORCE_LEAD_RULES.bookedStatus.id, field: 'Lead_Status__c', value: 'Booked' }],
+        });
+        // ... and the Lead status change to 'Booked' cancels its Scheduled follow-ups (SLeadTrigger:496, 605-615)
+        await cancelScheduledFollowUpsForRecoveryOrBooked(tx, { tenantId, leadId: lead.id, event: 'booking created (Lead status Booked)' });
+        return createdBooking;
       });
 
       await auditLog(tenantId, userId, 'BOOKING_CREATED', 'Booking', booking.id, undefined, {

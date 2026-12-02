@@ -383,6 +383,20 @@ export default function LeadDetailPage() {
   const [recoveryNote, setRecoveryNote] = React.useState("");
   const [layout, setLayout] = React.useState<any>(null);
   const [fields, setFields] = React.useState<any[]>([]);
+  const [callDetailFields, setCallDetailFields] = React.useState<any[]>([]);
+  const [callDetailFieldsError, setCallDetailFieldsError] = React.useState("");
+  const callTypeOptions = React.useMemo(() => {
+    const field = callDetailFields.find((item: any) => item.name === "callType");
+    return (field?.picklistValues || [])
+      .filter((option: any) => option.isActive !== false)
+      .map((option: any) => ({ value: String(option.value), label: String(option.label || option.value), isDefault: option.isDefault === true }));
+  }, [callDetailFields]);
+  const callStatusOptions = React.useMemo(() => {
+    const field = callDetailFields.find((item: any) => item.name === "status");
+    return (field?.picklistValues || [])
+      .filter((option: any) => option.isActive !== false)
+      .map((option: any) => ({ value: String(option.value), label: String(option.label || option.value), isDefault: option.isDefault === true }));
+  }, [callDetailFields]);
   const enquirySourceOptions = React.useMemo(() => {
     const sourceField = fields.find((field: any) => field.name === "source");
     return (sourceField?.picklistValues || [])
@@ -405,15 +419,26 @@ export default function LeadDetailPage() {
     : "";
   const [callDialogOpen, setCallDialogOpen] = React.useState(false);
   const [callingField, setCallingField] = React.useState<DialpadCallField | null>(null);
-  const [callType, setCallType] = React.useState<"INBOUND" | "OUTBOUND">("OUTBOUND");
+  const [callType, setCallType] = React.useState("");
   const [callStartAt, setCallStartAt] = React.useState("");
   const [callEndAt, setCallEndAt] = React.useState("");
   const [callFrom, setCallFrom] = React.useState("");
   const [callTo, setCallTo] = React.useState("");
-  const [callStatus, setCallStatus] = React.useState("COMPLETED");
+  const [callStatus, setCallStatus] = React.useState("");
   const [callNotes, setCallNotes] = React.useState("");
   const [callSaving, setCallSaving] = React.useState(false);
   const [stickyNotesRefresh, setStickyNotesRefresh] = React.useState(0);
+
+  React.useEffect(() => {
+    if (callTypeOptions.length && !callTypeOptions.some((option: any) => option.value === callType)) {
+      setCallType(callTypeOptions.find((option: any) => option.isDefault)?.value || callTypeOptions[0].value);
+    }
+  }, [callType, callTypeOptions]);
+  React.useEffect(() => {
+    if (callStatusOptions.length && !callStatusOptions.some((option: any) => option.value === callStatus)) {
+      setCallStatus(callStatusOptions.find((option: any) => option.isDefault)?.value || callStatusOptions[0].value);
+    }
+  }, [callStatus, callStatusOptions]);
 
   const [taskDialogOpen, setTaskDialogOpen] = React.useState(false);
   const [taskNote, setTaskNote] = React.useState("");
@@ -507,12 +532,13 @@ export default function LeadDetailPage() {
   const fetchLead = React.useCallback(async () => {
     try {
       setIsLoading(true);
-      const [leadResult, layoutResult, layoutsResult, fieldsResult, assignedResult] = await Promise.allSettled([
+      const [leadResult, layoutResult, layoutsResult, fieldsResult, assignedResult, callFieldsResult] = await Promise.allSettled([
         leadApi.get(leadId),
         objectManagerApi.getDefaultLayout("Lead"),
         objectManagerApi.listLayouts("Lead"),
         objectManagerApi.listFields("Lead", { includeSystem: true }),
         objectManagerApi.resolveLayout("Lead"),
+        objectManagerApi.listFields("CallDetail"),
       ]);
 
       if (leadResult.status === "fulfilled" && leadResult.value.data?.success && leadResult.value.data.data) {
@@ -558,6 +584,12 @@ export default function LeadDetailPage() {
 
       if (fieldsResult.status === "fulfilled") {
         setFields(fieldsResult.value.data?.data || []);
+      }
+      if (callFieldsResult.status === "fulfilled" && Array.isArray(callFieldsResult.value.data?.data)) {
+        setCallDetailFields(callFieldsResult.value.data.data);
+        setCallDetailFieldsError("");
+      } else {
+        setCallDetailFieldsError("Call type and status options could not be loaded. Refresh the page and try again.");
       }
     } catch {
       setLead(null);
@@ -698,24 +730,31 @@ export default function LeadDetailPage() {
   const customerCallNumber = lead?.phone || lead?.mobile || "";
   const executiveCallNumber = lead?.owner?.phone?.trim() || "";
 
-  const applyCallNumbers = (type: "INBOUND" | "OUTBOUND") => {
+  const applyCallNumbers = (type: string) => {
     if (type === "OUTBOUND") {
       setCallFrom(executiveCallNumber);
       setCallTo(customerCallNumber);
       return;
     }
+    if (type !== "INBOUND") return;
     setCallFrom(customerCallNumber);
     setCallTo(executiveCallNumber);
   };
 
   const openCallDialog = () => {
     const startValue = dateTimeInputValue();
-    setCallType("OUTBOUND");
+    setCallType(callTypeOptions.find((option: any) => option.isDefault)?.value
+      || callTypeOptions.find((option: any) => option.value === "OUTBOUND")?.value
+      || callTypeOptions[0]?.value
+      || "");
     setCallStartAt(startValue);
     setCallEndAt(callEndOneMinuteAfter(startValue));
     setCallFrom(executiveCallNumber);
     setCallTo(customerCallNumber);
-    setCallStatus("COMPLETED");
+    setCallStatus(callStatusOptions.find((option: any) => option.isDefault)?.value
+      || callStatusOptions.find((option: any) => option.value === "COMPLETED")?.value
+      || callStatusOptions[0]?.value
+      || "");
     setCallNotes("");
     setCallDialogOpen(true);
   };
@@ -1435,32 +1474,6 @@ export default function LeadDetailPage() {
       }
     } catch (err: any) {
       toast({ title: "Error", description: err?.response?.data?.error || "Failed to create follow-up", variant: "destructive" as any });
-    } finally {
-      setIsActionLoading(false);
-    }
-  };
-
-  const handleFollowUpStatus = async (followUp: any) => {
-    setIsActionLoading(true);
-    try {
-      const response = followUp.isCompleted
-        ? await followUpApi.reopen(followUp.id)
-        : await followUpApi.complete(followUp.id);
-      if (!response.data?.success) {
-        throw new Error(response.data?.error || "Failed to update follow-up");
-      }
-      toast({
-        title: followUp.isCompleted ? "Follow-up reopened" : "Follow-up completed",
-        description: followUp.title || followUp.description,
-      });
-      await fetchLead();
-      setStickyNotesRefresh((current) => current + 1);
-    } catch (error: any) {
-      toast({
-        title: "Unable to update follow-up",
-        description: error?.response?.data?.error || error?.message || "Please try again.",
-        variant: "destructive" as any,
-      });
     } finally {
       setIsActionLoading(false);
     }
@@ -2522,9 +2535,6 @@ export default function LeadDetailPage() {
                               <DropdownMenuItem onSelect={() => openFollowUpDetail(fu.id)}>
                                 View Details
                               </DropdownMenuItem>
-                              <DropdownMenuItem onSelect={() => void handleFollowUpStatus(fu)}>
-                                {fu.isCompleted ? "Reopen" : "Mark Complete"}
-                              </DropdownMenuItem>
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </TableCell>
@@ -3325,44 +3335,36 @@ export default function LeadDetailPage() {
             <section className="space-y-3">
               <div>
                 <h3 className="text-sm font-semibold text-[#075d91]">Call information</h3>
-                <p className="mt-1 text-xs text-[#1479a8]">Choose the direction, call type, and status.</p>
+                <p className="mt-1 text-xs text-[#1479a8]">Choose the direction and status.</p>
               </div>
               <div className="crm-form-grid">
                 <div className="space-y-1.5">
                   <Label htmlFor="call-direction" className="text-[12px] font-semibold text-[#1479a8]"><span className="mr-1 text-destructive">*</span>Direction</Label>
-                  <Select value={callType} onValueChange={(value: "INBOUND" | "OUTBOUND") => { setCallType(value); applyCallNumbers(value); }}>
+                  <Select value={callType} onValueChange={(value) => { setCallType(value); applyCallNumbers(value); }}>
                     <SelectTrigger id="call-direction" className="h-10 border-sky-200 bg-white"><SelectValue placeholder="Select direction" /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="OUTBOUND">Outbound</SelectItem>
-                      <SelectItem value="INBOUND">Inbound</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="call-answer" className="text-[12px] font-semibold text-[#1479a8]"><span className="mr-1 text-destructive">*</span>Call Type</Label>
-                  <Select
-                    value={callStatus === "COMPLETED" ? "COMPLETED" : "NO_ANSWER"}
-                    onValueChange={(value) => setCallStatus(value === "COMPLETED" ? "COMPLETED" : callStatus === "BUSY" ? "BUSY" : "NO_ANSWER")}
-                  >
-                    <SelectTrigger id="call-answer" className="h-10 border-sky-200 bg-white"><SelectValue placeholder="Select call type" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="COMPLETED">Answer</SelectItem>
-                      <SelectItem value="NO_ANSWER">Not Answer</SelectItem>
+                      {callTypeOptions.map((option: any) => (
+                        <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="call-status" className="text-[12px] font-semibold text-[#1479a8]"><span className="mr-1 text-destructive">*</span>Call Status</Label>
-                  <Select value={callStatus === "NO_ANSWER" || callStatus === "BUSY" ? callStatus : "COMPLETED"} onValueChange={setCallStatus}>
+                  <Select value={callStatus} onValueChange={setCallStatus}>
                     <SelectTrigger id="call-status" className="h-10 border-sky-200 bg-white"><SelectValue placeholder="Select call status" /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="COMPLETED">Complete</SelectItem>
-                      <SelectItem value="NO_ANSWER">No Answer</SelectItem>
-                      <SelectItem value="BUSY">Busy</SelectItem>
+                      {callStatusOptions.map((option: any) => (
+                        <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
               </div>
+              {callDetailFieldsError && <p role="alert" className="text-sm text-destructive">{callDetailFieldsError}</p>}
+              {!callDetailFieldsError && (!callTypeOptions.length || !callStatusOptions.length) && (
+                <p role="alert" className="text-sm text-destructive">Call type and status options must be configured before logging a call.</p>
+              )}
             </section>
 
             <section className="space-y-3 border-t border-sky-100 pt-5">
@@ -3426,7 +3428,7 @@ export default function LeadDetailPage() {
           </div>
           <DialogFooter className="shrink-0 border-t border-sky-100 bg-sky-50/70 px-6 py-4">
             <Button variant="outline" className="border-sky-200 bg-white text-[#075d91] hover:bg-sky-50" onClick={() => setCallDialogOpen(false)} disabled={callSaving}>Cancel</Button>
-            <Button className="bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-sm shadow-blue-200 hover:from-blue-700 hover:to-blue-600" onClick={() => void handleLogCall()} disabled={callSaving}>
+            <Button className="bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-sm shadow-blue-200 hover:from-blue-700 hover:to-blue-600" onClick={() => void handleLogCall()} disabled={callSaving || !callTypeOptions.length || !callStatusOptions.length}>
               {callSaving ? "Saving..." : "Save Call"}
             </Button>
           </DialogFooter>

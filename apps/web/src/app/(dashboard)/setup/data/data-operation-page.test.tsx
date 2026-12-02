@@ -37,6 +37,230 @@ describe("Data import batch settings", () => {
     });
   });
 
+  it("blocks importing a standard object without an import handler", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Booking", label: "Booking", objectType: "standard" }] } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Booking/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nExample" } });
+    expect(await screen.findByText("Bulk import is not supported for this standard object.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run Insert" })).toBeDisabled();
+  });
+
+  it("displays warnings for successfully imported records", async () => {
+    mocks.importData.mockResolvedValue({ data: { success: true, data: { count: 1, rowResults: [
+      { index: 0, status: "success", id: "project-1", warning: "Location could not be refreshed." },
+    ] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Project/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nOne" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    const grid = screen.getByLabelText("CSV data preview rows");
+    await waitFor(() => expect(within(grid).getByText("Warning: Location could not be refreshed.")).toBeInTheDocument());
+    expect(within(grid).getByText("Succeeded")).toBeInTheDocument();
+  });
+
+  it("runs Unit insert batches sequentially even when multiple threads are selected", async () => {
+    let finish!: (value: unknown) => void;
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Unit", label: "Unit", objectType: "standard" }] } });
+    mocks.importData.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Unit/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nOne\nTwo" } });
+    fireEvent.change(screen.getByLabelText("Batch size"), { target: { value: "1" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledTimes(1));
+    await act(async () => finish({ data: { success: true, data: { count: 1, rowResults: [{ index: 0, status: "success" }] } } }));
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledTimes(2));
+  });
+
+  it("allows User email during insert without exposing unsupported system fields", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "User", label: "User", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [
+      { name: "email", label: "Email", required: true, isSystemField: true },
+      { name: "firstName", label: "First Name", required: true },
+      { name: "phone", label: "Phone", required: true },
+      { name: "isSuperAdmin", label: "System Admin", isSystemField: true },
+    ] } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /User/ }));
+    await waitFor(() => expect(mocks.fields).toHaveBeenCalledWith("User", { includeSystem: true }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Email,First Name,Phone\nsam@example.com,Sam,9876543210" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledWith(
+      "User", expect.arrayContaining(["email", "firstName", "phone"]), expect.any(String), expect.any(Object),
+    ));
+    expect(screen.getByText("User passwords are not imported. Use User management to set or reset passwords.")).toBeInTheDocument();
+  });
+
+  it("allows Activity inserts when no field metadata has been configured", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Activity", label: "Activity", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [] } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Activity/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Activity Type,Subject\nTASK,Follow up" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledWith(
+      "Activity", expect.arrayContaining(["type", "subject"]), expect.any(String), expect.any(Object),
+    ));
+  });
+
+  it("allows Follow-up inserts while excluding fields unsupported by its creation workflow", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "FollowUp", label: "Follow-up", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [
+      { name: "title", label: "Title" },
+      { name: "description", label: "Description" },
+      { name: "dueDate", label: "Due Date" },
+      { name: "followUpNumber", label: "Follow-up Number" },
+    ] } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /FollowUp/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Title,Description,Due Date\nCall,Note,2099-01-01" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Open field reference" }));
+    expect(screen.queryByText("followUpNumber")).not.toBeInTheDocument();
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledWith(
+      "FollowUp", expect.arrayContaining(["title", "description", "dueDate"]), expect.any(String), expect.any(Object),
+    ));
+  });
+
+  it("allows Site Visit imports with workflow fields and excludes unsupported fields", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "SiteVisit", label: "Site Visit", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [
+      { name: "leadId", label: "Lead ID", required: true },
+      { name: "projectId", label: "Project ID", required: true },
+      { name: "scheduledAt", label: "Scheduled Date/Time", required: true },
+      { name: "notes", label: "Notes", required: true },
+      { name: "custom_flag", label: "Custom Flag", siteVisitImportable: true },
+      { name: "queueId", label: "Queue ID" },
+    ] } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /SiteVisit/ }));
+    await waitFor(() => expect(mocks.fields).toHaveBeenCalledWith("SiteVisit", { importFields: true }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Lead ID,Project ID,Scheduled Date/Time,Notes,Custom Flag\nlead-a,project-a,2099-01-01T10:00:00Z,Visit,yes" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Open field reference" }));
+    expect(screen.queryByText("queueId")).not.toBeInTheDocument();
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledWith(
+      "SiteVisit", expect.arrayContaining(["leadId", "projectId", "scheduledAt", "notes", "custom_flag"]), expect.any(String), expect.any(Object),
+    ));
+  });
+
+  it("allows supported Task imports and hides fields without backing", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Task", label: "Task", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [
+      { name: "sf_Subject", label: "Subject", required: true },
+      { name: "sf_ActivityDate", label: "Due Date", required: true },
+      { name: "sf_Status", label: "Status", required: true },
+      { name: "sf_OwnerId", label: "Assigned To", required: true },
+      { name: "sf_WhoId", label: "Name", required: true },
+      { name: "sf_WhatId", label: "Related To", required: true },
+      { name: "sf_IsRecurrence", label: "Recurring" },
+    ] } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Task/ }));
+    await waitFor(() => expect(mocks.fields).toHaveBeenCalledWith("Task", { importFields: true }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Subject,Due Date,Status,Assigned To,Name,Related To\nCall,2099-01-01,Completed,user-a,lead-a,project-a" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Open field reference" }));
+    expect(screen.queryByText("sf_IsRecurrence")).not.toBeInTheDocument();
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledWith(
+      "Task", expect.arrayContaining(["sf_Subject", "sf_WhatId"]), expect.any(String), expect.any(Object),
+    ));
+  });
+
+  it("allows Call Detail imports and warns about normal call workflow effects", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "CallDetail", label: "Call Detail", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [
+      { name: "leadId", label: "Lead ID", required: true, isSystemField: true },
+      { name: "callType", label: "Call Type", required: true },
+      { name: "startAt", label: "Start Time", required: true },
+      { name: "endAt", label: "End Time", required: true },
+      { name: "duration", label: "Duration", isSystemField: true },
+    ] } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /CallDetail/ }));
+    await waitFor(() => expect(mocks.fields).toHaveBeenCalledWith("CallDetail", { includeSystem: true, importFields: true }));
+    expect(await screen.findByText(/Call imports run the normal call workflow/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Lead ID,Call Type,Start Time,End Time\nlead-a,OUTBOUND,2030-01-02T10:00:00Z,2030-01-02T10:05:00Z" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledWith(
+      "CallDetail", expect.arrayContaining(["leadId", "callType", "startAt", "endAt"]), expect.any(String), expect.any(Object),
+    ));
+  });
+
+  it("offers only supported Task export fields and lets users select the record ID", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Task", label: "Task", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [
+      { name: "sf_Subject", label: "Subject", required: true },
+      { name: "sf_WhatId", label: "Related To", required: true },
+      { name: "sf_IsRecurrence", label: "Recurring" },
+    ] } });
+    render(<DataOperationPage mode="export" />);
+    await screen.findByRole("option", { name: /Task/ });
+    fireEvent.change(screen.getByLabelText("Object"), { target: { value: "Task" } });
+    const id = await screen.findByRole("checkbox", { name: /Record ID/ });
+    expect(screen.queryByText("Recurring")).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /Related To/ })).not.toBeDisabled();
+    fireEvent.click(id);
+    expect(screen.getByRole("button", { name: /Export CSV/ })).toBeEnabled();
+  });
+
+  it("requires confirmation before custom-object blank cells clear values", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "CustomObject", label: "Custom Object", objectType: "custom" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "name", label: "Name" }] } });
+    render(<DataOperationPage mode="update" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Custom Object/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Name\nrecord-1," } });
+    const confirmation = await screen.findByLabelText("I understand that blank mapped cells can clear existing values.");
+    const run = screen.getByRole("button", { name: "Run Update" });
+    expect(run).toBeDisabled();
+    fireEvent.click(confirmation);
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,Name\nrecord-2," } });
+    await waitFor(() => expect(screen.getByLabelText("I understand that blank mapped cells can clear existing values.")).not.toBeChecked());
+    expect(run).toBeDisabled();
+  });
+
+  it("uses Lead record IDs and blocks duplicates across the entire file", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    render(<DataOperationPage mode="update" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Id,First Name\nlead-a,A\nlead-a,B" } });
+    const run = await screen.findByRole("button", { name: "Run Update" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Duplicate Lead IDs" }));
+    expect(mocks.updateData).not.toHaveBeenCalled();
+  });
+
   it("allows clearing and retyping settings, validates limits, and uses the selected batch size", async () => {
     render(<DataOperationPage mode="import" />);
 

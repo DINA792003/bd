@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { prisma } from '@dct-crm/db';
 import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
+import { SHIFT_TIME_VALUES } from '../services/salesforceUserRules';
 import {
   assignCompletedSiteVisitToSalesInTransaction,
   calculateQueueMatchScore,
@@ -369,6 +370,7 @@ router.post('/:id/members', async (req: AuthRequest, res: Response) => {
     isWorking: z.boolean().optional(),
     weekOff: z.boolean().optional(),
     maxLeadCapacity: z.number().int().min(-1).optional(),
+    shiftTime: z.enum(SHIFT_TIME_VALUES as [string, ...string[]]).nullable().optional(),
   }).safeParse(req.body);
   if (!parsed.success) {
     const hasUserIssue = parsed.error.issues.some((issue) => issue.path[0] === 'userId');
@@ -400,6 +402,7 @@ router.post('/:id/members', async (req: AuthRequest, res: Response) => {
           isAvailable: parsed.data.isAvailable ?? true,
           isWorking: parsed.data.isWorking ?? true,
           weekOff: parsed.data.weekOff ?? false,
+          shiftTime: parsed.data.shiftTime ?? null,
           maxLeadCapacity: parsed.data.maxLeadCapacity ?? -1,
         } as any,
         include: { user: { select: { id: true, firstName: true, lastName: true, email: true, isActive: true, profile: { select: { name: true } } } } },
@@ -450,6 +453,7 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
     isWorking: z.boolean().optional(),
     weekOff: z.boolean().optional(),
     maxLeadCapacity: z.number().int().min(-1).optional(),
+    shiftTime: z.enum(SHIFT_TIME_VALUES as [string, ...string[]]).nullable().optional(),
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ success: false, error: 'Invalid member details.' });
   let updated: any;
@@ -484,6 +488,7 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
         ...(parsed.data.isWorking === undefined ? {} : { isWorking: parsed.data.isWorking }),
         ...(parsed.data.weekOff === undefined ? {} : { weekOff: parsed.data.weekOff }),
         ...(parsed.data.maxLeadCapacity === undefined ? {} : { maxLeadCapacity: parsed.data.maxLeadCapacity }),
+        ...(parsed.data.shiftTime === undefined ? {} : { shiftTime: parsed.data.shiftTime }),
       } as any;
       const wasEligible = isEligibleRRQueueMember(member);
       const willBeEligible = isEligibleRRQueueMember({
@@ -513,6 +518,9 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
       }
       if (parsed.data.weekOff !== undefined && parsed.data.weekOff !== member.weekOff) {
         changes.push({ field: `${prefix}Week Off`, originalValue: member.weekOff ? 'Yes' : 'No', newValue: parsed.data.weekOff ? 'Yes' : 'No' });
+      }
+      if (parsed.data.shiftTime !== undefined && parsed.data.shiftTime !== member.shiftTime) {
+        changes.push({ field: `${prefix}Shift Time`, originalValue: member.shiftTime, newValue: parsed.data.shiftTime });
       }
       if (
         parsed.data.maxLeadCapacity !== undefined

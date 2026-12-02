@@ -4,6 +4,9 @@ import jwt from 'jsonwebtoken';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash, randomBytes } from 'crypto';
+import { authRoutes } from './auth';
+import { hashSessionSecret } from '../services/userPresence';
+import { refreshCookieName } from '../services/sessionTokens';
 
 process.env.JWT_SECRET = 'auth-refresh-test-secret';
 
@@ -103,9 +106,6 @@ vi.mock('../middleware/audit', () => ({ auditLog: vi.fn() }));
 vi.mock('../services/apiKeys', () => ({ requestIp: () => '127.0.0.1' }));
 vi.mock('@dct-crm/shared', () => ({ loginSchema: { parse: (value: unknown) => value } }));
 
-import { authRoutes } from './auth';
-import { hashSessionSecret } from '../services/userPresence';
-import { refreshCookieName } from '../services/sessionTokens';
 
 const servers: Server[] = [];
 

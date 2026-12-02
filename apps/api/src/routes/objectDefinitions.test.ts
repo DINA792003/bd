@@ -2,6 +2,7 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { objectDefinitionRoutes } from './objectDefinitions';
 
 const state = vi.hoisted(() => ({
   isSuperAdmin: false,
@@ -32,7 +33,6 @@ vi.mock('../services/metadata', () => ({
   invalidateCache: vi.fn(),
 }));
 
-import { objectDefinitionRoutes } from './objectDefinitions';
 
 const servers: Server[] = [];
 

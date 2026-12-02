@@ -2,6 +2,7 @@ import express from 'express';
 import type { Server } from 'http';
 import bcrypt from 'bcryptjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import companyApiKeyRouter, { setupCompanyApiKeyRouter } from './companyApiKeys';
 
 const database = vi.hoisted(() => ({
   tenantFindUnique: vi.fn(),
@@ -83,7 +84,6 @@ vi.mock('../services/apiKeys', () => {
   };
 });
 
-import companyApiKeyRouter, { setupCompanyApiKeyRouter } from './companyApiKeys';
 
 const servers: Server[] = [];
 

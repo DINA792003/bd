@@ -92,6 +92,15 @@ describe("parseCsvPreview", () => {
     )).toThrow("The project field is mapped to more than one CSV column.");
   });
 
+  it("rejects missing mapped cells while allowing explicitly empty cells", () => {
+    expect(() => buildMappedImportRows([["Id", "Name"], ["1"]], true, { 0: "id", 1: "name" }))
+      .toThrow("Row 2 is missing a mapped CSV column.");
+    expect(() => buildMappedImportRows([["1"], ["2", ""]], false, { 0: "id", 1: "name" }))
+      .toThrow("Row 1 is missing a mapped CSV column.");
+    expect(buildMappedImportRows([["Id", "Name"], ["1", ""]], true, { 0: "id", 1: "name" }))
+      .toEqual([["id", "name"], ["1", ""]]);
+  });
+
   it("ignores skipped columns and reports reference mapping errors", () => {
     const fields = [{ name: "Username", label: "Username" }];
     expect(getImportMappingIssue("S.No", "", fields)).toBe("Invalid field name");

@@ -1,0 +1,26 @@
+{
+  "status": 0,
+  "result": {
+    "records": [
+      {
+        "attributes": {
+          "type": "ExternalString",
+          "url": "/services/data/v68.0/tooling/sobjects/ExternalString/101IS000000FD6rYAG"
+        },
+        "Name": "Enable_SV_Trigger",
+        "Value": "TRUE"
+      },
+      {
+        "attributes": {
+          "type": "ExternalString",
+          "url": "/services/data/v68.0/tooling/sobjects/ExternalString/101IS000000Ee0oYAC"
+        },
+        "Name": "Enable_Trigger",
+        "Value": "TRUE"
+      }
+    ],
+    "totalSize": 2,
+    "done": true
+  },
+  "warnings": []
+}

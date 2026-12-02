@@ -3,14 +3,19 @@ export const PAYMENT_PLAN_MAX_MILESTONES = 12;
 export interface PaymentPlanMilestoneInput {
   name: string;
   percentage: number;
-  dueDays: number;
+  dueDays: number | null;
+  dueText?: string | null;
   description?: string | null;
   raiseDemandEnabled?: boolean;
+  corpusFundAtHandover?: boolean;
 }
 
 export interface PaymentPlanInput {
   name: string;
   description?: string | null;
+  bookingAdvanceAmount?: number | null;
+  corpusFundAmount?: number | null;
+  corpusFundGstApplicable?: boolean;
   isActive: boolean;
   isDefault: boolean;
   availableInQuotations: boolean;
@@ -37,6 +42,9 @@ export function validatePaymentPlanMilestones(milestones: PaymentPlanMilestoneIn
   if (milestones.length > PAYMENT_PLAN_MAX_MILESTONES) {
     errors.push(`A plan can have at most ${PAYMENT_PLAN_MAX_MILESTONES} milestones.`);
   }
+  if (milestones.filter((milestone) => milestone.corpusFundAtHandover).length > 1) {
+    errors.push('Select only one Handing Over milestone for Corpus Fund.');
+  }
   const seen = new Set<string>();
   milestones.forEach((milestone, index) => {
     const label = `Milestone ${index + 1}`;
@@ -57,7 +65,11 @@ export function validatePaymentPlanMilestones(milestones: PaymentPlanMilestoneIn
       errors.push(`${label}: percentage can have at most 2 decimal places.`);
     }
 
-    if (!Number.isInteger(milestone.dueDays) || milestone.dueDays < 0 || milestone.dueDays > 3650) {
+    const dueText = milestone.dueText?.trim() || '';
+    if (dueText.length > 300) errors.push(`${label}: due text cannot exceed 300 characters.`);
+    if (dueText && milestone.dueDays != null) {
+      errors.push(`${label}: use either due days or due text, not both.`);
+    } else if (!dueText && (milestone.dueDays == null || !Number.isInteger(milestone.dueDays) || milestone.dueDays < 0 || milestone.dueDays > 3650)) {
       errors.push(`${label}: due days must be a whole number between 0 and 3650.`);
     }
     if ((milestone.description ?? '').length > 300) {
@@ -73,6 +85,24 @@ export function validatePaymentPlan(plan: PaymentPlanInput): string[] {
   if (!name) errors.push('Plan name is required.');
   else if (name.length > 120) errors.push('Plan name cannot exceed 120 characters.');
   if ((plan.description ?? '').length > 500) errors.push('Description cannot exceed 500 characters.');
+  if (plan.bookingAdvanceAmount != null) {
+    if (!Number.isFinite(plan.bookingAdvanceAmount) || plan.bookingAdvanceAmount < 0) {
+      errors.push('Booking Advance Amount must be a non-negative number.');
+    } else if (plan.bookingAdvanceAmount > 9999999999999999.99) {
+      errors.push('Booking Advance Amount exceeds the supported currency range.');
+    } else if (Math.abs(plan.bookingAdvanceAmount * 100 - Math.round(plan.bookingAdvanceAmount * 100)) > 1e-6) {
+      errors.push('Booking Advance Amount can have at most 2 decimal places.');
+    }
+  }
+  if (plan.corpusFundAmount != null) {
+    if (!Number.isFinite(plan.corpusFundAmount) || plan.corpusFundAmount < 0) {
+      errors.push('Corpus Fund Amount must be a non-negative number.');
+    } else if (plan.corpusFundAmount > 9999999999999999.99) {
+      errors.push('Corpus Fund Amount exceeds the supported currency range.');
+    } else if (Math.abs(plan.corpusFundAmount * 100 - Math.round(plan.corpusFundAmount * 100)) > 1e-6) {
+      errors.push('Corpus Fund Amount can have at most 2 decimal places.');
+    }
+  }
 
   const milestoneErrors = validatePaymentPlanMilestones(plan.milestones);
   errors.push(...milestoneErrors);

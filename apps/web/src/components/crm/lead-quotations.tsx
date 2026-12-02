@@ -3,7 +3,18 @@
 import * as React from "react";
 import Link from "next/link";
 import { Building2, Check, CreditCard, Download, Eye, FileText, Loader2, MapPinned, Plus, Printer, UserRound } from "lucide-react";
-import { calculateQuotationPricing, INDIAN_STATES, ORGANIZATION_TYPES, PAN_PATTERN, quotationDueLabel, quotationPropertyFields, quotationScheduleAmounts } from "@dct-crm/shared";
+import {
+  calculateQuotationPricing,
+  calculateVillaQuotationPricing,
+  INDIAN_STATES,
+  ORGANIZATION_TYPES,
+  PAN_PATTERN,
+  quotationDueLabel,
+  quotationPropertyFields,
+  quotationScheduleBreakdown,
+  villaPaymentSchedule,
+  type VillaUnitValues,
+} from "@dct-crm/shared";
 import { bookingApi, quotationApi, projectApi, projectLayoutQuotationApi, paymentPlanApi } from "@/lib/api";
 import { readBookingFormDraft, removeBookingFormDraft, saveBookingFormDraft } from "@/lib/booking-form-draft";
 import { Badge } from "@/components/ui/badge";
@@ -33,8 +44,8 @@ import { PdfDocumentPreview, type PdfPreviewDocument } from "@/components/crm/pd
 import { projectUnitStatusAppearance, projectUnitStatusColor, projectUnitStatusLabel } from "@/lib/project-land-layout";
 import { formatQuoteFloor, quoteDrillStep, type QuoteDrillSelection, type QuoteUnitFacets } from "@dct-crm/shared";
 import { ConfigurationPicker, FloorPicker, PropertyTypePicker, QuoteDrillSkeleton, TowerPicker, UnitSummaryBar } from "@/components/crm/quote-unit-drilldown";
-import { normalizeBlueLayoutImage, replaceSolidBlueBackground } from "@/lib/quotation-layout-background";
-import { QuotationLayoutDrawing, type QuotationLayoutShape, type QuotationLayoutUnit } from "@/components/crm/quotation-layout-drawing";
+import { normalizeBlueLayoutImage } from "@/lib/quotation-layout-background";
+import { QuotationLayoutDrawing, QuotationLayoutPdf, type QuotationLayoutShape, type QuotationLayoutStatusSummary, type QuotationLayoutUnit } from "@/components/crm/quotation-layout-drawing";
 import { useToast } from "@/hooks/use-toast";
 import { formatDate as formatTenantDate } from "@/lib/date-format";
 
@@ -82,6 +93,8 @@ interface Unit {
   status: string;
   gst?: number | null;
   plc?: string | null;
+  customFields?: Record<string, unknown> | null;
+  villaPricing?: VillaUnitValues;
 }
 
 const emptyDrill: QuoteDrillSelection = { propertyType: "", tower: "", floor: null, config: "" };
@@ -101,13 +114,25 @@ interface Installment {
   milestone: string;
   percentage: number;
   dueMonths?: number;
-  dueDays?: number;
+  dueDays?: number | null;
+  dueText?: string | null;
   description?: string | null;
+  amount?: number;
+  amountBeforeGst?: number;
+  gstAmount?: number;
+  stageDue?: number;
+  corpusFundAtHandover?: boolean;
+  kind?: string;
 }
 
 interface PaymentPlan {
   name: string;
   installments: Installment[];
+  bookingAdvanceAmount?: number | null;
+  remainingAmount?: number;
+  corpusFundGstApplicable?: boolean;
+  calculationMode?: string;
+  totalPaymentPlanAmount?: number;
 }
 
 interface ConfiguredPaymentPlan extends PaymentPlan {
@@ -135,12 +160,39 @@ export interface Quotation {
   unitNumber: string;
   unitType?: string | null;
   area: number;
+  corpusFundAmount?: number | null;
   pricePerSqFt: number;
   basePrice: number;
   plcAmount: number;
   discountAmount: number;
   gstPercent?: number;
   gstAmount?: number;
+  villaType?: string | null;
+  facing?: string | null;
+  villaLandArea?: number | null;
+  commonLandArea?: number | null;
+  totalVillaLandArea?: number | null;
+  landRate?: number | null;
+  landDiscountPerSqFt?: number | null;
+  originalLandCost?: number | null;
+  landDiscountAmount?: number | null;
+  finalLandRate?: number | null;
+  finalLandCost?: number | null;
+  villaBuildupArea?: number | null;
+  commonBuildupArea?: number | null;
+  totalVillaSaleableArea?: number | null;
+  buildupRate?: number | null;
+  buildupDiscountPerSqFt?: number | null;
+  plcPerSqFt?: number | null;
+  originalBuildupCost?: number | null;
+  buildupDiscountAmount?: number | null;
+  totalPlcAmount?: number | null;
+  finalBuildupRate?: number | null;
+  finalBuildupCost?: number | null;
+  carpetArea?: number | null;
+  originalVillaCost?: number | null;
+  totalDiscountAmount?: number | null;
+  finalVillaAmount?: number | null;
   totalPrice: number;
   paymentPlanName: string;
   paymentPlan: PaymentPlan;
@@ -350,6 +402,25 @@ const formatShare = (value: number) => {
   return rounded.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
 };
 
+const roundCurrency = (value: number) => Math.round(value * 100) / 100;
+
+const readBookingAdvance = (value: unknown) => {
+  if (value == null || value === "") return { amount: 0, invalid: false };
+  const amount = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : Number.NaN;
+  if (!Number.isFinite(amount) || amount < 0) return { amount: 0, invalid: true };
+  return { amount: roundCurrency(amount), invalid: false };
+};
+
+const readCurrencyAmount = (value: unknown) => {
+  if (value == null || (typeof value === "string" && value.trim() === "")) return { amount: null, invalid: false };
+  const amount = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : Number.NaN;
+  if (!Number.isFinite(amount)) return { amount: null, invalid: true };
+  const roundedAmount = roundCurrency(amount);
+  return Number.isFinite(roundedAmount)
+    ? { amount: roundedAmount, invalid: false }
+    : { amount: null, invalid: true };
+};
+
 const defaultCustomInstallments = (): EditableInstallment[] => [
   { id: "custom-installment-1", milestone: "On confirmation", percentage: 10, dueDays: 0 },
   { id: "custom-installment-2", milestone: "On registration", percentage: 90, dueDays: 30 },
@@ -383,7 +454,6 @@ export function LeadQuotations({
   const [layoutError, setLayoutError] = React.useState<string | null>(null);
   const [layoutDrawingUrl, setLayoutDrawingUrl] = React.useState("");
   const [layoutPdfBytes, setLayoutPdfBytes] = React.useState<ArrayBuffer | null>(null);
-  const layoutPdfCanvasRef = React.useRef<HTMLCanvasElement>(null);
   const quotationFormRef = React.useRef<HTMLFormElement>(null);
   const [isSaving, setIsSaving] = React.useState(false);
   const [builderOpen, setBuilderOpen] = React.useState(false);
@@ -412,6 +482,8 @@ export function LeadQuotations({
   const [pricePerSqFt, setPricePerSqFt] = React.useState("");
   const [plcPerSqFt, setPlcPerSqFt] = React.useState("0");
   const [discountPerSqFtInput, setDiscountPerSqFtInput] = React.useState("0");
+  const [landDiscountPerSqFtInput, setLandDiscountPerSqFtInput] = React.useState("0");
+  const [buildupDiscountPerSqFtInput, setBuildupDiscountPerSqFtInput] = React.useState("0");
   const [paymentPlanName, setPaymentPlanName] = React.useState("");
   const [configuredPlans, setConfiguredPlans] = React.useState<ConfiguredPaymentPlan[]>([]);
   const [plansLoading, setPlansLoading] = React.useState(false);
@@ -427,10 +499,21 @@ export function LeadQuotations({
     : [];
   const visibleUnits = plotArea == null ? units : units.filter((unit) => Number(unit.area) === plotArea);
   const selectedUnit = visibleUnits.find((unit) => unit.id === selectedUnitId);
-  const unitStatusLegend = Array.from(new Map(units.map((unit) => {
+  const isVillaSelected = (selectedUnit?.type || "").trim().toLowerCase() === "villa";
+  const villaUnit = isVillaSelected ? selectedUnit?.villaPricing : undefined;
+  const unitStatusSummary = Array.from(visibleUnits.reduce((summary, unit) => {
     const label = projectUnitStatusLabel(unit.status);
-    return [label, { label, color: projectUnitStatusColor(unit.status) }] as const;
-  })).values());
+    const current = summary.get(label);
+    summary.set(label, {
+      label,
+      color: projectUnitStatusColor(unit.status),
+      count: (current?.count || 0) + 1,
+    });
+    return summary;
+  }, new Map<string, QuotationLayoutStatusSummary>()).values());
+  const hasMappedProjectLayout = Boolean(
+    !layoutError && projectLayout?.shapes.some((shape) => visibleUnits.some((unit) => unit.id === shape.unit.id)),
+  );
   const milestoneKeys = customInstallments.map((installment) => installment.milestone.trim().toLowerCase());
   const customInstallmentErrors = customInstallments.map((installment) => {
     const errors: { milestone?: string; percentage?: string; dueDays?: string } = {};
@@ -469,35 +552,77 @@ export function LeadQuotations({
     customInstallmentErrors.every((errors) => !errors.milestone && !errors.percentage && !errors.dueDays) &&
     customPlanTotalExact
   ) : Boolean(configuredPlan && configuredPlan.installments.length > 0);
-  const area = Number(selectedUnit?.area || 0);
+  const area = Number(villaUnit?.totalVillaSaleableArea ?? selectedUnit?.area ?? 0);
   const baseRate = Number(pricePerSqFt || 0);
   const plcRate = Number(plcPerSqFt || 0);
   const discountRate = Number(discountPerSqFtInput || 0);
-  const pricing = calculateQuotationPricing({
+  const standardPricing = calculateQuotationPricing({
     area,
     baseRate,
     plcPerSqFt: plcRate,
     discountPerSqFt: discountRate,
     gstPercent: selectedUnit?.gst ?? 0,
   });
-  const {
-    basePrice,
-    plcAmount: plc,
-    rateAfterPlc,
-    originalTotalAmount,
-    discountAmount: discount,
-    finalRate,
-    amountBeforeGst,
-    gstPercent,
-    gstAmount,
-    totalPrice,
-  } = pricing;
+  const villaQuotationPricing = villaUnit ? calculateVillaQuotationPricing({
+    totalVillaLandArea: villaUnit.totalVillaLandArea,
+    landRate: villaUnit.landRate,
+    landDiscountPerSqFt: Number(landDiscountPerSqFtInput || 0),
+    totalVillaSaleableArea: villaUnit.totalVillaSaleableArea,
+    buildupRate: villaUnit.buildupRate,
+    buildupDiscountPerSqFt: Number(buildupDiscountPerSqFtInput || 0),
+    plcPerSqFt: plcRate,
+    gstPercent: selectedUnit?.gst ?? 0,
+  }) : null;
+  const basePrice = villaQuotationPricing?.basePrice ?? standardPricing.basePrice;
+  const plc = villaQuotationPricing?.plcAmount ?? standardPricing.plcAmount;
+  const rateAfterPlc = villaQuotationPricing?.rateAfterPlc ?? standardPricing.rateAfterPlc;
+  const originalTotalAmount = villaQuotationPricing?.originalTotalAmount ?? standardPricing.originalTotalAmount;
+  const discount = villaQuotationPricing?.discountAmount ?? standardPricing.discountAmount;
+  const finalRate = villaQuotationPricing?.finalRate ?? standardPricing.finalRate;
+  const amountBeforeGst = villaQuotationPricing?.amountBeforeGst ?? standardPricing.amountBeforeGst;
+  const gstPercent = villaQuotationPricing?.gstPercent ?? standardPricing.gstPercent;
+  const gstAmount = villaQuotationPricing?.gstAmount ?? standardPricing.gstAmount;
+  const totalPrice = villaQuotationPricing?.totalPrice ?? standardPricing.totalPrice;
+  const parsedCorpusFundAmount = readCurrencyAmount(selectedUnit?.customFields?.Corpus_Fund_Amount__c);
+  const corpusFundAmount = parsedCorpusFundAmount.amount;
+  const corpusFundError = selectedUnit && (parsedCorpusFundAmount.invalid || (isVillaSelected && corpusFundAmount != null && corpusFundAmount < 0))
+    ? "The selected unit has an invalid Corpus Fund Amount."
+    : "";
+  const usesPlanBookingAdvance = paymentPlanName !== CUSTOM_PLAN_VALUE && configuredPlan?.bookingAdvanceAmount != null;
+  const parsedBookingAdvance = readBookingAdvance(selectedUnit?.customFields?.Booking_Advance__c);
+  const planBookingAdvanceAmount = usesPlanBookingAdvance ? Number(configuredPlan?.bookingAdvanceAmount) : 0;
+  const bookingAdvanceAmount = usesPlanBookingAdvance ? roundCurrency(planBookingAdvanceAmount) : parsedBookingAdvance.amount;
+  const bookingAdvanceSourceLabel = usesPlanBookingAdvance ? "Payment Plan" : "Unit";
+  const bookingAdvanceError = usesPlanBookingAdvance && (!Number.isFinite(planBookingAdvanceAmount) || planBookingAdvanceAmount < 0)
+    ? "The selected payment plan has an invalid Booking Advance amount."
+    : !usesPlanBookingAdvance && parsedBookingAdvance.invalid
+      ? "The selected unit has an invalid Booking Advance amount."
+    : bookingAdvanceAmount > roundCurrency(totalPrice)
+      ? "Booking Advance cannot exceed the total quotation amount."
+      : "";
+  const corpusCharge = isVillaSelected ? corpusFundAmount ?? 0 : 0;
+  const paymentPlanTotalAmount = roundCurrency(totalPrice + corpusCharge);
+  const remainingAmount = roundCurrency(Math.max(0, paymentPlanTotalAmount - bookingAdvanceAmount));
+  const remainingVillaBeforeGst = roundCurrency(Math.max(0, amountBeforeGst - bookingAdvanceAmount));
+  const remainingAmountBeforeGst = totalPrice > 0
+    ? roundCurrency((amountBeforeGst * remainingAmount) / totalPrice)
+    : 0;
+  const remainingGstAmount = roundCurrency(remainingAmount - remainingAmountBeforeGst);
   const hasValidLeadEmail = typeof lead.email === "string" &&
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lead.email.trim());
-  const customAmounts = quotationScheduleAmounts(
-    totalPrice,
-    customInstallments.map((installment) => (Number.isFinite(installment.percentage) ? installment.percentage : 0)),
-  );
+  const breakdownFor = (installments: Installment[], reconcile = true) => isVillaSelected
+    ? villaPaymentSchedule(amountBeforeGst, gstAmount, gstPercent, bookingAdvanceAmount,
+        installments.map((item) => Number.isFinite(item.percentage) ? item.percentage : 0), reconcile)
+    : quotationScheduleBreakdown(remainingAmountBeforeGst, remainingGstAmount,
+        installments.map((item) => Number.isFinite(item.percentage) ? item.percentage : 0), reconcile);
+  const customBreakdown = breakdownFor(selectedPlan.installments, customPlanTotalExact);
+  const configuredPlanBreakdown = configuredPlan
+    ? breakdownFor(configuredPlan.installments)
+    : [];
+  const selectedPlanBreakdown = breakdownFor(selectedPlan.installments, paymentPlanName !== CUSTOM_PLAN_VALUE || customPlanTotalExact);
+  const villaScheduleError = isVillaSelected && bookingAdvanceAmount > 0 && (selectedPlanBreakdown[0]?.amount ?? 0) < 0
+    ? "Booking Advance cannot exceed the first milestone amount before GST."
+    : "";
   const leadName = [lead.firstName, lead.lastName].filter(Boolean).join(" ") || lead.company;
   const customerAddress = [lead.street, lead.city, lead.stateProvince, lead.postalCode, lead.country]
     .filter(Boolean)
@@ -515,7 +640,10 @@ export function LeadQuotations({
       setReferredBy(savedDraft.referredBy);
       toast({ title: "Booking draft restored", description: "Your previously entered details are ready to continue." });
     } else {
-      setBookingAmount(String(Math.round(quotation.totalPrice * (quotation.paymentPlan?.installments?.[0]?.percentage || 10) / 100)));
+      const savedBookingAdvance = quotation.paymentPlan?.bookingAdvanceAmount;
+      setBookingAmount(String(savedBookingAdvance == null
+        ? Math.round(quotation.totalPrice * (quotation.paymentPlan?.installments?.[0]?.percentage || 10) / 100)
+        : savedBookingAdvance));
       setFirstApplicant({
         ...emptyApplicant,
         name: leadName,
@@ -921,56 +1049,6 @@ export function LeadQuotations({
     };
   }, [selectedProjectId, layoutReloadKey, canCreate]);
 
-  React.useEffect(() => {
-    if (!layoutPdfBytes || !layoutPdfCanvasRef.current || !projectLayout || !builderOpen) return;
-    let cancelled = false;
-    let destroyLoadingTask: (() => Promise<void>) | undefined;
-    let pdfWorker: import("pdfjs-dist/legacy/build/pdf.mjs").PDFWorker | undefined;
-    const renderSelectedLayoutPage = async () => {
-      try {
-        const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-        const worker = new Worker(new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url), { type: "module" });
-        pdfWorker = pdfjs.PDFWorker.fromPort({ port: worker });
-        const loadingTask = pdfjs.getDocument({
-          data: new Uint8Array(layoutPdfBytes),
-          worker: pdfWorker,
-          isEvalSupported: false,
-          maxImageSize: 20_000_000,
-        });
-        destroyLoadingTask = () => loadingTask.destroy();
-        const document = await loadingTask.promise;
-        if (cancelled) return;
-        if (projectLayout.selectedPage > document.numPages) {
-          throw new Error("The saved PDF page is no longer available.");
-        }
-        const page = await document.getPage(projectLayout.selectedPage);
-        const baseViewport = page.getViewport({ scale: 1 });
-        const viewport = page.getViewport({
-          scale: Math.min(1.8, 1200 / baseViewport.width, 1600 / baseViewport.height),
-        });
-        const canvas = layoutPdfCanvasRef.current;
-        const context = canvas?.getContext("2d");
-        if (!canvas || !context) throw new Error("This browser cannot render the selected PDF page.");
-        canvas.width = Math.ceil(viewport.width);
-        canvas.height = Math.ceil(viewport.height);
-        await page.render({ canvasContext: context, viewport }).promise;
-        const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
-        if (replaceSolidBlueBackground(imageData)) context.putImageData(imageData, 0, 0);
-      } catch (error) {
-        if (!cancelled) {
-          console.error("Failed to render the project quotation layout PDF:", error);
-          setLayoutError(error instanceof Error ? error.message : "Could not render this project's PDF layout.");
-        }
-      }
-    };
-    void renderSelectedLayoutPage();
-    return () => {
-      cancelled = true;
-      if (destroyLoadingTask) void destroyLoadingTask();
-      pdfWorker?.destroy();
-    };
-  }, [layoutPdfBytes, projectLayout, builderOpen]);
-
   const retryUnits = () => {
     setUnitsReloadKey((current) => current + 1);
   };
@@ -978,6 +1056,9 @@ export function LeadQuotations({
   const clearSelectedUnit = () => {
     setSelectedUnitId("");
     setPricePerSqFt("");
+    setPlcPerSqFt("0");
+    setLandDiscountPerSqFtInput("0");
+    setBuildupDiscountPerSqFtInput("0");
   };
 
   const beginDrillChange = () => {
@@ -1029,13 +1110,20 @@ export function LeadQuotations({
     if (selectedUnitId === unit.id) {
       setSelectedUnitId("");
       setPricePerSqFt("");
+      setPlcPerSqFt("0");
+      setLandDiscountPerSqFtInput("0");
+      setBuildupDiscountPerSqFtInput("0");
     } else {
       setSelectedUnitId(unit.id);
+      const villa = (unit.type || "").trim().toLowerCase() === "villa";
       const unitArea = Number(unit.area || 0);
-      setPricePerSqFt(unitArea > 0 && unit.price != null ? String(unit.price / unitArea) : "");
-      // A numeric PLC stored on the unit (per sq ft) pre-fills the quotation; it stays editable.
-      const unitPlc = Number(unit.plc);
-      setPlcPerSqFt(unit.plc && Number.isFinite(unitPlc) && unitPlc > 0 ? String(unitPlc) : "0");
+      setPricePerSqFt(villa
+        ? String(unit.villaPricing?.buildupRate ?? "")
+        : unitArea > 0 && unit.price != null ? String(unit.price / unitArea) : "");
+      const unitPlc = Number(villa ? unit.villaPricing?.plcPerSqFt : unit.plc);
+      setPlcPerSqFt(Number.isFinite(unitPlc) && unitPlc > 0 ? String(unitPlc) : "0");
+      setLandDiscountPerSqFtInput("0");
+      setBuildupDiscountPerSqFtInput("0");
     }
     requestAnimationFrame(() => {
       if (scroller) scroller.scrollTop = scrollTop;
@@ -1108,21 +1196,31 @@ export function LeadQuotations({
       baseRate <= 0 ||
       !Number.isFinite(plcRate) ||
       plcRate < 0 ||
-      !Number.isFinite(discountRate) ||
-      discountRate < 0 ||
-      !Object.values(pricing).every(Number.isFinite) ||
-      finalRate < 0 ||
+      (!isVillaSelected && (!Number.isFinite(discountRate) || discountRate < 0)) ||
+      (isVillaSelected && (
+        !Number.isFinite(Number(landDiscountPerSqFtInput)) ||
+        Number(landDiscountPerSqFtInput) < 0 ||
+        !Number.isFinite(Number(buildupDiscountPerSqFtInput)) ||
+        Number(buildupDiscountPerSqFtInput) < 0
+      )) ||
+      !Object.values(villaQuotationPricing ?? standardPricing).every(Number.isFinite) ||
+      (villaQuotationPricing
+        ? villaQuotationPricing.finalLandRate < 0 || villaQuotationPricing.finalBuildupRate < 0
+        : finalRate < 0) ||
       !Number.isFinite(totalPrice) ||
       totalPrice < 0 ||
+      Boolean(corpusFundError) ||
+      Boolean(bookingAdvanceError) ||
+      Boolean(villaScheduleError) ||
       !paymentPlanValid
     ) {
       toast({
         title: "Complete the quotation details",
-        description: paymentPlanValid
+        description: corpusFundError || bookingAdvanceError || villaScheduleError || (paymentPlanValid
           ? "Choose a completed visit, project and available unit, then enter valid pricing. The final rate cannot be negative."
           : customPlanTotalExact
             ? "Complete the custom payment plan. Each installment needs a name, a percentage, and a due month."
-            : customPlanTotalMessage,
+            : customPlanTotalMessage),
         variant: "destructive",
       });
       return;
@@ -1141,7 +1239,11 @@ export function LeadQuotations({
         unitId: selectedUnitId,
         pricePerSqFt: baseRate,
         plcPerSqFt: plcRate,
-        discountPerSqFt: discountRate,
+        discountPerSqFt: isVillaSelected ? 0 : discountRate,
+        ...(isVillaSelected ? {
+          landDiscountPerSqFt: Number(landDiscountPerSqFtInput),
+          buildupDiscountPerSqFt: Number(buildupDiscountPerSqFtInput),
+        } : {}),
         paymentPlan: selectedPlan,
         ...(paymentPlanName !== CUSTOM_PLAN_VALUE && configuredPlan ? { paymentPlanId: configuredPlan.id } : {}),
         terms: terms.trim() || undefined,
@@ -1515,7 +1617,7 @@ export function LeadQuotations({
                   {[
                     { label: "Project", value: bookingQuotation.projectName },
                     { label: "Plot number", value: bookingQuotation.unitNumber },
-                    { label: "Facing direction", value: "Not specified" },
+                    { label: "Facing direction", value: bookingQuotation.facing || "Not specified" },
                     { label: "Area", value: `${bookingQuotation.area.toLocaleString("en-IN")} sq ft · ${(bookingQuotation.area / 435.6).toFixed(2)} cents` },
                     { label: "Basic price", value: formatCurrency(bookingQuotation.basePrice) },
                     { label: "Total cost", value: formatCurrency(bookingQuotation.totalPrice) },
@@ -1883,15 +1985,16 @@ export function LeadQuotations({
                         <p className="mt-2 text-xs">The standard unit grid is shown until the custom layout can be loaded.</p>
                       </div>
                     )}
-                    {projectLayout && projectLayout.shapes.some((shape) => visibleUnits.some((unit) => unit.id === shape.unit.id)) ? (
+                    {!layoutError && projectLayout && projectLayout.shapes.some((shape) => visibleUnits.some((unit) => unit.id === shape.unit.id)) ? (
                       <div className="overflow-hidden rounded-xl border bg-white p-3">
                         <QuotationLayoutDrawing
                           shapes={projectLayout.shapes.filter((shape) => visibleUnits.some((unit) => unit.id === shape.unit.id))}
                           units={visibleUnits}
                           selectedUnitId={selectedUnitId}
                           onSelectUnit={selectUnit}
+                          statusSummary={unitStatusSummary}
                           drawing={projectLayout.mimeType === "application/pdf" ? (
-                            <canvas ref={layoutPdfCanvasRef} className="crm-quotation-layout-image" aria-label={`Page ${projectLayout.selectedPage} of ${projectLayout.originalFilename}`} />
+                            <QuotationLayoutPdf bytes={layoutPdfBytes} pageNumber={projectLayout.selectedPage} filename={projectLayout.originalFilename} onError={setLayoutError} />
                           ) : (
                             <img
                               src={layoutDrawingUrl}
@@ -1941,9 +2044,9 @@ export function LeadQuotations({
                         </div>
                       </div>
                     )}
-                    {unitStatusLegend.length > 0 && (
+                    {!hasMappedProjectLayout && unitStatusSummary.length > 0 && (
                       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2" role="group" aria-label="Unit status legend">
-                        {unitStatusLegend.map((status) => (
+                        {unitStatusSummary.map((status) => (
                           <span key={status.label} className="inline-flex items-center gap-1.5 text-xs text-slate-700">
                             <span className="h-3 w-3 rounded-sm border border-slate-500" style={{ backgroundColor: status.color }} aria-hidden="true" />
                             {status.label}
@@ -1984,40 +2087,137 @@ export function LeadQuotations({
                 >
                   {projectUnitStatusLabel(selectedUnit.status)}
                 </Badge>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-                  <div className="space-y-2">
-                    <Label htmlFor="quote-area">Area (sq ft)</Label>
-                    <Input id="quote-area" className="h-11 bg-slate-100 font-medium" value={area} readOnly />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="quote-rate">Price / sq ft *</Label>
-                    <CurrencyInput id="quote-rate" className="h-11" min="0.01" step="any" required value={pricePerSqFt} onChange={(event) => setPricePerSqFt(event.target.value)} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="quote-plc">PLC / other charges (₹ / sq ft)</Label>
-                    <CurrencyInput id="quote-plc" className="h-11" min="0" step="0.01" value={plcPerSqFt} onChange={(event) => setPlcPerSqFt(event.target.value)} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="quote-discount-per-sq-ft">Discount / sq ft (₹)</Label>
-                    <CurrencyInput id="quote-discount-per-sq-ft" className="h-11" min="0" step="0.01" value={discountPerSqFtInput} onChange={(event) => setDiscountPerSqFtInput(event.target.value)} />
-                  </div>
+                <div className="max-w-sm space-y-1.5">
+                  <Label htmlFor="corpus-fund-amount">Corpus Fund Amount</Label>
+                  <Input
+                    id="corpus-fund-amount"
+                    value={corpusFundAmount == null ? "" : formatCurrencyWithPaise(corpusFundAmount)}
+                    placeholder="Not set on Unit"
+                    readOnly
+                    className="bg-slate-100"
+                  />
+                  <p className="text-xs text-slate-500">Fetched from the selected Unit.</p>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-950 px-4 py-3 text-white">
-                  <div>
-                    <p className="text-xs text-slate-300">
-                      Base rate {formatCurrencyWithPaise(baseRate)} · Rate after PLC {formatCurrencyWithPaise(rateAfterPlc)} · Discount {formatCurrencyWithPaise(discountRate)} / sq ft
-                    </p>
-                    <p className="mt-1 text-xs text-slate-300">
-                      Final rate {formatCurrencyWithPaise(finalRate)} / sq ft · Original total {formatCurrency(originalTotalAmount)} · Total discount {formatCurrency(discount)}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-xs text-slate-300">
-                      Before GST {formatCurrency(amountBeforeGst)} · GST {gstPercent}% {formatCurrency(gstAmount)} (from unit)
-                    </p>
-                    <p className="text-2xl font-semibold tracking-tight">{formatCurrency(totalPrice)}</p>
-                  </div>
-                </div>
+                {corpusFundError && <p role="alert" className="text-xs text-rose-700">{corpusFundError}</p>}
+                {isVillaSelected && villaUnit && villaQuotationPricing ? (
+                  <>
+                    <div className="space-y-3 rounded-xl border bg-white p-4">
+                      <h4 className="font-semibold text-slate-900">Land Calculation</h4>
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="villa-land-area">Villa Land Area (Sq. Ft.)</Label>
+                          <Input id="villa-land-area" value={villaUnit.villaLandArea} readOnly className="bg-slate-100" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="common-land-area">Common Land Area (Sq. Ft.)</Label>
+                          <Input id="common-land-area" value={villaUnit.commonLandArea} readOnly className="bg-slate-100" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="villa-total-land-area">Total Villa Land Area (Sq. Ft.)</Label>
+                          <Input id="villa-total-land-area" value={villaUnit.totalVillaLandArea} readOnly className="bg-slate-100" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="villa-land-rate">Land Rate (Per Sq. Ft.)</Label>
+                          <Input id="villa-land-rate" value={formatCurrencyWithPaise(villaUnit.landRate)} readOnly className="bg-slate-100" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="villa-land-discount">Land Discount (Per Sq. Ft.)</Label>
+                          <CurrencyInput id="villa-land-discount" min="0" step="any" value={landDiscountPerSqFtInput} onChange={(event) => setLandDiscountPerSqFtInput(event.target.value)} />
+                        </div>
+                        <div><p className="text-xs text-slate-500">Original Land Cost</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.originalLandCost)}</p></div>
+                        <div><p className="text-xs text-slate-500">Land Discount Amount</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.landDiscountAmount)}</p></div>
+                        <div><p className="text-xs text-slate-500">Final Land Rate (Per Sq. Ft.)</p><p className="font-semibold">{formatCurrencyWithPaise(villaQuotationPricing.finalLandRate)}</p></div>
+                        <div><p className="text-xs text-slate-500">Final Land Cost</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.finalLandCost)}</p></div>
+                      </div>
+                    </div>
+                    <div className="space-y-3 rounded-xl border bg-white p-4">
+                      <h4 className="font-semibold text-slate-900">Buildup Calculation</h4>
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="villa-buildup-area">Villa Buildup Area (Sq. Ft.)</Label>
+                          <Input id="villa-buildup-area" value={villaUnit.villaBuildupArea} readOnly className="bg-slate-100" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="common-buildup-area">Common Buildup Area (Sq. Ft.)</Label>
+                          <Input id="common-buildup-area" value={villaUnit.commonBuildupArea} readOnly className="bg-slate-100" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="villa-saleable-area">Total Villa Saleable Area (Sq. Ft.)</Label>
+                          <Input id="villa-saleable-area" value={villaUnit.totalVillaSaleableArea} readOnly className="bg-slate-100" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="villa-buildup-rate">Buildup Area Rate (Per Sq. Ft.)</Label>
+                          <Input id="villa-buildup-rate" value={formatCurrencyWithPaise(villaUnit.buildupRate)} readOnly className="bg-slate-100" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="villa-buildup-discount">Buildup Discount (Per Sq. Ft.)</Label>
+                          <CurrencyInput id="villa-buildup-discount" min="0" step="any" value={buildupDiscountPerSqFtInput} onChange={(event) => setBuildupDiscountPerSqFtInput(event.target.value)} />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="villa-plc">PLC (Per Sq. Ft.)</Label>
+                          <CurrencyInput id="villa-plc" min="0" step="any" value={plcPerSqFt} onChange={(event) => setPlcPerSqFt(event.target.value)} />
+                        </div>
+                        <div><p className="text-xs text-slate-500">Original Buildup Cost</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.originalBuildupCost)}</p></div>
+                        <div><p className="text-xs text-slate-500">Buildup Discount Amount</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.buildupDiscountAmount)}</p></div>
+                        <div><p className="text-xs text-slate-500">Total PLC Amount</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.totalPlcAmount)}</p></div>
+                        <div><p className="text-xs text-slate-500">Final Buildup Rate (Per Sq. Ft.)</p><p className="font-semibold">{formatCurrencyWithPaise(villaQuotationPricing.finalBuildupRate)}</p></div>
+                        <div><p className="text-xs text-slate-500">Final Buildup Cost</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.finalBuildupCost)}</p></div>
+                      </div>
+                    </div>
+                    <div className="space-y-3 rounded-xl border bg-white p-4">
+                      <h4 className="font-semibold text-slate-900">Final Quotation Summary</h4>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div><p className="text-xs text-slate-500">Original Villa Cost (Excluding PLC)</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.originalVillaCost)}</p></div>
+                        <div><p className="text-xs text-slate-500">Total Discount Amount</p><p className="font-semibold">− {formatCurrency(villaQuotationPricing.totalDiscountAmount)}</p></div>
+                        <div><p className="text-xs text-slate-500">Total PLC Amount</p><p className="font-semibold">+ {formatCurrency(villaQuotationPricing.totalPlcAmount)}</p></div>
+                        <div><p className="text-xs text-slate-500">Final Land Cost</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.finalLandCost)}</p></div>
+                        <div><p className="text-xs text-slate-500">Final Buildup Cost</p><p className="font-semibold">{formatCurrency(villaQuotationPricing.finalBuildupCost)}</p></div>
+                        <div><p className="text-xs text-slate-500">GST ({gstPercent}%)</p><p className="font-semibold">{formatCurrencyWithPaise(gstAmount)}</p></div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-950 px-4 py-3 text-white">
+                        <span className="font-semibold">Final Villa Quotation Amount</span>
+                        <span className="text-xl font-semibold">{formatCurrencyWithPaise(villaQuotationPricing.finalVillaAmount)}</span>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                      <div className="space-y-2">
+                        <Label htmlFor="quote-area">Area (sq ft)</Label>
+                        <Input id="quote-area" className="h-11 bg-slate-100 font-medium" value={area} readOnly />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="quote-rate">Price / sq ft *</Label>
+                        <CurrencyInput id="quote-rate" className="h-11" min="0.01" step="any" required value={pricePerSqFt} onChange={(event) => setPricePerSqFt(event.target.value)} />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="quote-plc">PLC / other charges (₹ / sq ft)</Label>
+                        <CurrencyInput id="quote-plc" className="h-11" min="0" step="0.01" value={plcPerSqFt} onChange={(event) => setPlcPerSqFt(event.target.value)} />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="quote-discount-per-sq-ft">Discount / sq ft (₹)</Label>
+                        <CurrencyInput id="quote-discount-per-sq-ft" className="h-11" min="0" step="0.01" value={discountPerSqFtInput} onChange={(event) => setDiscountPerSqFtInput(event.target.value)} />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-950 px-4 py-3 text-white">
+                      <div>
+                        <p className="text-xs text-slate-300">
+                          Base rate {formatCurrencyWithPaise(baseRate)} · Rate after PLC {formatCurrencyWithPaise(rateAfterPlc)} · Discount {formatCurrencyWithPaise(discountRate)} / sq ft
+                        </p>
+                        <p className="mt-1 text-xs text-slate-300">
+                          Final rate {formatCurrencyWithPaise(finalRate)} / sq ft · Original total {formatCurrency(originalTotalAmount)} · Total discount {formatCurrency(discount)}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-xs text-slate-300">
+                          Before GST {formatCurrencyWithPaise(amountBeforeGst)} · GST {gstPercent}% {formatCurrencyWithPaise(gstAmount)} (from unit)
+                        </p>
+                        <p className="text-2xl font-semibold tracking-tight">{formatCurrencyWithPaise(totalPrice)}</p>
+                      </div>
+                    </div>
+                  </>
+                )}
               </section>
             )}
 
@@ -2027,9 +2227,25 @@ export function LeadQuotations({
                   <span className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-100 text-amber-800"><CreditCard className="h-4 w-4" /></span>
                   <div>
                     <h3 className="font-semibold text-slate-900">Choose a payment plan *</h3>
-                    <p className="text-xs text-slate-500">Installment percentages total 100%</p>
+                    <p className="text-xs text-slate-500">{isVillaSelected ? "Milestones use 100% of the Villa cost before GST; Booking Advance is deducted from the first stage." : "Milestones allocate 100% of the balance remaining after Booking Advance."}</p>
                   </div>
                 </div>
+                <div className="grid gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-3 text-sm sm:grid-cols-3">
+                  <div>
+                    <p className="text-xs text-slate-500">{isVillaSelected ? "Final Villa Quotation Amount (before GST)" : "Total Payment Plan Amount"}</p>
+                    <p className="font-semibold text-slate-900">{formatCurrencyWithPaise(isVillaSelected ? amountBeforeGst : paymentPlanTotalAmount)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">Booking Advance · {bookingAdvanceSourceLabel}</p>
+                    <p className="font-semibold text-slate-900">{formatCurrencyWithPaise(bookingAdvanceAmount)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">{isVillaSelected ? "Remaining Villa amount (excludes GST and additional charges)" : "Remaining amount"}</p>
+                    <p className="font-semibold text-slate-900">{formatCurrencyWithPaise(isVillaSelected ? remainingVillaBeforeGst : remainingAmount)}</p>
+                  </div>
+                </div>
+                {bookingAdvanceError && <p role="alert" className="text-xs text-rose-700">{bookingAdvanceError}</p>}
+                {villaScheduleError && <p role="alert" className="text-xs text-rose-700">{villaScheduleError}</p>}
                 {plansLoading && configuredPlans.length === 0 && <p className="text-xs text-slate-500">Loading payment plans...</p>}
                 {plansError && <p role="alert" className="text-xs text-rose-700">{plansError}</p>}
                 {!plansLoading && !plansError && configuredPlans.length === 0 && (
@@ -2080,23 +2296,48 @@ export function LeadQuotations({
                 {configuredPlan && paymentPlanName !== CUSTOM_PLAN_VALUE && (
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
                     {configuredPlan.description && <p className="mb-2 text-xs text-slate-500">{configuredPlan.description}</p>}
-                    <div className="divide-y">
-                      {quotationScheduleAmounts(totalPrice, configuredPlan.installments.map((item) => item.percentage)).map((amount, index) => {
-                        const installment = configuredPlan.installments[index];
-                        return (
-                          <div key={`${installment.milestone}-${index}`} className="flex justify-between gap-3 py-1.5">
-                            <span>
-                              {installment.milestone} ({formatShare(installment.percentage)}%)
-                              {installment.description && <span className="block text-xs text-slate-500">{installment.description}</span>}
-                            </span>
-                            <span className="font-medium">{formatCurrency(amount)}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div className="mt-1 flex justify-between border-t pt-2 font-semibold">
-                      <span>Total ({formatShare(configuredPlan.installments.reduce((sum, item) => sum + item.percentage, 0))}%)</span>
-                      <span>{formatCurrency(quotationScheduleAmounts(totalPrice, configuredPlan.installments.map((item) => item.percentage)).reduce((sum, amount) => sum + amount, 0))}</span>
+                    <div className="overflow-x-auto">
+                      <p className="mb-2 text-xs text-slate-500">{isVillaSelected ? "Percentages apply to the Villa cost before GST. GST is calculated before deducting the advance." : "Each percentage applies to the GST-inclusive remaining amount. GST is shown separately, not added again."}</p>
+                      <table className="w-full min-w-[36rem] text-xs">
+                        <thead className="border-b text-left text-slate-500">
+                          <tr>
+                            <th className="px-2 py-2 font-medium">{isVillaSelected ? "Payment schedule" : "Milestone · % of remaining"}</th>
+                            <th className="px-2 py-2 text-right font-medium">Amount before GST</th>
+                            <th className="px-2 py-2 text-right font-medium">GST amount @{formatShare(gstPercent)}%</th>
+                            <th className="px-2 py-2 text-right font-medium">Total including GST</th>
+                            {isVillaSelected && <th className="px-2 py-2 font-medium">Due date</th>}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {isVillaSelected && <tr><td className="px-2 py-2">Token Advance</td><td className="px-2 py-2 text-right">{formatCurrencyWithPaise(bookingAdvanceAmount)}</td><td className="px-2 py-2 text-right">{formatCurrencyWithPaise(0)}</td><td className="px-2 py-2 text-right">{formatCurrencyWithPaise(bookingAdvanceAmount)}</td><td className="px-2 py-2">At the time of booking</td></tr>}
+                          {configuredPlan.installments.map((installment, index) => {
+                            const breakdown = configuredPlanBreakdown[index];
+                            return (
+                              <React.Fragment key={`${installment.milestone}-${index}`}><tr>
+                                <td className="px-2 py-2">
+                                  <span className="font-medium">{installment.milestone}</span>
+                                  <span className="block text-slate-500">{formatShare(installment.percentage)}%{!isVillaSelected && ` · ${quotationDueLabel(installment)}`}</span>
+                                  {installment.description && <span className="block text-slate-500">{installment.description}</span>}
+                                </td>
+                                <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(breakdown?.amount ?? 0)}</td>
+                                <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(breakdown?.gstAmount ?? 0)}</td>
+                                <td className="px-2 py-2 text-right font-medium">{formatCurrencyWithPaise(breakdown?.stageDue ?? 0)}</td>
+                                {isVillaSelected && <td className="px-2 py-2">{quotationDueLabel(installment)}</td>}
+                              </tr></React.Fragment>
+                            );
+                          })}
+                          {isVillaSelected && <tr><td className="px-2 py-2">Corpus Fund{corpusFundAmount == null && <span className="block text-slate-500">Not set on Unit</span>}</td><td className="px-2 py-2 text-right">{corpusFundAmount == null ? "—" : formatCurrencyWithPaise(corpusCharge)}</td><td className="px-2 py-2 text-right">{formatCurrencyWithPaise(0)}</td><td className="px-2 py-2 text-right">{corpusFundAmount == null ? "—" : formatCurrencyWithPaise(corpusCharge)}</td><td className="px-2 py-2">No due date</td></tr>}
+                        </tbody>
+                        <tfoot className="border-t font-semibold">
+                          <tr>
+                            <td className="px-2 py-2">{isVillaSelected ? "Total payment schedule" : `Remaining balance (${formatShare(configuredPlan.installments.reduce((sum, item) => sum + item.percentage, 0))}%)`}</td>
+                            <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(isVillaSelected ? amountBeforeGst + corpusCharge : remainingAmountBeforeGst)}</td>
+                            <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(isVillaSelected ? gstAmount : remainingGstAmount)}</td>
+                            <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(isVillaSelected ? paymentPlanTotalAmount : remainingAmount)}</td>
+                            {isVillaSelected && <td />}
+                          </tr>
+                        </tfoot>
+                      </table>
                     </div>
                   </div>
                 )}
@@ -2117,7 +2358,7 @@ export function LeadQuotations({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <p className="text-sm font-semibold text-slate-800">Installments</p>
-                        <p className="text-xs text-slate-500">Set the milestone, percent of total, and when it is due.</p>
+                        <p className="text-xs text-slate-500">Set each milestone percentage and when it is due.</p>
                       </div>
                       <Button
                         type="button"
@@ -2136,6 +2377,7 @@ export function LeadQuotations({
                       </Button>
                     </div>
                     <div className="space-y-2">
+                      {isVillaSelected && <p className="rounded-lg border bg-white p-3 text-xs">Token Advance · Amount: {formatCurrencyWithPaise(bookingAdvanceAmount)} · GST: {formatCurrencyWithPaise(0)} · Total: {formatCurrencyWithPaise(bookingAdvanceAmount)} · At the time of booking</p>}
                       {customInstallments.map((installment, index) => {
                         const errors = customInstallmentErrors[index];
                         return (
@@ -2204,24 +2446,40 @@ export function LeadQuotations({
                             Remove
                           </Button>
                           <p className="text-xs text-slate-500 sm:col-span-4">
-                            Installment amount: {formatCurrency(customAmounts[index] || 0)}
+                            Amount before GST: {formatCurrencyWithPaise(customBreakdown[index]?.amount ?? 0)} · GST amount: {formatCurrencyWithPaise(customBreakdown[index]?.gstAmount ?? 0)} · Total including GST: {formatCurrencyWithPaise(customBreakdown[index]?.stageDue ?? 0)}
                           </p>
                         </div>
                         );
                       })}
+                      {isVillaSelected && <p className="rounded-lg border bg-white p-3 text-xs">Corpus Fund · Amount: {corpusFundAmount == null ? "Not set on Unit" : formatCurrencyWithPaise(corpusCharge)} · GST: {formatCurrencyWithPaise(0)} · No due date</p>}
                     </div>
                     <div
                       role="status"
                       className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm ${customPlanTotalExact ? "bg-emerald-100 text-emerald-900" : "bg-rose-100 text-rose-900 ring-2 ring-rose-300"}`}
                     >
-                      <span>Payment allocation</span>
+                      <span>{isVillaSelected ? "Villa cost allocation" : "Remaining balance allocation"}</span>
                       <span className="font-semibold">{formatShare(customPlanTotal)}% / 100%</span>
                     </div>
                     {!customPlanTotalExact && (
                       <p role="alert" className="text-sm font-medium text-rose-800">{customPlanTotalMessage}</p>
                     )}
+                    {customPlanTotalExact && (
+                      <div className="rounded-lg border bg-white p-3 text-xs text-slate-700">
+                        <p className="font-semibold">{isVillaSelected ? "Total payment schedule" : "Remaining balance (100%)"}</p>
+                        <div className="mt-1 grid gap-1 sm:grid-cols-3">
+                          <span>Amount before GST: {formatCurrencyWithPaise(isVillaSelected ? amountBeforeGst + corpusCharge : remainingAmountBeforeGst)}</span>
+                          <span>GST amount: {formatCurrencyWithPaise(isVillaSelected ? gstAmount : remainingGstAmount)}</span>
+                          <span>Total including GST: {formatCurrencyWithPaise(isVillaSelected ? paymentPlanTotalAmount : remainingAmount)}</span>
+                        </div>
+                        <p className="mt-1 text-slate-500">{isVillaSelected ? "The total includes Token Advance and Corpus Fund." : "GST is included in the remaining amount, not added again."}</p>
+                      </div>
+                    )}
                   </div>
                 )}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm">
+                  <span className="font-medium text-emerald-900">Total Payment Plan Amount (Booking Advance + milestones{isVillaSelected ? " + Corpus Fund" : ""})</span>
+                  <span className="font-semibold text-emerald-900">{formatCurrencyWithPaise(paymentPlanTotalAmount)}</span>
+                </div>
               </div>
               <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                 <Label htmlFor="quote-terms">Terms and notes</Label>
@@ -2231,7 +2489,7 @@ export function LeadQuotations({
             </section>
             <DialogFooter className="border-t pt-4">
               <Button type="button" variant="outline" onClick={() => setBuilderOpen(false)}>Exit</Button>
-              <Button type="submit" className="bg-indigo-700 hover:bg-indigo-800" disabled={projectsLoading || unitsLoading || !selectedUnitId || !paymentPlanValid}>
+              <Button type="submit" className="bg-indigo-700 hover:bg-indigo-800" disabled={projectsLoading || unitsLoading || !selectedUnitId || !paymentPlanValid || Boolean(corpusFundError) || Boolean(bookingAdvanceError) || Boolean(villaScheduleError)}>
                 Generate Quotation Preview
               </Button>
             </DialogFooter>
@@ -2257,38 +2515,119 @@ export function LeadQuotations({
               <p><span className="text-muted-foreground">Project:</span> {selectedProject?.name || "—"}</p>
               <p><span className="text-muted-foreground">Unit:</span> {selectedUnit?.number || "—"} {selectedUnit?.type || ""}</p>
               <p><span className="text-muted-foreground">Area:</span> {area.toLocaleString("en-IN")} sq ft</p>
-              <p><span className="text-muted-foreground">Base rate:</span> {formatCurrencyWithPaise(baseRate)} / sq ft</p>
+              <p><span className="text-muted-foreground">Corpus Fund Amount:</span> {corpusFundAmount == null ? "—" : formatCurrencyWithPaise(corpusFundAmount)}</p>
+              {isVillaSelected ? (
+                <>
+                  <p><span className="text-muted-foreground">Villa type:</span> {villaUnit?.villaType || "—"}</p>
+                  <p><span className="text-muted-foreground">Facing:</span> {villaUnit?.facing || "—"}</p>
+                </>
+              ) : (
+                <p><span className="text-muted-foreground">Base rate:</span> {formatCurrencyWithPaise(baseRate)} / sq ft</p>
+              )}
             </div>
             <div className="space-y-2 border-y py-4 text-sm">
-              <div className="flex justify-between"><span>Base price</span><span>{formatCurrency(basePrice)}</span></div>
-              <div className="flex justify-between"><span>Rate after PLC</span><span>{formatCurrencyWithPaise(rateAfterPlc)} / sq ft</span></div>
-              <div className="flex justify-between"><span>PLC total ({formatCurrencyWithPaise(plcRate)} / sq ft)</span><span>{formatCurrency(plc)}</span></div>
-              <div className="flex justify-between"><span>Original total amount</span><span>{formatCurrency(originalTotalAmount)}</span></div>
-              <div className="flex justify-between"><span>Discount ({formatCurrencyWithPaise(discountRate)} / sq ft)</span><span>-{formatCurrency(discount)}</span></div>
-              <div className="flex justify-between"><span>Final rate after discount</span><span>{formatCurrencyWithPaise(finalRate)} / sq ft</span></div>
-              <div className="flex justify-between"><span>Amount before GST</span><span>{formatCurrency(amountBeforeGst)}</span></div>
-              <div className="flex justify-between"><span>GST percentage</span><span>{gstPercent}%</span></div>
-              <div className="flex justify-between"><span>GST amount</span><span>{formatCurrency(gstAmount)}</span></div>
-              <div className="flex justify-between border-t pt-2 text-base font-semibold"><span>Final payable amount</span><span>{formatCurrency(totalPrice)}</span></div>
+              {isVillaSelected && villaQuotationPricing ? (
+                <>
+                  <h3 className="font-semibold">Land Calculation</h3>
+                  <div className="flex justify-between"><span>Villa Land Area (Sq. Ft.)</span><span>{villaUnit?.villaLandArea.toLocaleString("en-IN")}</span></div>
+                  <div className="flex justify-between"><span>Common Land Area (Sq. Ft.)</span><span>{villaUnit?.commonLandArea.toLocaleString("en-IN")}</span></div>
+                  <div className="flex justify-between"><span>Total Villa Land Area</span><span>{villaUnit?.totalVillaLandArea.toLocaleString("en-IN")} sq ft</span></div>
+                  <div className="flex justify-between"><span>Land Rate (Per Sq. Ft.)</span><span>{formatCurrencyWithPaise(villaUnit?.landRate || 0)}</span></div>
+                  <div className="flex justify-between"><span>Land Discount (Per Sq. Ft.)</span><span>{formatCurrencyWithPaise(Number(landDiscountPerSqFtInput))}</span></div>
+                  <div className="flex justify-between"><span>Original Land Cost</span><span>{formatCurrency(villaQuotationPricing.originalLandCost)}</span></div>
+                  <div className="flex justify-between"><span>Land Discount Amount</span><span>− {formatCurrency(villaQuotationPricing.landDiscountAmount)}</span></div>
+                  <div className="flex justify-between"><span>Final Land Rate</span><span>{formatCurrencyWithPaise(villaQuotationPricing.finalLandRate)} / sq ft</span></div>
+                  <div className="flex justify-between"><span>Final Land Cost</span><span>{formatCurrency(villaQuotationPricing.finalLandCost)}</span></div>
+                  <h3 className="pt-3 font-semibold">Buildup Calculation</h3>
+                  <div className="flex justify-between"><span>Villa Buildup Area (Sq. Ft.)</span><span>{villaUnit?.villaBuildupArea.toLocaleString("en-IN")}</span></div>
+                  <div className="flex justify-between"><span>Common Buildup Area (Sq. Ft.)</span><span>{villaUnit?.commonBuildupArea.toLocaleString("en-IN")}</span></div>
+                  <div className="flex justify-between"><span>Total Villa Saleable Area</span><span>{villaUnit?.totalVillaSaleableArea.toLocaleString("en-IN")} sq ft</span></div>
+                  <div className="flex justify-between"><span>Buildup Area Rate (Per Sq. Ft.)</span><span>{formatCurrencyWithPaise(villaUnit?.buildupRate || 0)}</span></div>
+                  <div className="flex justify-between"><span>Buildup Discount (Per Sq. Ft.)</span><span>{formatCurrencyWithPaise(Number(buildupDiscountPerSqFtInput))}</span></div>
+                  <div className="flex justify-between"><span>PLC (Per Sq. Ft.)</span><span>{formatCurrencyWithPaise(plcRate)}</span></div>
+                  <div className="flex justify-between"><span>Original Buildup Cost</span><span>{formatCurrency(villaQuotationPricing.originalBuildupCost)}</span></div>
+                  <div className="flex justify-between"><span>Buildup Discount Amount</span><span>− {formatCurrency(villaQuotationPricing.buildupDiscountAmount)}</span></div>
+                  <div className="flex justify-between"><span>Total PLC Amount</span><span>+ {formatCurrency(villaQuotationPricing.totalPlcAmount)}</span></div>
+                  <div className="flex justify-between"><span>Final Buildup Rate</span><span>{formatCurrencyWithPaise(villaQuotationPricing.finalBuildupRate)} / sq ft</span></div>
+                  <div className="flex justify-between"><span>Final Buildup Cost</span><span>{formatCurrency(villaQuotationPricing.finalBuildupCost)}</span></div>
+                  <h3 className="pt-3 font-semibold">Final Quotation Summary</h3>
+                  <div className="flex justify-between"><span>Original Villa Cost (Excluding PLC)</span><span>{formatCurrency(villaQuotationPricing.originalVillaCost)}</span></div>
+                  <div className="flex justify-between"><span>Total Discount Amount</span><span>− {formatCurrency(villaQuotationPricing.totalDiscountAmount)}</span></div>
+                  <div className="flex justify-between"><span>Final Villa Quotation Amount</span><span>{formatCurrencyWithPaise(villaQuotationPricing.finalVillaAmount)}</span></div>
+                  <div className="flex justify-between"><span>GST ({gstPercent}%)</span><span>{formatCurrencyWithPaise(gstAmount)}</span></div>
+                </>
+              ) : (
+                <>
+                  <div className="flex justify-between"><span>Base price</span><span>{formatCurrency(basePrice)}</span></div>
+                  <div className="flex justify-between"><span>Rate after PLC</span><span>{formatCurrencyWithPaise(rateAfterPlc)} / sq ft</span></div>
+                  <div className="flex justify-between"><span>PLC total ({formatCurrencyWithPaise(plcRate)} / sq ft)</span><span>{formatCurrency(plc)}</span></div>
+                  <div className="flex justify-between"><span>Original total amount</span><span>{formatCurrency(originalTotalAmount)}</span></div>
+                  <div className="flex justify-between"><span>Discount ({formatCurrencyWithPaise(discountRate)} / sq ft)</span><span>-{formatCurrency(discount)}</span></div>
+                  <div className="flex justify-between"><span>Final rate after discount</span><span>{formatCurrencyWithPaise(finalRate)} / sq ft</span></div>
+                  <div className="flex justify-between"><span>Amount before GST</span><span>{formatCurrency(amountBeforeGst)}</span></div>
+                  <div className="flex justify-between"><span>GST percentage</span><span>{gstPercent}%</span></div>
+                  <div className="flex justify-between"><span>GST amount</span><span>{formatCurrency(gstAmount)}</span></div>
+                </>
+              )}
+              <div className="flex justify-between border-t pt-2 text-base font-semibold"><span>{isVillaSelected && corpusCharge > 0 ? "Villa amount including GST (excludes Corpus Fund)" : "Final payable amount"}</span><span>{formatCurrencyWithPaise(totalPrice)}</span></div>
               {gstPercent > 0
                 ? <p className="pt-2 text-xs text-muted-foreground">GST is calculated on the amount after discount and is included in the final payable amount.</p>
                 : <p className="pt-2 text-xs text-muted-foreground">Taxes are not configured and are not included in this quotation.</p>}
             </div>
             <div>
               <h3 className="font-semibold">Payment plan: {selectedPlan.name}</h3>
-              <div className="mt-2 divide-y rounded-md border">
-                {quotationScheduleAmounts(totalPrice, selectedPlan.installments.map((item) => item.percentage)).map((amount, index) => {
-                  const installment = selectedPlan.installments[index];
-                  return (
-                  <div key={`${installment.milestone}-${index}`} className="flex justify-between gap-2 p-2 text-sm">
-                    <span>
-                      {installment.milestone} ({installment.percentage}%) · {quotationDueLabel(installment)}
-                    </span>
-                    <span className="font-medium">{formatCurrency(amount)}</span>
-                  </div>
-                  );
-                })}
+              <div className="mt-2 grid gap-2 rounded-md border bg-slate-50 p-3 text-sm sm:grid-cols-3">
+                <div><p className="text-xs text-slate-500">{isVillaSelected ? "Final Villa Quotation Amount (before GST)" : "Total Payment Plan Amount"}</p><p className="font-semibold">{formatCurrencyWithPaise(isVillaSelected ? amountBeforeGst : paymentPlanTotalAmount)}</p></div>
+                <div><p className="text-xs text-slate-500">Booking Advance · {bookingAdvanceSourceLabel}</p><p className="font-semibold">{formatCurrencyWithPaise(bookingAdvanceAmount)}</p></div>
+                <div><p className="text-xs text-slate-500">{isVillaSelected ? "Remaining Villa amount (excludes GST and additional charges)" : "Remaining amount for milestones"}</p><p className="font-semibold">{formatCurrencyWithPaise(isVillaSelected ? remainingVillaBeforeGst : remainingAmount)}</p></div>
               </div>
+              <div className="mt-2 overflow-x-auto rounded-md border">
+                <p className="px-2 py-2 text-xs text-slate-500">{isVillaSelected ? "Percentages apply to the Villa cost before GST. GST is calculated before deducting the advance." : "Each percentage applies to the GST-inclusive remaining amount. GST is shown separately, not added again."}</p>
+                <table className="w-full min-w-[36rem] text-sm">
+                  <thead className="border-b bg-slate-50 text-left text-xs text-slate-500">
+                    <tr>
+                      <th className="px-2 py-2 font-medium">{isVillaSelected ? "Payment schedule" : "Milestone · % of remaining"}</th>
+                      <th className="px-2 py-2 text-right font-medium">Amount before GST</th>
+                      <th className="px-2 py-2 text-right font-medium">GST amount @{formatShare(gstPercent)}%</th>
+                      <th className="px-2 py-2 text-right font-medium">Total including GST</th>
+                      {isVillaSelected && <th className="px-2 py-2 font-medium">Due date</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {isVillaSelected && <tr><td className="px-2 py-2">Token Advance</td><td className="px-2 py-2 text-right">{formatCurrencyWithPaise(bookingAdvanceAmount)}</td><td className="px-2 py-2 text-right">{formatCurrencyWithPaise(0)}</td><td className="px-2 py-2 text-right">{formatCurrencyWithPaise(bookingAdvanceAmount)}</td><td className="px-2 py-2">At the time of booking</td></tr>}
+                    {selectedPlan.installments.map((installment, index) => {
+                      const breakdown = selectedPlanBreakdown[index];
+                      return (
+                        <React.Fragment key={`${installment.milestone}-${index}`}><tr>
+                          <td className="px-2 py-2">
+                            <span>{installment.milestone}</span>
+                            <span className="block text-xs text-slate-500">{formatShare(installment.percentage)}%{!isVillaSelected && ` · ${quotationDueLabel(installment)}`}</span>
+                            {installment.description && <span className="block text-xs text-slate-500">{installment.description}</span>}
+                          </td>
+                          <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(breakdown?.amount ?? 0)}</td>
+                          <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(breakdown?.gstAmount ?? 0)}</td>
+                          <td className="px-2 py-2 text-right font-medium">{formatCurrencyWithPaise(breakdown?.stageDue ?? 0)}</td>
+                          {isVillaSelected && <td className="px-2 py-2">{quotationDueLabel(installment)}</td>}
+                        </tr></React.Fragment>
+                      );
+                    })}
+                    {isVillaSelected && <tr><td className="px-2 py-2">Corpus Fund{corpusFundAmount == null && <span className="block text-xs text-slate-500">Not set on Unit</span>}</td><td className="px-2 py-2 text-right">{corpusFundAmount == null ? "—" : formatCurrencyWithPaise(corpusCharge)}</td><td className="px-2 py-2 text-right">{formatCurrencyWithPaise(0)}</td><td className="px-2 py-2 text-right">{corpusFundAmount == null ? "—" : formatCurrencyWithPaise(corpusCharge)}</td><td className="px-2 py-2">No due date</td></tr>}
+                  </tbody>
+                  <tfoot className="border-t font-semibold">
+                    <tr>
+                      <td className="px-2 py-2">{isVillaSelected ? "Total payment schedule" : `Remaining balance (${formatShare(selectedPlan.installments.reduce((sum, item) => sum + item.percentage, 0))}%)`}</td>
+                      <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(isVillaSelected ? amountBeforeGst + corpusCharge : remainingAmountBeforeGst)}</td>
+                      <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(isVillaSelected ? gstAmount : remainingGstAmount)}</td>
+                      <td className="px-2 py-2 text-right">{formatCurrencyWithPaise(isVillaSelected ? paymentPlanTotalAmount : remainingAmount)}</td>
+                      {isVillaSelected && <td />}
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              <p className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900">
+                <span>Total Payment Plan Amount (Booking Advance + milestones{isVillaSelected ? " + Corpus Fund" : ""})</span>
+                <span>{formatCurrencyWithPaise(paymentPlanTotalAmount)}</span>
+              </p>
             </div>
             {terms && <p className="whitespace-pre-wrap text-sm"><span className="font-medium">Terms:</span> {terms}</p>}
             <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">This quotation does not reserve or change the availability of the selected unit.</p>

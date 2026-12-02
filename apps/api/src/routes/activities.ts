@@ -11,11 +11,14 @@ import {
   getScopeClause,
   getRecordScope,
   getHierarchyRecordScope,
+  getReportRecordAccessClause,
   type RecordScope,
 } from '../services/recordAccess';
+import { EffectivePermissionService } from '../services/effectivePermissions';
 import { applyCallLogStatusRule } from '../services/callLogStatus';
 import { promoteNewLeadOnFirstActivity } from '../services/leadWorkflowExtras';
 import { appendLeadProcessNote } from '../services/leadNotes';
+import { getAllFieldDefinitions, getObjectDefinition, getUserFieldPermissions } from '../services/metadata';
 
 const router = Router();
 
@@ -24,6 +27,7 @@ router.use(authenticate);
 const calendarActivityTypes = ['TASK', 'SITE_VISIT', 'FOLLOW_UP', 'SCHEDULE', 'MEMO', 'MEETING'] as const;
 const activityStatuses = ['PLANNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const;
 const activityPriorities = ['LOW', 'MEDIUM', 'HIGH'] as const;
+class TaskRelationshipConflict extends Error {}
 export const activityUpdateFields = [
   'type', 'subject', 'description', 'leadId', 'customerId', 'siteVisitId', 'assignedToId',
   'status', 'priority', 'location', 'meetingUrl', 'notes', 'dueDate', 'startAt', 'endAt', 'reminderAt',
@@ -74,6 +78,7 @@ function calendarActivity(activity: CalendarActivityRecord) {
     ...activity,
     activityType: activity.type,
     title: activity.subject,
+    dueOnly: activity.type === 'TASK' && !activity.startAt && Boolean(activity.dueDate),
     start,
     end,
     assignedTo,
@@ -93,6 +98,8 @@ async function validateCalendarReferences(
     leadId?: string | null;
     customerId?: string | null;
     siteVisitId?: string | null;
+    projectId?: string | null;
+    unitId?: string | null;
   },
 ) {
   if (data.assignedToId) {
@@ -132,12 +139,80 @@ async function validateCalendarReferences(
     }
   }
 
+  for (const [objectName, id] of [['Project', data.projectId], ['Unit', data.unitId]] as const) {
+    if (!id) continue;
+    if (!req.user!.isSuperAdmin && !req.apiKey) {
+      const permissions = await EffectivePermissionService.getEffectivePermissionsCached(req.user!, req.user!.id);
+      if (!EffectivePermissionService.hasPermissionIn(permissions, `${objectName.toUpperCase()}_READ`)) {
+        return { status: 403 as const, error: `You do not have access to the linked ${objectName.toLowerCase()}` };
+      }
+    }
+    const where = applyScope(
+      { id, tenantId: req.tenantId! },
+      await getReportRecordAccessClause(req.user!, objectName),
+    );
+    const record = objectName === 'Project'
+      ? await prisma.project.findFirst({ where, select: { id: true } })
+      : await prisma.unit.findFirst({ where, select: { id: true } });
+    if (!record) return { status: 403 as const, error: `You do not have access to the linked ${objectName.toLowerCase()}` };
+  }
+
   return null;
+}
+
+export async function activityTaskLinkTableAvailable() {
+  const [result] = await prisma.$queryRaw<Array<{ available: boolean }>>`
+    SELECT to_regclass('"ActivityTaskLink"') IS NOT NULL AS "available"
+  `;
+  return Boolean(result?.available);
+}
+
+async function getVisibleTaskRelationship(
+  req: AuthRequest,
+  activity: { id: string; assignedToId: string | null; siteVisitId: string | null },
+) {
+  const permissions = req.user!.isSuperAdmin || req.apiKey
+    ? null : await EffectivePermissionService.getEffectivePermissionsCached(req.user!, req.user!.id);
+  if (permissions && !EffectivePermissionService.hasPermissionIn(permissions, 'TASK_READ')) return undefined;
+  const scope = await getRecordScope(req.user!, 'Task', 'TASK');
+  const ownerIds = scope.type === 'ALL' ? null : scope.type === 'OWNER' ? [scope.userId] : scope.userIds;
+  if (ownerIds && (!activity.assignedToId || !ownerIds.includes(activity.assignedToId))) return undefined;
+
+  const object = await getObjectDefinition(req.tenantId!, 'Task');
+  if (!object || object.isActive === false) return undefined;
+  const [fields, fieldPermissions] = await Promise.all([
+    getAllFieldDefinitions(req.tenantId!, object.id, object.name),
+    getUserFieldPermissions(req.tenantId!, req.user!.id, object.id),
+  ]);
+  if (!fields.some((field) => field.name === 'sf_WhatId' && field.isActive && field.visible !== false && !field.isSystemField)
+    || fieldPermissions.some((field) => field.fieldName === 'sf_WhatId' && !field.canRead)) return undefined;
+
+  if (!await activityTaskLinkTableAvailable()) return { state: 'migration-required' as const };
+  const link = await prisma.activityTaskLink.findFirst({
+    where: { activityId: activity.id, tenantId: req.tenantId! },
+    select: { projectId: true, unitId: true },
+  });
+  if (!link) return null;
+  if (Number(Boolean(link.projectId)) + Number(Boolean(link.unitId)) !== 1 || activity.siteVisitId) {
+    throw new Error('Task has conflicting related records');
+  }
+  const objectName = link.projectId ? 'Project' : 'Unit';
+  const id = link.projectId || link.unitId!;
+  if (permissions && !EffectivePermissionService.hasPermissionIn(permissions, `${objectName.toUpperCase()}_READ`)) {
+    return { state: 'restricted' as const };
+  }
+  const where = applyScope({ id, tenantId: req.tenantId! }, await getReportRecordAccessClause(req.user!, objectName));
+  if (objectName === 'Project') {
+    const project = await prisma.project.findFirst({ where, select: { id: true, name: true } });
+    return project ? { state: 'visible' as const, type: 'Project' as const, id: project.id, label: project.name } : { state: 'restricted' as const };
+  }
+  const unit = await prisma.unit.findFirst({ where, select: { id: true, number: true } });
+  return unit ? { state: 'visible' as const, type: 'Unit' as const, id: unit.id, label: unit.number } : { state: 'restricted' as const };
 }
 
 router.get('/', authorize('Activity', 'read'), async (req: AuthRequest, res: Response) => {
   try {
-    const { page = 1, limit = 20, type, activity_type: activityType, leadId, customerId, customer_id: customerIdSnake, siteVisitId, userId, assigned_to: assignedToId, startDate, endDate, start, end, status, priority, search, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
+    const { page = 1, limit = 20, type, activity_type: activityType, leadId, customerId, customer_id: customerIdSnake, siteVisitId, userId, assigned_to: assignedToId, startDate, endDate, start, end, includeDueTasks, dueStart, dueEnd, status, priority, search, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
     const isCalendarQuery = start !== undefined || end !== undefined;
     const skip = (Number(page) - 1) * Number(limit);
 
@@ -162,15 +237,37 @@ router.get('/', authorize('Activity', 'read'), async (req: AuthRequest, res: Res
       if (rangeEnd.getTime() - rangeStart.getTime() > 367 * 24 * 60 * 60 * 1000) {
         return res.status(400).json({ success: false, error: 'Calendar date range cannot exceed one year' });
       }
-      where.startAt = { not: null, lte: rangeEnd };
-      where.AND = [
-        {
-          OR: [
-            { endAt: { gte: rangeStart } },
-            { endAt: null, startAt: { gte: rangeStart } },
-          ],
-        },
-      ];
+      const scheduled = {
+        startAt: { not: null, lte: rangeEnd },
+        OR: [{ endAt: { gte: rangeStart } }, { endAt: null, startAt: { gte: rangeStart } }],
+      };
+      const calendarRanges: Record<string, unknown>[] = [scheduled];
+      if (includeDueTasks === 'true') {
+        const parseDate = (value: unknown) => {
+          if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+          const date = new Date(`${value}T00:00:00.000Z`);
+          return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? date : null;
+        };
+        const firstDueDate = parseDate(dueStart);
+        const lastDueDate = parseDate(dueEnd);
+        if (!firstDueDate || !lastDueDate || firstDueDate > lastDueDate
+          || lastDueDate.getTime() - firstDueDate.getTime() > 367 * 24 * 60 * 60 * 1000) {
+          return res.status(400).json({ success: false, error: 'Invalid Task due-date range' });
+        }
+        const permissions = req.user!.isSuperAdmin || req.apiKey
+          ? null : await EffectivePermissionService.getEffectivePermissionsCached(req.user!, req.user!.id);
+        if (!permissions || EffectivePermissionService.hasPermissionIn(permissions, 'TASK_READ')) {
+          const scope = await getRecordScope(req.user!, 'Task', 'TASK');
+          const ownerIds = scope.type === 'ALL' ? null : scope.type === 'OWNER' ? [scope.userId] : scope.userIds;
+          calendarRanges.push({
+            type: 'TASK',
+            startAt: null,
+            dueDate: { gte: firstDueDate, lt: new Date(lastDueDate.getTime() + 24 * 60 * 60 * 1000) },
+            ...(ownerIds ? { assignedToId: { in: ownerIds } } : {}),
+          });
+        }
+      }
+      where.AND = [{ OR: calendarRanges }];
     } else if (startDate && endDate) {
       where.createdAt = {
         gte: new Date(startDate as string),
@@ -318,33 +415,47 @@ router.get('/:id', authorize('Activity', 'read'), async (req: AuthRequest, res: 
       return res.status(403).json({ success: false, error: 'You do not have access to this activity' });
     }
 
-    res.json({ success: true, data: activity });
+    const taskRelationship = activity.type === 'TASK' ? await getVisibleTaskRelationship(req, activity) : undefined;
+    res.json({ success: true, data: { ...activity, ...(taskRelationship !== undefined ? { taskRelationship } : {}) } });
   } catch (error) {
     console.error('Get activity error:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch activity' });
   }
 });
 
-router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: Response) => {
-  try {
-    const data = activitySchema.parse(normalizeActivityInput(req.body));
+export async function createActivityRecord(req: AuthRequest, input: unknown, allowTaskLink = false) {
+    const data = activitySchema.parse(normalizeActivityInput(input));
 
     if (data.leadId !== undefined && data.customerId !== undefined && data.leadId !== data.customerId) {
-      return res.status(400).json({ success: false, error: 'Lead and customer references must match' });
+      return { status: 400 as const, error: 'Lead and customer references must match' };
     }
     const relatedLeadId = data.leadId !== undefined ? data.leadId : data.customerId;
     const validatedData = { ...data, leadId: relatedLeadId };
 
+    if (Number(Boolean(data.projectId)) + Number(Boolean(data.unitId)) + Number(Boolean(data.siteVisitId)) > 1) {
+      return { status: 400 as const, error: 'Select only one related Site Visit, Project or Unit.' };
+    }
+    if ((data.projectId || data.unitId) && data.type !== 'TASK') {
+      return { status: 400 as const, error: 'Project and Unit relationships are supported only for Tasks.' };
+    }
+    if ((data.projectId || data.unitId) && !allowTaskLink) {
+      return { status: 400 as const, error: 'Use Task data import to set Project or Unit relationships.' };
+    }
     if ((data.startAt == null) !== (data.endAt == null)) {
-      return res.status(400).json({ success: false, error: 'Both start and end date/time are required for calendar activities' });
+      return { status: 400 as const, error: 'Both start and end date/time are required for calendar activities' };
     }
     if (data.startAt && data.endAt && new Date(data.endAt) <= new Date(data.startAt)) {
-      return res.status(400).json({ success: false, error: 'End date and time must be after the start date and time' });
+      return { status: 400 as const, error: 'End date and time must be after the start date and time' };
     }
     const referenceError = await validateCalendarReferences(req, validatedData);
-    if (referenceError) return res.status(referenceError.status).json({ success: false, error: referenceError.error });
+    if (referenceError) return referenceError;
+    if (data.projectId || data.unitId) {
+      if (!await activityTaskLinkTableAvailable()) {
+        return { status: 503 as const, error: 'Task Project and Unit imports require the Activity Task Link database migration.' };
+      }
+    }
     if ((data.type === 'NOTE' && !data.description?.trim()) || (data.type === 'MEMO' && !data.description?.trim() && !data.notes?.trim())) {
-      return res.status(400).json({ success: false, error: 'Note content is required' });
+      return { status: 400 as const, error: 'Note content is required' };
     }
 
     const activity = await prisma.$transaction(async (tx) => {
@@ -358,10 +469,14 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
           dueDate: data.dueDate ? new Date(data.dueDate) : undefined,
           leadId: relatedLeadId || undefined,
           siteVisitId: data.siteVisitId || undefined,
+          taskLink: data.projectId || data.unitId ? {
+            create: { tenantId: req.tenantId!, projectId: data.projectId || undefined, unitId: data.unitId || undefined },
+          } : undefined,
           assignedToId: data.assignedToId || undefined,
           startAt: data.startAt ? new Date(data.startAt) : undefined,
           endAt: data.endAt ? new Date(data.endAt) : undefined,
           status: data.status || 'PLANNED',
+          completedAt: data.status === 'COMPLETED' ? new Date() : undefined,
           priority: data.priority || 'MEDIUM',
           location: data.location || undefined,
           meetingUrl: data.meetingUrl || undefined,
@@ -419,15 +534,24 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
       return { created, leadStatus };
     });
 
-    res.status(201).json({
-      success: true,
+    return {
+      status: 201 as const,
       data: {
         ...calendarActivity(activity.created),
+        ...(data.projectId ? { projectId: data.projectId } : {}),
+        ...(data.unitId ? { unitId: data.unitId } : {}),
         ...(activity.leadStatus
           ? { leadStatus: activity.leadStatus.status, leadStatusChanged: activity.leadStatus.changed }
           : {}),
       },
-    });
+    };
+}
+
+router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await createActivityRecord(req, req.body);
+    if (result.status !== 201) return res.status(result.status).json({ success: false, error: result.error });
+    res.status(201).json({ success: true, data: result.data });
   } catch (error: any) {
     if (error.name === 'ZodError') {
       return res.status(400).json({ success: false, error: error.errors[0].message });
@@ -449,10 +573,29 @@ export async function updateActivityRecord(req: AuthRequest, id: string, input: 
     if (!(await canAccessActivity(req.user!, existingActivity))) {
       return { status: 403 as const, error: 'You do not have access to this activity' };
     }
+    let taskOwnerIds: string[] | null = null;
+    if (expectedType === 'TASK') {
+      const taskScope = await getRecordScope(req.user!, 'Task', 'TASK');
+      taskOwnerIds = taskScope.type === 'ALL' ? null : taskScope.type === 'OWNER' ? [taskScope.userId] : taskScope.userIds;
+      if (taskOwnerIds && (!existingActivity.assignedToId || !taskOwnerIds.includes(existingActivity.assignedToId))) {
+        return { status: 403 as const, error: 'You do not have access to this Task' };
+      }
+    }
 
     const data = activitySchema.partial().parse(normalizeActivityInput(input));
+    const changingTaskRelationship = existingActivity.type === 'TASK'
+      && (data.siteVisitId !== undefined || data.projectId !== undefined || data.unitId !== undefined);
+    if ((data.projectId !== undefined || data.unitId !== undefined) && expectedType !== 'TASK') {
+      return { status: 400 as const, error: 'Use Task data update to change Project or Unit relationships.' };
+    }
+    if (Number(Boolean(data.projectId)) + Number(Boolean(data.unitId)) + Number(Boolean(data.siteVisitId)) > 1) {
+      return { status: 400 as const, error: 'Select only one related Site Visit, Project or Unit.' };
+    }
     if (expectedType && data.type !== undefined && data.type !== expectedType) {
       return { status: 400 as const, error: 'Task activity type cannot be changed by import.' };
+    }
+    if ((data.projectId || data.unitId) && data.type && data.type !== 'TASK') {
+      return { status: 400 as const, error: 'Project and Unit relationships are supported only for Tasks.' };
     }
 
     if (data.leadId !== undefined && data.customerId !== undefined && data.leadId !== data.customerId) {
@@ -471,7 +614,12 @@ export async function updateActivityRecord(req: AuthRequest, id: string, input: 
     }
     const referenceError = await validateCalendarReferences(req, validatedData);
     if (referenceError) return referenceError;
-
+    const changingTaskType = existingActivity.type === 'TASK' && Boolean(data.type && data.type !== 'TASK');
+    const linkTableAvailable = (changingTaskRelationship || changingTaskType)
+      ? await activityTaskLinkTableAvailable() : false;
+    if ((data.projectId || data.unitId) && !linkTableAvailable) {
+      return { status: 503 as const, error: 'Task Project and Unit imports require the Activity Task Link database migration.' };
+    }
     const updateData: Record<string, unknown> = {};
     for (const field of ['type', 'subject', 'description', 'leadId', 'siteVisitId', 'assignedToId', 'status', 'priority', 'location', 'meetingUrl', 'notes'] as const) {
       if (data[field] !== undefined) updateData[field] = data[field] || null;
@@ -481,41 +629,66 @@ export async function updateActivityRecord(req: AuthRequest, id: string, input: 
     if (data.startAt !== undefined) updateData.startAt = data.startAt ? new Date(data.startAt) : null;
     if (data.endAt !== undefined) updateData.endAt = data.endAt ? new Date(data.endAt) : null;
     if (data.reminderAt !== undefined) updateData.reminderAt = data.reminderAt ? new Date(data.reminderAt) : null;
+    if (data.projectId || data.unitId) updateData.siteVisitId = null;
     if (data.status === 'COMPLETED') updateData.completedAt = existingActivity.completedAt || new Date();
     else if (data.status && existingActivity.status === 'COMPLETED') updateData.completedAt = null;
 
-    const activity = await prisma.activity.update({
-      where: { id },
-      data: updateData,
-      include: {
-        user: { select: { id: true, firstName: true, lastName: true } },
-        assignedTo: { select: { id: true, firstName: true, lastName: true } },
-        lead: { select: { id: true, firstName: true, lastName: true, company: true } },
-      },
-    });
-
-    await prisma.$transaction(async (tx) => {
-      await tx.auditLog.create({
-        data: {
-          tenantId: req.tenantId!,
-          userId: req.user!.id,
-          leadId: existingActivity.leadId || undefined,
-          action: 'UPDATE',
-          objectType: 'Activity',
-          objectId: activity.id,
-          oldValues: existingActivity,
-          newValues: data,
-        },
-      });
-      if (existingActivity.leadId) {
-        await appendLeadProcessNote(tx, {
-          tenantId: req.tenantId!,
-          leadId: existingActivity.leadId,
-          userId: req.user!.id,
-          content: `Activity updated: ${activity.subject || activity.type.replace(/_/g, ' ')}${activity.status ? ` · Status: ${activity.status.replace(/_/g, ' ')}` : ''}`,
+    let activity;
+    try {
+      activity = await prisma.$transaction(async (tx) => {
+        const updated = await tx.activity.update({
+          where: {
+            id,
+            ...(changingTaskRelationship || changingTaskType || expectedType ? { tenantId: req.tenantId!, type: 'TASK' as const } : {}),
+            ...(taskOwnerIds ? { assignedToId: { in: taskOwnerIds } } : {}),
+          },
+          data: updateData,
+          include: {
+            user: { select: { id: true, firstName: true, lastName: true } },
+            assignedTo: { select: { id: true, firstName: true, lastName: true } },
+            lead: { select: { id: true, firstName: true, lastName: true, company: true } },
+          },
         });
-      }
-    });
+        const previousLink = (changingTaskRelationship || changingTaskType) && linkTableAvailable
+          ? await tx.activityTaskLink.findFirst({ where: { activityId: id, tenantId: req.tenantId! } })
+          : undefined;
+        if (previousLink && (changingTaskType || (expectedType !== 'TASK' && data.siteVisitId !== undefined))) {
+          throw new TaskRelationshipConflict('Use Task data update to change this relationship before changing its type or Site Visit.');
+        }
+        if (changingTaskRelationship && linkTableAvailable) {
+          await tx.activityTaskLink.deleteMany({ where: { activityId: id, tenantId: req.tenantId! } });
+          if (data.projectId || data.unitId) {
+            await tx.activityTaskLink.create({
+              data: { activityId: id, tenantId: req.tenantId!, projectId: data.projectId || null, unitId: data.unitId || null },
+            });
+          }
+        }
+        await tx.auditLog.create({
+          data: {
+            tenantId: req.tenantId!,
+            userId: req.user!.id,
+            leadId: existingActivity.leadId || undefined,
+            action: 'UPDATE',
+            objectType: 'Activity',
+            objectId: updated.id,
+            oldValues: previousLink ? { ...existingActivity, taskLink: previousLink } : existingActivity,
+            newValues: data,
+          },
+        });
+        if (existingActivity.leadId) {
+          await appendLeadProcessNote(tx, {
+            tenantId: req.tenantId!,
+            leadId: existingActivity.leadId,
+            userId: req.user!.id,
+            content: `Activity updated: ${updated.subject || updated.type.replace(/_/g, ' ')}${updated.status ? ` · Status: ${updated.status.replace(/_/g, ' ')}` : ''}`,
+          });
+        }
+        return updated;
+      });
+    } catch (error) {
+      if (error instanceof TaskRelationshipConflict) return { status: 400 as const, error: error.message };
+      throw error;
+    }
 
     return { status: 200 as const, data: calendarActivity(activity) };
 }

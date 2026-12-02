@@ -10,6 +10,13 @@ import { followUpWriteAccessWhere } from '../services/followUpAccess';
 import { tagLeadFollowUpEvents } from '../services/leadEventTagging';
 import { appendLeadProcessNote } from '../services/leadNotes';
 import { maskPhone } from '../services/telephonyNumber';
+import { getPicklistFieldConfiguration } from '../services/metadata';
+import {
+  applyCallDetailAfterSaveRules,
+  callDetailInsertData,
+  callDetailUpdateData,
+  logCallDetailFieldRules,
+} from '../services/salesforceCallDetailRules';
 
 const router = Router();
 router.use(authenticate);
@@ -26,7 +33,7 @@ export const callDetailSchema = z.object({
   leadId: z.string().min(1),
   caseId: z.string().min(1).optional(),
   ownerId: z.string().min(1).optional(),
-  callType: z.enum(['INBOUND', 'OUTBOUND']),
+  callType: z.string().trim().min(1).max(50),
   callFrom: z.string().trim().max(255).optional(),
   callTo: z.string().trim().max(50).optional(),
   startAt: z.string().datetime({ offset: true }),
@@ -36,7 +43,7 @@ export const callDetailSchema = z.object({
   parentId: z.string().trim().max(100).optional(),
   parentUrl: z.string().trim().max(255).optional(),
   recordingFile: z.string().trim().max(255).url().optional(),
-  status: z.enum(['COMPLETED', 'NO_ANSWER', 'BUSY', 'VOICEMAIL', 'CANCELLED']).default('COMPLETED'),
+  status: z.string().trim().min(1).max(50).optional(),
   notes: z.string().trim().max(5000).optional(),
 });
 export const callDetailUpdateSchema = callDetailSchema.omit({ leadId: true }).partial();
@@ -117,21 +124,31 @@ router.get('/:id', authorize('Activity', 'read'), async (req: AuthRequest, res: 
   }
 });
 
-router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: Response) => {
-  try {
-    const data = callDetailSchema.parse(req.body);
+export async function createCallDetailRecord(req: AuthRequest, input: unknown) {
+    const data = callDetailSchema.parse(input);
+    const [callTypeConfig, statusConfig] = await Promise.all([
+      getPicklistFieldConfiguration(req.tenantId!, 'CallDetail', 'callType'),
+      getPicklistFieldConfiguration(req.tenantId!, 'CallDetail', 'status'),
+    ]);
+    const status = data.status ?? statusConfig?.defaultValue;
+    if (!callTypeConfig?.values.some((option) => option.value === data.callType)) {
+      return { status: 400 as const, error: 'Select an active call type' };
+    }
+    if (!status || !statusConfig?.values.some((option) => option.value === status)) {
+      return { status: 400 as const, error: 'Select an active call status' };
+    }
     const startAt = new Date(data.startAt);
     const endAt = new Date(data.endAt);
     if (endAt < startAt) {
-      return res.status(400).json({ success: false, error: 'End time must be after start time' });
+      return { status: 400 as const, error: 'End time must be after start time' };
     }
     const lead = await prisma.lead.findFirst({
       where: { id: data.leadId, tenantId: req.tenantId! },
       select: { id: true },
     });
-    if (!lead) return res.status(404).json({ success: false, error: 'Lead not found' });
+    if (!lead) return { status: 404 as const, error: 'Lead not found' };
     if (!(await canAccessLeadId(req.user!, data.leadId))) {
-      return res.status(403).json({ success: false, error: 'You do not have access to this lead' });
+      return { status: 403 as const, error: 'You do not have access to this lead' };
     }
 
     const [owner, caseLead] = await Promise.all([
@@ -142,12 +159,20 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
         ? prisma.lead.findFirst({ where: { id: data.caseId, tenantId: req.tenantId! }, select: { id: true } })
         : Promise.resolve(null),
     ]);
-    if (!owner) return res.status(400).json({ success: false, error: 'Owner must be an active user in this company' });
+    if (!owner) return { status: 400 as const, error: 'Owner must be an active user in this company' };
     if (data.caseId && (!caseLead || !(await canAccessLeadId(req.user!, data.caseId)))) {
-      return res.status(400).json({ success: false, error: 'Case must reference a lead you can access' });
+      return { status: 400 as const, error: 'Case must reference a lead you can access' };
     }
     const call = await prisma.$transaction(async (tx) => {
       const callId = randomUUID();
+      // Salesforce CallDetailTriggerHandler.handleBeforeInsert: owner / Owner's TL / Owner's Manager
+      const { ruleIds: insertRuleIds, ...insertRuleData } = await callDetailInsertData(tx, {
+        tenantId: req.tenantId!,
+        callType: data.callType,
+        callFrom: data.callFrom || null,
+        callTo: data.callTo || null,
+        ownerId: owner.id,
+      });
       const created = await tx.callDetail.create({
         data: {
           name: `CALL-${callId.slice(0, 12).toUpperCase()}`,
@@ -155,7 +180,8 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
           tenantId: req.tenantId!,
           leadId: data.leadId,
           caseId: data.caseId,
-          ownerId: owner.id,
+          ...insertRuleData,
+          ownerId: insertRuleData.ownerId ?? owner.id,
           createdById: req.user!.id,
           lastModifiedById: req.user!.id,
           callType: data.callType,
@@ -169,7 +195,7 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
           parentId: data.parentId || data.leadId,
           parentUrl: data.parentUrl || null,
           recordingFile: data.recordingFile || null,
-          status: data.status,
+          status,
           notes: data.notes || null,
         },
         include: {
@@ -204,6 +230,12 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
           },
         },
       });
+      await logCallDetailFieldRules(tx, {
+        tenantId: req.tenantId!, callDetailId: created.id, leadId: data.leadId,
+        event: 'call detail created', values: insertRuleData, ruleIds: insertRuleIds,
+      });
+      // Salesforce CallDetailTriggerHandler.handleAfterInsert: Lead call counts and call TAT fields
+      await applyCallDetailAfterSaveRules(tx, { tenantId: req.tenantId!, leadId: data.leadId, callType: created.callType, status: created.status }, 'insert');
       const callDuration = created.duration ?? Math.round((endAt.getTime() - startAt.getTime()) / 1000);
       await appendLeadProcessNote(tx, {
         tenantId: req.tenantId!,
@@ -211,7 +243,7 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
         userId: req.user!.id,
         content: [
           `${data.callType === 'INBOUND' ? 'Inbound' : 'Outbound'} call logged: ${created.name || 'Call'}`,
-          `Status: ${(created.status || data.status).replace(/_/g, ' ')}`,
+          `Status: ${(created.status || status).replace(/_/g, ' ')}`,
           `Duration: ${Math.floor(callDuration / 60)}m ${callDuration % 60}s`,
           created.notes ? `Notes: ${created.notes}` : null,
         ].filter(Boolean).join('\n'),
@@ -258,7 +290,14 @@ router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: 
       return { ...created, leadStatus: leadStatus.status, leadStatusChanged: leadStatus.changed };
     });
 
-    res.status(201).json({ success: true, data: call });
+    return { status: 201 as const, data: call };
+}
+
+router.post('/', authorize('Activity', 'create'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await createCallDetailRecord(req, req.body);
+    if (result.status !== 201) return res.status(result.status).json({ success: false, error: result.error });
+    res.status(201).json({ success: true, data: result.data });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ success: false, error: error.issues[0]?.message || 'Invalid call details' });
@@ -278,6 +317,17 @@ export async function updateCallDetailRecord(req: AuthRequest, id: string, input
   }
 
   const data = callDetailUpdateSchema.parse(input);
+  const picklistFields = [
+    ['callType', data.callType],
+    ['status', data.status],
+  ] as const;
+  for (const [fieldName, value] of picklistFields) {
+    if (value === undefined) continue;
+    const configuration = await getPicklistFieldConfiguration(req.tenantId!, 'CallDetail', fieldName);
+    if (!configuration?.values.some((option) => option.value === value)) {
+      return { status: 400 as const, error: `Select an active ${fieldName === 'callType' ? 'call type' : 'call status'}` };
+    }
+  }
   const startAt = data.startAt ? new Date(data.startAt) : existing.startAt;
   const endAt = data.endAt ? new Date(data.endAt) : existing.endAt;
   if (endAt < startAt) return { status: 400 as const, error: 'End time must be after start time' };
@@ -296,9 +346,18 @@ export async function updateCallDetailRecord(req: AuthRequest, id: string, input
   }
 
   const updated = await prisma.$transaction(async (tx) => {
+    // Salesforce CallDetailTriggerHandler.handleBeforeUpdate: inbound call type and Owner's TL / Manager
+    const updateRuleData = await callDetailUpdateData(tx, {
+      tenantId: req.tenantId!,
+      callType: data.callType ?? existing.callType,
+      leadId: existing.leadId,
+      ownerId: data.ownerId ?? existing.ownerId,
+      inboundCallType: existing.inboundCallType,
+    });
     const call = await tx.callDetail.update({
       where: { id: existing.id },
       data: {
+        ...updateRuleData,
         ...(data.caseId !== undefined ? { caseId: data.caseId } : {}),
         ...(data.ownerId !== undefined ? { ownerId: data.ownerId } : {}),
         ...(data.callType !== undefined ? { callType: data.callType } : {}),
@@ -319,6 +378,12 @@ export async function updateCallDetailRecord(req: AuthRequest, id: string, input
         lastModifiedById: req.user!.id,
       },
     });
+    await logCallDetailFieldRules(tx, {
+      tenantId: req.tenantId!, callDetailId: existing.id, leadId: existing.leadId,
+      event: 'call detail updated', values: updateRuleData,
+    });
+    // Salesforce CallDetailTriggerHandler.handleAfterUpdate: Called Back on missed calls, Lead call TAT fields
+    await applyCallDetailAfterSaveRules(tx, { tenantId: req.tenantId!, leadId: existing.leadId, callType: call.callType, status: call.status }, 'update');
     await tx.auditLog.create({
       data: {
         tenantId: req.tenantId!,

@@ -2,8 +2,12 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import bookingsRouter from './bookings';
+import { auditLog } from '../middleware/audit';
+import { applySalesforceRuleWrites, tagLeadBookingRegistration } from '../services/salesforceLeadRules';
 
 const database = vi.hoisted(() => ({
+  profileName: 'CRM',
   leadFindFirst: vi.fn(),
   quotationFindFirst: vi.fn(),
   bookingFindMany: vi.fn(),
@@ -11,6 +15,8 @@ const database = vi.hoisted(() => ({
   bookingFindUnique: vi.fn(),
   bookingUpdate: vi.fn(),
   bookingUpdateMany: vi.fn(),
+  unitFindFirst: vi.fn(),
+  unitUpdate: vi.fn(),
   unitUpdateMany: vi.fn(),
   leadUpdate: vi.fn(),
   activityCreate: vi.fn(),
@@ -18,14 +24,21 @@ const database = vi.hoisted(() => ({
   activityCount: vi.fn(),
   followUpFindMany: vi.fn(),
   followUpCount: vi.fn(),
+  followUpUpdateMany: vi.fn(),
   auditLogFindMany: vi.fn(),
   auditLogCount: vi.fn(),
+  auditLogCreate: vi.fn(),
   auditLogWrite: vi.fn(),
   sequenceUpsert: vi.fn(),
   bookingCreate: vi.fn(),
+  siteVisitFindFirst: vi.fn(),
+  userFindFirst: vi.fn(),
+  userFindMany: vi.fn(),
+  roleFindFirst: vi.fn(),
   tenantFindFirst: vi.fn(),
   transaction: vi.fn(),
   moveLeadToBookedBucket: vi.fn(),
+  bookedBucketSettingFindUnique: vi.fn(),
 }));
 
 vi.mock('@dct-crm/db', () => ({
@@ -39,7 +52,14 @@ vi.mock('@dct-crm/db', () => ({
       update: database.bookingUpdate,
       updateMany: database.bookingUpdateMany,
     },
-    unit: { updateMany: database.unitUpdateMany },
+    unit: {
+      findFirst: database.unitFindFirst,
+      update: database.unitUpdate,
+      updateMany: database.unitUpdateMany,
+    },
+    siteVisit: { findFirst: database.siteVisitFindFirst },
+    user: { findFirst: database.userFindFirst, findMany: database.userFindMany },
+    role: { findFirst: database.roleFindFirst },
     activity: {
       create: database.activityCreate,
       findMany: database.activityFindMany,
@@ -48,10 +68,12 @@ vi.mock('@dct-crm/db', () => ({
     followUp: {
       findMany: database.followUpFindMany,
       count: database.followUpCount,
+      updateMany: database.followUpUpdateMany,
     },
     auditLog: {
       findMany: database.auditLogFindMany,
       count: database.auditLogCount,
+      create: database.auditLogCreate,
     },
     tenant: { findFirst: database.tenantFindFirst },
     $transaction: database.transaction,
@@ -60,7 +82,7 @@ vi.mock('@dct-crm/db', () => ({
 
 vi.mock('../middleware/auth', () => ({
   authenticate: (req: Request, _res: ExpressResponse, next: NextFunction) => {
-    Object.assign(req, { user: { id: 'sales-a', tenantId: 'tenant-a', isSuperAdmin: false, profileName: 'CRM' } });
+    Object.assign(req, { user: { id: 'sales-a', tenantId: 'tenant-a', isSuperAdmin: false, profileName: database.profileName } });
     next();
   },
 }));
@@ -78,22 +100,36 @@ vi.mock('../services/recordAccess', () => ({
 vi.mock('../services/bookedBucket', () => ({
   moveLeadToBookedBucket: database.moveLeadToBookedBucket,
 }));
+vi.mock('../services/salesforceLeadRules', () => ({
+  applySalesforceRuleWrites: vi.fn(async () => 0),
+  tagLeadBookingRegistration: vi.fn(async () => 0),
+  SALESFORCE_LEAD_RULES: { bookedStatus: { id: 'LEAD.Lead_Status__c.booked' } },
+}));
 
-import bookingsRouter from './bookings';
-import { auditLog } from '../middleware/audit';
 
 const servers: Server[] = [];
 const tx = {
-  unit: { updateMany: database.unitUpdateMany },
+  unit: {
+    findFirst: database.unitFindFirst,
+    update: database.unitUpdate,
+    updateMany: database.unitUpdateMany,
+  },
   sequence: { upsert: database.sequenceUpsert },
   booking: {
     create: database.bookingCreate,
     findFirst: database.bookingFindFirst,
     findUnique: database.bookingFindUnique,
+    update: database.bookingUpdate,
     updateMany: database.bookingUpdateMany,
   },
-  lead: { update: database.leadUpdate },
+  lead: { findFirst: database.leadFindFirst, update: database.leadUpdate },
+  siteVisit: { findFirst: database.siteVisitFindFirst },
+  user: { findFirst: database.userFindFirst, findMany: database.userFindMany },
+  role: { findFirst: database.roleFindFirst },
   activity: { create: database.activityCreate },
+  followUp: { findMany: database.followUpFindMany, updateMany: database.followUpUpdateMany },
+  auditLog: { create: database.auditLogCreate },
+  bookedBucketSetting: { findUnique: database.bookedBucketSettingFindUnique },
 };
 
 const bookingInput = {
@@ -178,7 +214,11 @@ async function getBookingActivity(bookingId = 'booking-a', endpoint: 'activity-h
   return fetch(`http://127.0.0.1:${address.port}/api/bookings/${bookingId}/${endpoint}`);
 }
 
-async function addBookingNote(bookingId = 'booking-a', note: unknown = 'Customer requested an update') {
+async function addBookingNote(
+  bookingId = 'booking-a',
+  note: unknown = 'Customer requested an update',
+  title = 'Booking Note',
+) {
   const app = express();
   app.use(express.json());
   app.use('/api/bookings', bookingsRouter);
@@ -189,7 +229,37 @@ async function addBookingNote(bookingId = 'booking-a', note: unknown = 'Customer
   return fetch(`http://127.0.0.1:${address.port}/api/bookings/${bookingId}/notes`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ note }),
+    body: JSON.stringify({ title, note }),
+  });
+}
+
+async function requestBookingCancellation(bookingId = 'booking-a', notes = 'Customer requested cancellation') {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/bookings', bookingsRouter);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/bookings/${bookingId}/cancel-request`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ notes }),
+  });
+}
+
+async function reviewBookingCancellation(bookingId = 'booking-a', decision: 'APPROVE' | 'REJECT' = 'APPROVE') {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/bookings', bookingsRouter);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/bookings/${bookingId}/cancellation-review`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ decision }),
   });
 }
 
@@ -205,6 +275,40 @@ async function updateBookingDetails(bookingId: string, details: unknown) {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ details }),
+  });
+}
+
+async function registerBooking(bookingId = 'booking-a', input: unknown = {
+  registrationNumber: 'REG-2026-001',
+  registrationDate: '2026-11-30',
+  registrationTime: '10:30',
+}) {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/bookings', bookingsRouter);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/bookings/${bookingId}/registration`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+async function updateBookingStage(bookingId: string, stage: string) {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/bookings', bookingsRouter);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/bookings/${bookingId}/stage`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ stage }),
   });
 }
 
@@ -225,6 +329,7 @@ async function completeWelcomeCall(notes?: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  database.profileName = 'CRM';
   database.leadFindFirst.mockResolvedValue({
     id: 'lead-a',
     tenantId: 'tenant-a',
@@ -298,15 +403,24 @@ beforeEach(() => {
     details: data.details,
     updatedAt: new Date('2026-10-29T00:00:00Z'),
   }));
+  database.unitFindFirst.mockResolvedValue({ id: 'unit-a', customFields: { Existing_Unit_Field__c: 'preserve' } });
+  database.unitUpdate.mockImplementation(({ where, data }) => Promise.resolve({ id: where.id, ...data }));
   database.unitUpdateMany.mockResolvedValue({ count: 1 });
+  database.siteVisitFindFirst.mockResolvedValue(null);
+  database.userFindFirst.mockResolvedValue(null);
+  database.userFindMany.mockResolvedValue([]);
+  database.roleFindFirst.mockResolvedValue(null);
   database.leadUpdate.mockResolvedValue({ id: 'lead-a', status: 'BOOKED' });
   database.activityCreate.mockResolvedValue({ id: 'activity-a' });
   database.activityFindMany.mockResolvedValue([]);
   database.activityCount.mockResolvedValue(0);
   database.followUpFindMany.mockResolvedValue([]);
   database.followUpCount.mockResolvedValue(0);
+  database.followUpUpdateMany.mockResolvedValue({ count: 0 });
   database.auditLogFindMany.mockResolvedValue([]);
   database.auditLogCount.mockResolvedValue(0);
+  database.auditLogCreate.mockResolvedValue({ id: 'audit-registration' });
+  database.bookedBucketSettingFindUnique.mockResolvedValue({ returnToPreviousOwnerOnCancel: false });
   database.tenantFindFirst.mockResolvedValue({
     name: 'DCT Real Estate',
     logo: null,
@@ -418,12 +532,27 @@ describe('POST /api/bookings/lead/:leadId/quotation/:quotationId', () => {
       where: { id: 'unit-a', tenantId: 'tenant-a', status: 'AVAILABLE' },
       data: { status: 'RESERVED' },
     });
+    expect(database.unitUpdate).toHaveBeenCalledWith({
+      where: { id: 'unit-a' },
+      data: expect.objectContaining({
+        customFields: {
+          Existing_Unit_Field__c: 'preserve',
+          Booking_Advance__c: 100000,
+        },
+        updatedById: 'sales-a',
+      }),
+    });
     expect(database.bookingCreate).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         quotationId: 'quotation-a',
         firstApplicant: expect.objectContaining({ name: 'Asha Sharma', aadhaarNumber: '123456789012' }),
         plotDetails: expect.objectContaining({ plotNumber: 'A-101', bookingAmount: 100000 }),
       }),
+    }));
+    // Salesforce BookingTrigger after insert -> BookingController.changeLeadStatus
+    expect(vi.mocked(applySalesforceRuleWrites)).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      event: 'booking created',
+      writes: [{ ruleId: 'LEAD.Lead_Status__c.booked', field: 'Lead_Status__c', value: 'Booked' }],
     }));
   });
 
@@ -679,16 +808,16 @@ describe('POST /api/bookings/:bookingId/notes', () => {
     database.activityCreate.mockResolvedValue({
       id: 'booking-note',
       type: 'NOTE',
-      subject: 'Booking Note',
+      subject: 'Payment follow-up',
       description: 'Customer requested an update',
     });
 
-    const response = await addBookingNote('booking-a', '  Customer requested an update  ');
+    const response = await addBookingNote('booking-a', '  Customer requested an update  ', '  Payment follow-up  ');
 
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({
       success: true,
-      data: { id: 'booking-note', type: 'NOTE', description: 'Customer requested an update' },
+      data: { id: 'booking-note', type: 'NOTE', subject: 'Payment follow-up', description: 'Customer requested an update' },
     });
     expect(database.bookingFindFirst).toHaveBeenCalledWith({
       where: { id: 'booking-a', tenantId: 'tenant-a' },
@@ -701,6 +830,7 @@ describe('POST /api/bookings/:bookingId/notes', () => {
         leadId: 'lead-a',
         userId: 'sales-a',
         type: 'NOTE',
+        subject: 'Payment follow-up',
         description: 'Customer requested an update',
       }),
     }));
@@ -713,6 +843,13 @@ describe('POST /api/bookings/:bookingId/notes', () => {
     expect(database.activityCreate).not.toHaveBeenCalled();
   });
 
+  it('rejects a blank booking note title', async () => {
+    const response = await addBookingNote('booking-a', 'A note without a title', '   ');
+
+    expect(response.status).toBe(400);
+    expect(database.activityCreate).not.toHaveBeenCalled();
+  });
+
   it('does not create notes for bookings outside the authenticated tenant', async () => {
     database.bookingFindFirst.mockResolvedValue(null);
 
@@ -720,6 +857,58 @@ describe('POST /api/bookings/:bookingId/notes', () => {
 
     expect(response.status).toBe(404);
     expect(database.activityCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/bookings/:bookingId/cancel-request', () => {
+  it('updates and audits the linked Unit cancellation status atomically', async () => {
+    database.bookingFindFirst.mockResolvedValueOnce({ id: 'booking-a', unitId: 'unit-a' });
+
+    const response = await requestBookingCancellation();
+
+    expect(response.status).toBe(200);
+    expect(database.unitUpdate).toHaveBeenCalledWith({
+      where: { id: 'unit-a' },
+      data: {
+        customFields: {
+          Existing_Unit_Field__c: 'preserve',
+          Unit_Cancellation_Status__c: 'Pending',
+        },
+      },
+    });
+    expect(database.auditLogCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        action: 'SF_TRIGGER_RULE',
+        objectType: 'Unit',
+        objectId: 'unit-a',
+        newValues: expect.objectContaining({ value: 'Pending' }),
+      }),
+    }));
+  });
+});
+
+describe('POST /api/bookings/:bookingId/cancellation-review', () => {
+  it('marks a Pending Unit cancellation as Approved on approval', async () => {
+    database.profileName = 'MIS';
+    database.bookingFindFirst.mockResolvedValueOnce({
+      id: 'booking-a',
+      unitId: 'unit-a',
+      leadId: 'lead-a',
+      bookingStage: 'NEW_BOOKING',
+      details: {},
+    });
+    database.unitFindFirst.mockResolvedValueOnce({
+      id: 'unit-a',
+      customFields: { Unit_Cancellation_Status__c: 'Pending' },
+    });
+
+    const response = await reviewBookingCancellation();
+
+    expect(response.status).toBe(200);
+    expect(database.unitUpdate).toHaveBeenCalledWith({
+      where: { id: 'unit-a' },
+      data: { customFields: { Unit_Cancellation_Status__c: 'Approved' } },
+    });
   });
 });
 
@@ -770,12 +959,62 @@ describe('PATCH /api/bookings/:bookingId/details', () => {
     });
     expect(database.bookingFindFirst).toHaveBeenCalledWith({
       where: { id: 'booking-a', tenantId: 'tenant-a' },
-      select: { id: true, details: true },
+      select: { id: true, details: true, bookingStage: true },
     });
     expect(database.bookingUpdate).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'booking-a' },
       data: { details: { existingField: 'keep me', bankStatus: 'Approved', isSwapped: false, ratePerSqFt: 1491 } },
     }));
+  });
+
+  it('sets Salesforce completion timestamps when the associated flags become true', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00.000Z'));
+    database.bookingFindFirst
+      .mockResolvedValueOnce({
+        id: 'booking-a',
+        bookingStage: 'NEW_BOOKING',
+        details: { calculationSheetSharedInWhatsapp: false },
+      })
+      .mockResolvedValueOnce({
+        id: 'booking-a',
+        bookingStage: 'NEW_BOOKING',
+        details: { calculationSheetSharedInWhatsapp: true },
+      });
+    database.bookingFindUnique.mockResolvedValueOnce({
+      id: 'booking-a',
+      details: {
+        calculationSheetSharedInWhatsapp: true,
+        calculationSheetDateTime: '2026-12-01T10:00:00.000Z',
+        Calculation_Sheet_DateTime__c: '2026-12-01T10:00:00.000Z',
+      },
+      updatedAt: new Date('2026-12-01T10:00:00.000Z'),
+    });
+
+    try {
+      const response = await updateBookingDetails('booking-a', { calculationSheetSharedInWhatsapp: true });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        data: {
+          details: {
+            calculationSheetSharedInWhatsapp: true,
+            calculationSheetDateTime: '2026-12-01T10:00:00.000Z',
+            Calculation_Sheet_DateTime__c: '2026-12-01T10:00:00.000Z',
+          },
+        },
+      });
+      expect(database.bookingUpdate).toHaveBeenCalledTimes(2);
+      expect(database.auditLogCreate).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'SF_TRIGGER_RULE',
+          objectType: 'Booking',
+          newValues: expect.objectContaining({ ruleId: 'BOOKING.Calculation_Sheet_DateTime__c.update' }),
+        }),
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('audits only changed editable fields and masks personal details', async () => {
@@ -835,6 +1074,17 @@ describe('PATCH /api/bookings/:bookingId/details', () => {
     expect(database.bookingUpdate).not.toHaveBeenCalled();
   });
 
+  it('only allows registration fields to be changed through confirmation', async () => {
+    const response = await updateBookingDetails('booking-a', {
+      registrationNumber: 'REG-2026-001',
+      registrationDate: '2026-11-30',
+      registrationDone: true,
+    });
+
+    expect(response.status).toBe(400);
+    expect(database.bookingUpdate).not.toHaveBeenCalled();
+  });
+
   it('returns 404 for a booking outside the current tenant', async () => {
     database.bookingFindFirst.mockResolvedValueOnce(null);
 
@@ -842,5 +1092,154 @@ describe('PATCH /api/bookings/:bookingId/details', () => {
 
     expect(response.status).toBe(404);
     expect(database.bookingUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/bookings/:bookingId/registration', () => {
+  const registrationBooking = {
+    id: 'booking-a',
+    bookingNumber: 'BK-2026-000002',
+    tenantId: 'tenant-a',
+    leadId: 'lead-a',
+    unitId: 'unit-a',
+    projectId: 'project-a',
+    status: 'BOOKED',
+    bookingStage: 'QUERIES',
+    details: { existingField: 'preserve' },
+  };
+
+  it('updates the booking, linked unit, and audit history atomically on confirmation', async () => {
+    database.bookingFindFirst.mockResolvedValueOnce(registrationBooking);
+    database.unitFindFirst.mockResolvedValueOnce({ id: 'unit-a', number: 'A-101', status: 'BOOKED' });
+
+    const response = await registerBooking();
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({
+      success: true,
+      data: {
+        bookingStage: 'REGISTERED',
+        details: {
+          existingField: 'preserve',
+          registrationNumber: 'REG-2026-001',
+          registrationDate: '2026-11-30',
+          registrationTime: '10:30',
+          registrationDone: true,
+        },
+        unit: { id: 'unit-a', number: 'A-101', status: 'REGISTERED' },
+      },
+    });
+    expect(database.bookingUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'booking-a', bookingStage: 'QUERIES' }),
+      data: expect.objectContaining({ bookingStage: 'REGISTERED' }),
+    }));
+    expect(database.unitUpdateMany).toHaveBeenCalledWith({
+      where: { id: 'unit-a', tenantId: 'tenant-a', status: 'BOOKED' },
+      data: { status: 'REGISTERED', registrationDate: new Date('2026-11-30T00:00:00.000Z'), updatedById: 'sales-a' },
+    });
+    expect(database.auditLogCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        tenantId: 'tenant-a',
+        userId: 'sales-a',
+        action: 'BOOKING_REGISTRATION_CONFIRMED',
+        objectId: 'booking-a',
+      }),
+    }));
+    expect(database.activityCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ userId: 'sales-a', bookingId: 'booking-a', type: 'SYSTEM' }),
+    }));
+    // Salesforce BookingTrigger after update: Stage -> Registration recalculates Is_Lead_Registered__c
+    expect(vi.mocked(tagLeadBookingRegistration)).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      event: 'booking stage changed to REGISTERED',
+    }));
+  });
+
+  it('requires all registration fields before opening a transaction', async () => {
+    const response = await registerBooking('booking-a', {
+      registrationNumber: 'REG-2026-001',
+      registrationDate: '2026-11-30',
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ success: false, error: 'Registration time is required' });
+    expect(database.transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects duplicate registrations', async () => {
+    database.bookingFindFirst.mockResolvedValueOnce({
+      ...registrationBooking,
+      bookingStage: 'REGISTERED',
+      details: { registrationNumber: 'REG-2026-001', registrationDone: true },
+    });
+
+    const response = await registerBooking();
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'Registration has already been completed for this booking',
+    });
+    expect(database.unitUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects registration without a valid associated unit', async () => {
+    database.bookingFindFirst.mockResolvedValueOnce(registrationBooking);
+    database.unitFindFirst.mockResolvedValueOnce(null);
+
+    const response = await registerBooking();
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'This booking does not have a valid associated unit',
+    });
+    expect(database.bookingUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not save the booking if the linked unit cannot be updated', async () => {
+    database.bookingFindFirst.mockResolvedValueOnce(registrationBooking);
+    database.unitFindFirst.mockResolvedValueOnce({ id: 'unit-a', number: 'A-101', status: 'BOOKED' });
+    database.unitUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+    const response = await registerBooking();
+
+    expect(response.status).toBe(409);
+    expect(database.auditLogCreate).not.toHaveBeenCalled();
+    expect(database.activityCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe('PATCH /api/bookings/:bookingId/stage', () => {
+  it('continues to update ordinary booking stages through the existing stage action', async () => {
+    database.bookingFindFirst.mockResolvedValueOnce({
+      id: 'booking-a',
+      bookingNumber: 'BK-2026-000002',
+      status: 'RESERVED',
+      bookingStage: 'NEW_BOOKING',
+    });
+
+    const response = await updateBookingStage('booking-a', 'WELCOME_CALL');
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: { id: 'booking-a', bookingStage: 'WELCOME_CALL' },
+    });
+    expect(database.bookingUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ bookingStage: 'NEW_BOOKING', status: 'RESERVED' }),
+      data: { bookingStage: 'WELCOME_CALL' },
+    }));
+  });
+
+  it('does not allow changing the stage to Registered without registration details', async () => {
+    const response = await updateBookingStage('booking-a', 'REGISTERED');
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'Use the Registration action to complete registration',
+    });
+    expect(database.transaction).not.toHaveBeenCalled();
   });
 });

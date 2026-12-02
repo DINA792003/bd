@@ -16,8 +16,12 @@ import {
   isFinanceApprovalProfile,
   isMISApprovalProfile,
   quotationScheduleAmounts,
+  quotationPaymentPlanTotal,
   RECEIPT_APPROVAL_REVIEWER_USER_IDS,
 } from '@dct-crm/shared';
+import { getPicklistFieldConfiguration } from '../services/metadata';
+import { recalculateFilesAllottedForBooking } from '../services/salesforceUserRules';
+import { createApprovedQuotationUnitFields } from '../services/approvedQuotationPricing';
 
 const router = Router();
 
@@ -26,14 +30,35 @@ const receiptInputSchema = z.object({
   receiptDate: z.string().date(),
   receivedFrom: z.string().trim().min(1, 'Received from is required').max(200),
   amount: z.number().finite().positive('Amount must be greater than zero'),
-  paymentMode: z.enum(['Cash', 'Cheque', 'Bank Transfer', 'UPI', 'Card', 'Other']),
+  paymentMode: z.string().trim().min(1).max(100),
   transactionId: z.string().trim().min(1, 'Transaction ID is required').max(120),
   receivedDate: z.string().date(),
 });
+const receiptPurposeSchema = z.enum(['GENERAL', 'BOOKING_ADVANCE']).default('GENERAL');
+
+async function hasActivePaymentMode(tenantId: string, value: string) {
+  const configuration = await getPicklistFieldConfiguration(tenantId, 'Receipt', 'paymentMode');
+  return Boolean(configuration?.values.some((option) => option.value === value));
+}
 
 const dateAtNoonUtc = (value: string) => new Date(`${value}T12:00:00.000Z`);
 const pdfDate = (value: Date) => value.toLocaleDateString('en-IN', { timeZone: 'UTC' });
 const money = (amount: number) => amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const getBookingAdvanceAmount = (paymentPlan: Prisma.JsonValue) => {
+  if (!paymentPlan || typeof paymentPlan !== 'object' || Array.isArray(paymentPlan)) return 0;
+  const amount = Number((paymentPlan as Prisma.JsonObject).bookingAdvanceAmount);
+  return Number.isFinite(amount) && amount > 0 ? amount : 0;
+};
+const getMilestoneBaseAmount = (paymentPlan: Prisma.JsonValue, totalPrice: number) => {
+  if (paymentPlan && typeof paymentPlan === 'object' && !Array.isArray(paymentPlan)) {
+    const savedRemaining = (paymentPlan as Prisma.JsonObject).remainingAmount;
+    if (typeof savedRemaining === 'number' || typeof savedRemaining === 'string') {
+      const amount = Number(savedRemaining);
+      if (Number.isFinite(amount) && amount >= 0) return Math.min(totalPrice, amount);
+    }
+  }
+  return Math.max(0, totalPrice - getBookingAdvanceAmount(paymentPlan));
+};
 const companyLogo = (filename?: string | null): Buffer | null => {
   if (!filename) return null;
   const safeName = path.basename(filename);
@@ -71,6 +96,7 @@ const getPaidAmount = async (tx: Prisma.TransactionClient, tenantId: string, boo
 type InstallmentReceipt = {
   amount: number;
   kind: 'MIS_SUBMISSION' | 'CRM_PAYMENT';
+  purpose?: 'GENERAL' | 'BOOKING_ADVANCE' | null;
   installmentIndex: number | null;
   receivedDate: Date;
 };
@@ -79,22 +105,29 @@ const getInstallments = (paymentPlan: Prisma.JsonValue, totalPrice: number) => {
   if (!paymentPlan || typeof paymentPlan !== 'object' || Array.isArray(paymentPlan)) return [];
   const rawInstallments = paymentPlan.installments;
   if (!Array.isArray(rawInstallments)) return [];
+  const isVillaSchedule = paymentPlan.calculationMode === 'VILLA_COST_V1';
   const parsed = rawInstallments.map((value, index) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const installment = value as Prisma.JsonObject;
     const percentage = Number(installment.percentage);
-    if (!Number.isFinite(percentage) || percentage <= 0) return null;
+    if (!Number.isFinite(percentage) || (percentage <= 0 && !(isVillaSchedule && installment.kind === 'CORPUS_FUND' && percentage === 0))) return null;
+    const savedAmount = installment.stageDue;
+    if (isVillaSchedule && (typeof savedAmount !== 'number' || !Number.isFinite(savedAmount) || savedAmount < 0)) {
+      throw new Error('Invalid saved Villa installment amount');
+    }
     const dueDays = Number(installment.dueDays);
     return {
       index,
       milestone: typeof installment.milestone === 'string' ? installment.milestone : `Installment ${index + 1}`,
       percentage,
+      savedAmount: typeof savedAmount === 'number' ? savedAmount : undefined,
       dueMonths: Number(installment.dueMonths) || 0,
-      ...(Number.isFinite(dueDays) ? { dueDays } : {}),
+      ...(installment.dueDays != null && Number.isFinite(dueDays) ? { dueDays } : {}),
+      ...(typeof installment.dueText === 'string' && installment.dueText.trim() ? { dueText: installment.dueText } : {}),
     };
   }).filter((installment): installment is NonNullable<typeof installment> => installment !== null);
-  const amounts = quotationScheduleAmounts(totalPrice, parsed.map((installment) => installment.percentage));
-  return parsed.map((installment, index) => ({ ...installment, amount: amounts[index] || 0 }));
+  const amounts = quotationScheduleAmounts(getMilestoneBaseAmount(paymentPlan, totalPrice), parsed.map((installment) => installment.percentage));
+  return parsed.map((installment, index) => ({ ...installment, amount: isVillaSchedule ? installment.savedAmount! : amounts[index] || 0 }));
 };
 
 const getInstallmentPaidAmounts = (
@@ -103,6 +136,7 @@ const getInstallmentPaidAmounts = (
 ) => {
   const paid = installments.map(() => 0);
   for (const receipt of [...receipts].sort((a, b) => a.receivedDate.getTime() - b.receivedDate.getTime())) {
+    if (receipt.purpose === 'BOOKING_ADVANCE') continue;
     if (receipt.kind === 'CRM_PAYMENT' && receipt.installmentIndex !== null) {
       const index = installments.findIndex((installment) => installment.index === receipt.installmentIndex);
       if (index >= 0) paid[index] += receipt.amount;
@@ -239,7 +273,7 @@ router.post(
         const receipt = await tx.receipt.findFirst({
           where: { id: req.params.receiptId, tenantId },
           include: {
-            booking: { select: { id: true, leadId: true, projectId: true, unitId: true, status: true } },
+            booking: { select: { id: true, leadId: true, projectId: true, unitId: true, status: true, ownerId: true } },
           },
         });
         if (!receipt) throw new Error('RECEIPT_NOT_FOUND');
@@ -285,7 +319,16 @@ router.post(
             data: { status: 'BOOKED', ownerId: assignment.assignedUserId },
           });
           if (booked.count !== 1) throw new Error('BOOKING_NOT_RESERVED');
-          return { status: 'PENDING_APPROVAL' as const, approvalStage: 'FINANCE' as const, assignment, bucketAssignment };
+          // Flow Active_Booking_Count_for_CRM_User: owner changed -> recalculate files allotted for new and previous owner
+          await recalculateFilesAllottedForBooking(tx, {
+            tenantId, bookingId: receipt.booking.id, previousOwnerId: receipt.booking.ownerId, event: 'booking owner changed (MIS approval)',
+          });
+          return {
+            status: 'PENDING_APPROVAL' as const,
+            approvalStage: 'FINANCE' as const,
+            assignment,
+            bucketAssignment,
+          };
         }
 
         if (receipt.booking.status === 'RESERVED') {
@@ -294,6 +337,7 @@ router.post(
             data: { status: 'CANCELLED', bookingStage: 'CANCELLED' },
           });
           if (cancelledBooking.count === 1) {
+            await recalculateFilesAllottedForBooking(tx, { tenantId, bookingId: receipt.booking.id, event: 'booking cancelled (MIS rejection)' });
             await tx.unit.updateMany({
               where: { id: receipt.booking.unitId, tenantId, status: 'RESERVED' },
               data: { status: 'AVAILABLE' },
@@ -365,7 +409,14 @@ router.get(
             include: {
               project: { select: { id: true, name: true, address: true, city: true } },
               unit: { select: { id: true, number: true, type: true, area: true, status: true } },
-              quotation: { select: { quotationNumber: true, totalPrice: true } },
+              quotation: {
+                select: {
+                  quotationNumber: true,
+                  customerName: true,
+                  totalPrice: true,
+                  siteVisit: { select: { status: true, scheduledAt: true, completedAt: true } },
+                },
+              },
             },
           },
           createdBy: { select: { id: true, firstName: true, lastName: true } },
@@ -398,12 +449,58 @@ router.post(
             id: true,
             receiptNumber: true,
             amount: true,
+            kind: true,
             approvalStatus: true,
             approvalStage: true,
+            misApprovalStatus: true,
             bookingId: true,
             booking: {
               select: {
-                quotation: { select: { totalPrice: true } },
+                status: true,
+                unitId: true,
+                lead: { select: { status: true } },
+                quotation: {
+                  select: {
+                    id: true,
+                    quotationNumber: true,
+                    area: true,
+                    villaType: true,
+                    facing: true,
+                    villaLandArea: true,
+                    commonLandArea: true,
+                    totalVillaLandArea: true,
+                    landRate: true,
+                    landDiscountPerSqFt: true,
+                    originalLandCost: true,
+                    landDiscountAmount: true,
+                    finalLandRate: true,
+                    finalLandCost: true,
+                    villaBuildupArea: true,
+                    commonBuildupArea: true,
+                    totalVillaSaleableArea: true,
+                    buildupRate: true,
+                    buildupDiscountPerSqFt: true,
+                    plcPerSqFt: true,
+                    originalBuildupCost: true,
+                    buildupDiscountAmount: true,
+                    totalPlcAmount: true,
+                    finalBuildupRate: true,
+                    finalBuildupCost: true,
+                    carpetArea: true,
+                    originalVillaCost: true,
+                    totalDiscountAmount: true,
+                    finalVillaAmount: true,
+                    pricePerSqFt: true,
+                    basePrice: true,
+                    plcAmount: true,
+                    discountAmount: true,
+                    gstPercent: true,
+                    gstAmount: true,
+                    totalPrice: true,
+                    corpusFundAmount: true,
+                    paymentPlan: true,
+                  },
+                },
               },
             },
           },
@@ -413,7 +510,8 @@ router.post(
         if (receipt.approvalStatus !== 'PENDING_APPROVAL') throw new Error('RECEIPT_ALREADY_REVIEWED');
 
         if (input.decision === 'APPROVE') {
-          const quotationTotal = receipt.booking?.quotation?.totalPrice;
+          const quotation = receipt.booking?.quotation;
+          const quotationTotal = quotation ? quotationPaymentPlanTotal(quotation.totalPrice, quotation.paymentPlan) : undefined;
           if (quotationTotal === null || quotationTotal === undefined || !Number.isFinite(quotationTotal)) {
             throw new Error('QUOTATION_TOTAL_NOT_SET');
           }
@@ -463,7 +561,27 @@ router.post(
           },
         });
         if (updated.count !== 1) throw new Error('RECEIPT_ALREADY_REVIEWED');
-        return { status: approvalStatus, approvalStage: 'COMPLETED' as const };
+        let unitPricingTagged = false;
+        const booking = receipt.booking;
+        if (
+          input.decision === 'APPROVE'
+          && receipt.kind === 'MIS_SUBMISSION'
+          && receipt.misApprovalStatus === 'APPROVED'
+          && booking?.lead.status === 'BOOKED'
+          && ['BOOKED', 'CONFIRMED'].includes(booking.status)
+          && booking.quotation
+        ) {
+          const unitUpdate = await tx.unit.updateMany({
+            where: { id: booking.unitId, tenantId },
+            data: {
+              ...createApprovedQuotationUnitFields(booking.quotation, now),
+              updatedById: reviewerId,
+            },
+          });
+          if (unitUpdate.count !== 1) throw new Error('UNIT_NOT_FOUND');
+          unitPricingTagged = true;
+        }
+        return { status: approvalStatus, approvalStage: 'COMPLETED' as const, unitPricingTagged };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
       await auditLog(tenantId, reviewerId, 'UPDATE', 'Receipt', req.params.receiptId, undefined, {
@@ -471,6 +589,7 @@ router.post(
         approvalStage: result.approvalStage,
         decision: input.decision,
         note: input.note || null,
+        unitPricingTagged: result.unitPricingTagged,
       }, req.ip);
       return res.json({ success: true, data: result });
     } catch (error) {
@@ -488,6 +607,9 @@ router.post(
       }
       if (error instanceof Error && error.message === 'NOT_FINANCE_PENDING') {
         return res.status(409).json({ success: false, error: 'This receipt is not awaiting Finance approval' });
+      }
+      if (error instanceof Error && error.message === 'UNIT_NOT_FOUND') {
+        return res.status(409).json({ success: false, error: 'The booked Unit linked to this quotation no longer exists' });
       }
       if (error instanceof Error && error.message === 'RECEIPT_ALREADY_REVIEWED') {
         return res.status(409).json({ success: false, error: 'This receipt has already been reviewed' });
@@ -550,8 +672,11 @@ router.post(
   authorize('Lead', 'edit'),
   async (req: AuthRequest, res: Response) => {
     try {
-      const input = receiptInputSchema.parse(req.body);
+      const input = receiptInputSchema.extend({ purpose: receiptPurposeSchema }).parse(req.body);
       const { tenantId, id: userId } = req.user!;
+      if (!(await hasActivePaymentMode(tenantId, input.paymentMode))) {
+        return res.status(400).json({ success: false, error: 'Select an active payment mode' });
+      }
       const lead = await prisma.lead.findFirst({
         where: { id: req.params.leadId, tenantId },
       });
@@ -575,7 +700,7 @@ router.post(
             status: isFirstLeadReceipt ? 'RESERVED' : { in: ['RESERVED', 'BOOKED'] },
           },
           include: {
-            quotation: { select: { totalPrice: true } },
+              quotation: { select: { totalPrice: true, paymentPlan: true } },
           },
         });
         if (!booking) throw new Error('BOOKING_NOT_FOUND');
@@ -593,8 +718,24 @@ router.post(
         ]);
 
         const alreadyReceived = existingReceipts._sum.amount || 0;
-        if (alreadyReceived + input.amount > booking.quotation.totalPrice + 0.005) {
+        if (alreadyReceived + input.amount > quotationPaymentPlanTotal(booking.quotation.totalPrice, booking.quotation.paymentPlan) + 0.005) {
           throw new Error('RECEIPT_EXCEEDS_BALANCE');
+        }
+        if (input.purpose === 'BOOKING_ADVANCE') {
+          const bookingAdvanceAmount = getBookingAdvanceAmount(booking.quotation.paymentPlan);
+          if (bookingAdvanceAmount <= 0) throw new Error('BOOKING_ADVANCE_NOT_CONFIGURED');
+          const priorAdvanceReceipts = await tx.receipt.aggregate({
+            where: {
+              tenantId,
+              bookingId: booking.id,
+              purpose: 'BOOKING_ADVANCE',
+              approvalStatus: { in: ['PENDING_APPROVAL', 'APPROVED', 'ISSUED'] },
+            },
+            _sum: { amount: true },
+          });
+          if ((priorAdvanceReceipts._sum.amount || 0) + input.amount > bookingAdvanceAmount + 0.005) {
+            throw new Error('RECEIPT_EXCEEDS_BOOKING_ADVANCE');
+          }
         }
 
         const receiptNumber = `RC-${new Date().getFullYear()}-${String(sequence.nextValue).padStart(6, '0')}`;
@@ -608,6 +749,7 @@ router.post(
             receiptDate: dateAtNoonUtc(input.receiptDate),
             receivedFrom: input.receivedFrom,
             amount: input.amount,
+            purpose: input.purpose,
             paymentMode: input.paymentMode,
             transactionId: input.transactionId,
             receivedDate: dateAtNoonUtc(input.receivedDate),
@@ -637,6 +779,7 @@ router.post(
         receiptNumber: receipt.receiptNumber,
         bookingId: receipt.bookingId,
         kind: receipt.kind,
+        purpose: receipt.purpose,
         approvalStage: receipt.approvalStage,
         amount: receipt.amount,
         paymentMode: receipt.paymentMode,
@@ -655,6 +798,12 @@ router.post(
       }
       if (error instanceof Error && error.message === 'RECEIPT_EXCEEDS_BALANCE') {
         return res.status(409).json({ success: false, error: 'Receipt amount exceeds the remaining quotation balance' });
+      }
+      if (error instanceof Error && error.message === 'BOOKING_ADVANCE_NOT_CONFIGURED') {
+        return res.status(409).json({ success: false, error: 'No booking advance is configured on this quotation' });
+      }
+      if (error instanceof Error && error.message === 'RECEIPT_EXCEEDS_BOOKING_ADVANCE') {
+        return res.status(409).json({ success: false, error: 'Receipt amount exceeds the remaining booking advance' });
       }
       if (
         (error instanceof Error && error.message === 'DUPLICATE_TRANSACTION_ID')
@@ -679,9 +828,13 @@ router.post(
     try {
       const input = receiptInputSchema.omit({ bookingId: true, amount: true }).extend({
         amount: z.number().finite().positive('Amount must be greater than zero'),
+        purpose: receiptPurposeSchema,
         installmentIndex: z.number().int().min(0).optional(),
       }).parse(req.body);
       const { tenantId, id: userId } = req.user!;
+      if (!(await hasActivePaymentMode(tenantId, input.paymentMode))) {
+        return res.status(400).json({ success: false, error: 'Select an active payment mode' });
+      }
       const lead = await prisma.lead.findFirst({
         where: { id: req.params.leadId, tenantId },
       });
@@ -715,7 +868,7 @@ router.post(
             bookingId: booking.id,
             approvalStatus: { in: ['PENDING_APPROVAL', 'APPROVED', 'ISSUED'] },
           },
-          select: { amount: true, kind: true, installmentIndex: true, receivedDate: true },
+          select: { amount: true, kind: true, purpose: true, installmentIndex: true, receivedDate: true },
         });
         const approvedRefunds = await tx.refundRequest.aggregate({
           where: { tenantId, bookingId: booking.id, status: 'APPROVED' },
@@ -723,9 +876,20 @@ router.post(
         });
         const refundedAmount = approvedRefunds._sum.amount || 0;
         const alreadyPaid = Math.max(0, paidReceipts.reduce((total, receipt) => total + receipt.amount, 0) - refundedAmount);
-        const remainingBalance = Math.max(0, booking.quotation.totalPrice - alreadyPaid);
+        const remainingBalance = Math.max(0, quotationPaymentPlanTotal(booking.quotation.totalPrice, booking.quotation.paymentPlan) - alreadyPaid);
         if (remainingBalance <= 0.005) throw new Error('BALANCE_ALREADY_PAID');
         if (input.amount > remainingBalance + 0.005) throw new Error('RECEIPT_EXCEEDS_BALANCE');
+        if (input.purpose === 'BOOKING_ADVANCE') {
+          if (input.installmentIndex !== undefined) throw new Error('BOOKING_ADVANCE_CANNOT_BE_INSTALLMENT');
+          const bookingAdvanceAmount = getBookingAdvanceAmount(booking.quotation.paymentPlan);
+          if (bookingAdvanceAmount <= 0) throw new Error('BOOKING_ADVANCE_NOT_CONFIGURED');
+          const reservedAdvance = paidReceipts
+            .filter((receipt) => receipt.purpose === 'BOOKING_ADVANCE')
+            .reduce((total, receipt) => total + receipt.amount, 0);
+          if (reservedAdvance + input.amount > bookingAdvanceAmount + 0.005) {
+            throw new Error('RECEIPT_EXCEEDS_BOOKING_ADVANCE');
+          }
+        }
         if (input.installmentIndex !== undefined) {
           const installments = getInstallments(booking.quotation.paymentPlan, booking.quotation.totalPrice);
           const installment = installments.find((item) => item.index === input.installmentIndex);
@@ -758,6 +922,7 @@ router.post(
             receiptDate: dateAtNoonUtc(input.receiptDate),
             receivedFrom: input.receivedFrom,
             amount: input.amount,
+            purpose: input.purpose,
             paymentMode: input.paymentMode,
             transactionId: input.transactionId,
             receivedDate: dateAtNoonUtc(input.receivedDate),
@@ -785,6 +950,7 @@ router.post(
         receiptNumber: receipt.receiptNumber,
         bookingId: req.params.bookingId,
         kind: 'CRM_PAYMENT',
+        purpose: receipt.purpose,
         amount: receipt.amount,
         paymentMode: receipt.paymentMode,
       }, req.ip);
@@ -813,6 +979,15 @@ router.post(
       }
       if (error instanceof Error && error.message === 'RECEIPT_EXCEEDS_BALANCE') {
         return res.status(409).json({ success: false, error: 'Payment exceeds the remaining quotation balance' });
+      }
+      if (error instanceof Error && error.message === 'BOOKING_ADVANCE_NOT_CONFIGURED') {
+        return res.status(409).json({ success: false, error: 'No booking advance is configured on this quotation' });
+      }
+      if (error instanceof Error && error.message === 'RECEIPT_EXCEEDS_BOOKING_ADVANCE') {
+        return res.status(409).json({ success: false, error: 'Payment exceeds the remaining booking advance' });
+      }
+      if (error instanceof Error && error.message === 'BOOKING_ADVANCE_CANNOT_BE_INSTALLMENT') {
+        return res.status(400).json({ success: false, error: 'A booking advance cannot be assigned to an installment' });
       }
       if (
         (error instanceof Error && error.message === 'DUPLICATE_TRANSACTION_ID')
@@ -1143,7 +1318,12 @@ router.get(
         ['Date', pdfDate(receipt.receiptDate)],
         ['Project Name', receipt.booking.project.name],
         ['Received with thanks from', receipt.receivedFrom],
-        ['Installment', linkedInstallment?.milestone || 'General payment'],
+        ['Payment Purpose', receipt.purpose === 'BOOKING_ADVANCE'
+          ? 'Booking Advance'
+          : linkedInstallment
+            ? 'Installment Payment'
+            : 'General Payment'],
+        ['Installment', linkedInstallment?.milestone || '—'],
         ['For the sum of Rupees', `${money(receipt.amount)} (${money(receipt.amount)} only)`, true],
         ['Towards Plot No.', receipt.booking.unit.number],
         ['Area', receipt.booking.unit.area ? `${receipt.booking.unit.area.toLocaleString('en-IN')} sq ft` : '—'],

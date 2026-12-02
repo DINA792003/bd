@@ -2,6 +2,7 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { followUpRoutes } from './followUps';
 
 const database = vi.hoisted(() => ({
   findMany: vi.fn(),
@@ -81,7 +82,6 @@ vi.mock('../services/recordAccess', () => ({
       : { type: 'OWNER', userId: user.id }),
 }));
 
-import { followUpRoutes } from './followUps';
 
 const servers: Server[] = [];
 

@@ -9,9 +9,21 @@ interface AssignedLayoutDetailProps {
   objectName: string;
   data: Record<string, any>;
   className?: string;
+  editing?: boolean;
+  customFieldsOnly?: boolean;
+  onFieldChange?: (fieldName: string, value: unknown) => void;
+  lookupSearchFn?: (fieldName: string, query: string) => Promise<{ id: string; label: string }[]>;
 }
 
-export function AssignedLayoutDetail({ objectName, data, className }: AssignedLayoutDetailProps) {
+export function AssignedLayoutDetail({
+  objectName,
+  data,
+  className,
+  editing = false,
+  customFieldsOnly = false,
+  onFieldChange,
+  lookupSearchFn,
+}: AssignedLayoutDetailProps) {
   const [metadata, setMetadata] = React.useState<{
     fields: FieldDefinition[];
     assignedLayout: { id: string; name: string; sections: unknown } | null;
@@ -41,6 +53,10 @@ export function AssignedLayoutDetail({ objectName, data, className }: AssignedLa
         fields={metadata?.fields || []}
         layout={metadata?.assignedLayout || undefined}
         record={data}
+        editing={editing}
+        customFieldsOnly={customFieldsOnly}
+        onFieldChange={onFieldChange}
+        lookupSearchFn={lookupSearchFn}
       />
     </div>
   );

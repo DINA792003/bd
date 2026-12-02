@@ -49,7 +49,20 @@ import {
 import { changeLeadOwner, getEligibleLeadOwners } from '../services/leadOwnerChange';
 import { processLeadEnquiry, sourceEnumValue } from '../services/enquiryProcessing';
 import { getLeadEnquiries } from '../services/enquiryService';
-import { mergeOperationalLeadCustomFields, updateSalesforceCustomFields } from '../services/leadEventTagging';
+import {
+  asCustomFieldObject,
+  mergeOperationalLeadCustomFields,
+  tagLeadSiteVisitEvents,
+  updateSalesforceCustomFields,
+} from '../services/leadEventTagging';
+import {
+  applySalesforceRuleWrites,
+  leadUpdateRuleWrites,
+  rebaseCustomFields,
+  siteVisitCreatedRuleWrites,
+} from '../services/salesforceLeadRules';
+import { cancelScheduledFollowUpsForRecoveryOrBooked, isMoveToRecoveryOrBooked } from '../services/salesforceFollowUpRules';
+import { recalculateFilesAllottedForBooking } from '../services/salesforceUserRules';
 import { appendLeadProcessNote } from '../services/leadNotes';
 import { getTenantTimezone } from '../services/tenantTimezone';
 import { ensureProspectLeadFields, type ProspectLeadDetails } from '../services/prospectLeadFields';
@@ -270,7 +283,7 @@ export function buildLeadDeletionPlan(leadId: string): LeadDeletionStep[] {
   ];
 }
 
-const LEAD_DIFFABLE_FIELDS = [
+export const LEAD_DIFFABLE_FIELDS = [
   'firstName', 'lastName', 'salutation', 'title', 'email', 'phone', 'mobile',
   'website', 'company', 'industry', 'annualRevenue', 'numberOfEmployees',
   'source', 'status', 'rating', 'description', 'street', 'city',
@@ -1291,40 +1304,45 @@ router.post('/', authorize('Lead', 'create'), async (req: AuthRequest, res: Resp
   }
 });
 
-router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Response) => {
+type LeadUpdateResult = {
+  status: number;
+  body: { success: boolean; error?: string; [key: string]: unknown };
+};
+
+export async function updateLeadRecord(req: AuthRequest, id: string, input: Record<string, unknown>, tenantId?: string): Promise<LeadUpdateResult> {
+  const reply = (status: number, body: LeadUpdateResult['body']): LeadUpdateResult => ({ status, body });
+  const scope = tenantId ? { tenantId } : leadIdScope(req);
   try {
     const existingLead = await prisma.lead.findFirst({
-      where: { id: req.params.id, ...leadIdScope(req) },
+      where: { id, ...scope },
     });
 
     if (!existingLead) {
-      return res.status(404).json({ success: false, error: 'Lead not found' });
+      return reply(404, { success: false, error: 'Lead not found' });
     }
 
     if (!(await canEditLead(req.user!, existingLead))) {
-      return res.status(403).json({ success: false, error: 'This lead is read-only for your user.' });
+      return reply(403, { success: false, error: 'This lead is read-only for your user.' });
     }
 
-    const requestedOwnerId = req.body && typeof req.body === 'object'
-      ? (req.body as Record<string, unknown>).ownerId
-      : undefined;
+    const requestedOwnerId = input?.ownerId;
     if (
       requestedOwnerId !== undefined &&
       normalizeDiffValue(requestedOwnerId) !== normalizeDiffValue(existingLead.ownerId)
     ) {
-      return res.status(403).json({
+      return reply(403, {
         success: false,
         error: 'Use the lead assignment action to change the owner.',
       });
     }
 
-    const bodyData = { ...req.body };
+    const bodyData = { ...input };
     const requestedCustomFields = bodyData.customFields && typeof bodyData.customFields === 'object' && !Array.isArray(bodyData.customFields)
       ? bodyData.customFields as Record<string, unknown>
       : {};
     const operationalFieldNames = ['source', 'status', 'rating', 'description', 'score'] as const;
     if (Object.prototype.hasOwnProperty.call(requestedCustomFields, 'score')) {
-      return res.status(400).json({ success: false, error: 'Score is read-only' });
+      return reply(400, { success: false, error: 'Score is read-only' });
     }
     for (const fieldName of operationalFieldNames) {
       if (bodyData[fieldName] === undefined && requestedCustomFields[fieldName] !== undefined) {
@@ -1335,7 +1353,7 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
     if (requestedStatus !== undefined) {
       const normalizedStatus = leadStatusFromId(String(requestedStatus)) || String(requestedStatus);
       if (!isValidStatus(normalizedStatus)) {
-        return res.status(400).json({ success: false, error: `Invalid status ID or value: ${requestedStatus}` });
+        return reply(400, { success: false, error: `Invalid status ID or value: ${requestedStatus}` });
       }
       bodyData.status = normalizedStatus;
     }
@@ -1343,7 +1361,7 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
     delete bodyData.leadNumber;
     const layoutError = await layoutWriteError(req, 'Lead', bodyData, existingLead as unknown as Record<string, unknown>);
     if (layoutError) {
-      return res.status(400).json({ success: false, error: layoutError });
+      return reply(400, { success: false, error: layoutError });
     }
     const reason =
       typeof bodyData.reason === 'string' && bodyData.reason.trim()
@@ -1362,7 +1380,7 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
       { validateRequired: true, partial: true },
     );
     if (picklistError) {
-      return res.status(400).json({
+      return reply(400, {
         success: false,
         error: picklistError.message,
         fieldErrors: [picklistError],
@@ -1379,7 +1397,7 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
         false,
       );
       if (customFieldError) {
-        return res.status(400).json({ success: false, error: customFieldError });
+        return reply(400, { success: false, error: customFieldError });
       }
       const storedCustomFields = existingLead.customFields;
       data.customFields = {
@@ -1404,10 +1422,10 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
     }
 
     if (data.status && !isValidStatus(data.status)) {
-      return res.status(400).json({ success: false, error: `Invalid status: ${data.status}` });
+      return reply(400, { success: false, error: `Invalid status: ${data.status}` });
     }
     if (data.status && !(await isLeadStatusEnabled(existingLead.tenantId, data.status))) {
-      return res.status(400).json({ success: false, error: `Lead status ${data.status} is disabled for this company` });
+      return reply(400, { success: false, error: `Lead status ${data.status} is disabled for this company` });
     }
 
     const changedPhones = [
@@ -1445,7 +1463,7 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
         emails: [],
       });
       if (phoneValidationErrors.length) {
-        return res.status(400).json({
+        return reply(400, {
           success: false,
           error: 'Please correct the highlighted contact details.',
           fieldErrors: phoneValidationErrors,
@@ -1472,7 +1490,7 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
 
       if (profileName !== 'Admin' && profileName !== 'Manager' && profileName !== 'CRM Admin') {
         if (!canTransitionStatus(profileName, existingLead.status, data.status)) {
-          return res.status(403).json({
+          return reply(403, {
             success: false,
             error: `Profile ${profileName} cannot change status from ${existingLead.status} to ${data.status}`,
           });
@@ -1487,13 +1505,13 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
 
     if (Object.keys(updateData).length === 0) {
       const unchanged = await prisma.lead.findFirst({
-        where: { id: req.params.id, ...leadIdScope(req) },
+        where: { id, ...scope },
         include: {
           owner: { select: { id: true, firstName: true, lastName: true } },
           project: { select: { id: true, name: true } },
         },
       });
-      return res.json({ success: true, data: unchanged, unchanged: true });
+      return reply(200, { success: true, data: unchanged, unchanged: true });
     }
 
     const ownerChanged =
@@ -1539,6 +1557,30 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
 
       let assignment: Awaited<ReturnType<typeof assignLeadToProjectRoundRobinInTransaction>> | null = null;
       let salesHandoff: Awaited<ReturnType<typeof assignCompletedSiteVisitToSalesInTransaction>> | null = null;
+      let bookedBooking: { id: string; projectId: string } | null = null;
+      if (bookedStatusTransition) {
+        bookedBooking = await tx.booking.findFirst({
+          where: {
+            tenantId: existingLead.tenantId,
+            leadId: existingLead.id,
+            status: { in: ['RESERVED', 'BOOKED', 'CONFIRMED'] },
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, projectId: true },
+        });
+        const projectId = updateData.projectId ?? bookedBooking?.projectId ?? existingLead.projectId;
+        if (projectId) {
+          assignment = await assignLeadToProjectRoundRobinInTransaction(tx, {
+            tenantId: existingLead.tenantId,
+            leadId: existingLead.id,
+            projectId,
+            userType: 'CRM',
+            actorId: req.user!.id,
+            reason: reason || 'Lead marked Booked; assigned to CRM by round robin',
+            leadStatus: 'BOOKED',
+          });
+        }
+      }
       if (newToIncoming) {
         await tx.$queryRaw(Prisma.sql`
           SELECT "id" FROM "Lead"
@@ -1582,26 +1624,87 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
         salesHandoff = await assignCompletedSiteVisitToSalesInTransaction(tx, completedVisit.id, existingLead.tenantId);
       }
 
-      const persistedUpdateData = {
+      const persistedUpdateData: typeof updateData = {
         ...updateData,
         ...(assignment ? { ownerId: assignment.assignedUserId, rrQueueId: assignment.queueId } : {}),
         ...(salesHandoff?.leadOwnerChanged && salesHandoff.assignedUserId
           ? { ownerId: salesHandoff.assignedUserId, rrQueueId: salesHandoff.queueId }
           : {}),
       };
-      const lead = await tx.lead.update({
-        where: { id: req.params.id },
+      if (bookedBooking && assignment) {
+        const previousBookingOwnerId = (await tx.booking.findUnique({ where: { id: bookedBooking.id }, select: { ownerId: true } }))?.ownerId;
+        const bookingOwnerUpdate = await tx.booking.updateMany({
+          where: {
+            id: bookedBooking.id,
+            tenantId: existingLead.tenantId,
+            status: { in: ['RESERVED', 'BOOKED', 'CONFIRMED'] },
+          },
+          data: { ownerId: assignment.assignedUserId },
+        });
+        if (bookingOwnerUpdate.count !== 1) throw new Error('BOOKING_CHANGED_DURING_OWNER_ASSIGNMENT');
+        // Flow Active_Booking_Count_for_CRM_User: owner changed -> recalculate files allotted for new and previous owner
+        await recalculateFilesAllottedForBooking(tx, {
+          tenantId: existingLead.tenantId,
+          bookingId: bookedBooking.id,
+          previousOwnerId: previousBookingOwnerId,
+          event: 'booking owner changed (lead booked)',
+        });
+      }
+      if (persistedUpdateData.customFields && typeof persistedUpdateData.customFields === 'object') {
+        // Round robin earlier in this transaction may have stamped Salesforce fields; keep them and
+        // apply only the keys this request changed on top of the current value.
+        const fresh = await tx.lead.findUnique({ where: { id }, select: { customFields: true } });
+        persistedUpdateData.customFields = rebaseCustomFields(
+          existingLead.customFields,
+          persistedUpdateData.customFields as Record<string, unknown>,
+          fresh?.customFields,
+        );
+      }
+      let lead = await tx.lead.update({
+        where: { id },
         data: persistedUpdateData,
         include: {
           owner: { select: { id: true, firstName: true, lastName: true } },
           project: { select: { id: true, name: true } },
         },
       });
+      // Salesforce SLeadTrigger before update + Lead_After_Update flow (see salesforceLeadRules.ts).
+      const salesforceRuleChanges = await applySalesforceRuleWrites(tx, {
+        tenantId: existingLead.tenantId,
+        leadId: lead.id,
+        event: 'lead updated',
+        writes: leadUpdateRuleWrites(existingLead, lead, { actorId: req.user!.id, now: new Date() }),
+      });
+      if (salesforceRuleChanges > 0) {
+        lead = await tx.lead.findUniqueOrThrow({
+          where: { id: lead.id },
+          include: {
+            owner: { select: { id: true, firstName: true, lastName: true } },
+            project: { select: { id: true, name: true } },
+          },
+        });
+      }
+      // Salesforce SLeadTrigger after update: moved to Recovery / Booked -> cancel Scheduled follow-ups
+      if (isMoveToRecoveryOrBooked(
+        { status: existingLead.status, legacyStatus: asCustomFieldObject(existingLead.customFields).sf_Lead_Status__c },
+        { status: lead.status, legacyStatus: asCustomFieldObject(lead.customFields).sf_Lead_Status__c },
+      )) {
+        await cancelScheduledFollowUpsForRecoveryOrBooked(tx, {
+          tenantId: existingLead.tenantId,
+          leadId: lead.id,
+          event: 'lead moved to Recovery / Booked',
+        });
+      }
       const bucketAssignment = bookedStatusTransition
         ? await moveLeadToBookedBucket(lead.id, 'api', tx, req.user!.id)
         : null;
-
-      const workflowAssigned = !!assignment || !!salesHandoff?.leadOwnerChanged || bookedStatusTransition;
+      const workflowAssigned = !!assignment || !!salesHandoff?.leadOwnerChanged;
+      const workflowOwnerChanged = Boolean(
+        (assignment?.assignedUserId && assignment.assignedUserId !== existingLead.ownerId)
+        || (salesHandoff?.leadOwnerChanged
+          && salesHandoff.assignedUserId
+          && salesHandoff.assignedUserId !== existingLead.ownerId),
+      );
       const auditNewValues = reason ? { ...newValues, reason } : newValues;
       const auditData = {
         tenantId: existingLead.tenantId,
@@ -1622,7 +1725,7 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
       await tx.auditLog.create({ data: auditData });
       const processChanges = [
         existingLead.status !== lead.status ? `Status: ${existingLead.status} → ${lead.status}` : null,
-        ownerChanged ? 'Lead owner changed' : null,
+        ownerChanged || workflowOwnerChanged ? 'Lead owner changed' : null,
         existingLead.status === lead.status && !ownerChanged ? 'Lead details updated' : null,
       ].filter(Boolean);
       await appendLeadProcessNote(tx, {
@@ -1703,36 +1806,42 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
       return { ...responseLead, assignment: rrAssignment, bookedBucketAssignment: bucketAssignment };
     });
 
-    res.json({ success: true, data: result });
+    return reply(200, { success: true, data: result });
   } catch (error: any) {
     if (error.name === 'ZodError') {
-      return res.status(400).json({ success: false, error: error.errors[0].message });
+      return reply(400, { success: false, error: error.errors[0].message });
     }
     if (error?.code === 'DUPLICATE_LEAD_PHONE') {
-      return res.status(409).json({
+      return reply(409, {
         success: false,
         error: error.message,
         fieldErrors: error.fieldErrors,
       });
     }
     if (error?.message === 'RR_PROJECT_REQUIRED') {
-      return res.status(409).json({ success: false, error: 'A project is required for this round-robin assignment.' });
+      return reply(409, { success: false, error: 'A project is required for this round-robin assignment.' });
     }
     if (error?.message === 'RR_QUEUE_NOT_CONFIGURED:Recovery' || error?.message === 'NO_ELIGIBLE_RR_MEMBER:Recovery') {
-      return res.status(409).json({ success: false, error: 'No eligible Recovery member is available in a round-robin queue matching this project and lead source.' });
+      return reply(409, { success: false, error: 'No eligible Recovery member is available in a round-robin queue matching this project and lead source.' });
     }
     if (error?.message === 'RR_QUEUE_NOT_CONFIGURED:Pre Sales' || error?.message === 'NO_ELIGIBLE_RR_MEMBER:Pre Sales') {
-      return res.status(409).json({ success: false, error: 'No eligible Pre Sales member is available in a round-robin queue matching this project and lead source.' });
+      return reply(409, { success: false, error: 'No eligible Pre Sales member is available in a round-robin queue matching this project and lead source.' });
+    }
+    if (error?.message === 'RR_QUEUE_NOT_CONFIGURED:CRM' || error?.message === 'NO_ELIGIBLE_RR_MEMBER:CRM') {
+      return reply(409, { success: false, error: 'No eligible CRM member is available in a round-robin queue matching this project and lead source.' });
+    }
+    if (error?.message === 'BOOKING_CHANGED_DURING_OWNER_ASSIGNMENT') {
+      return reply(409, { success: false, error: 'The booking changed while assigning its owner. Refresh the lead and try again.' });
     }
     if (error?.message === 'LEAD_STATUS_CHANGED') {
-      return res.status(409).json({ success: false, error: 'The lead status changed. Refresh the lead and try again.' });
+      return reply(409, { success: false, error: 'The lead status changed. Refresh the lead and try again.' });
     }
     if (error?.message === 'COMPLETED_SITE_VISIT_REQUIRED') {
-      return res.status(409).json({ success: false, error: 'A completed site visit is required before assigning Sales.' });
+      return reply(409, { success: false, error: 'A completed site visit is required before assigning Sales.' });
     }
     const uniqueFields = uniqueLeadContactFields(error);
     if (uniqueFields.length) {
-      return res.status(409).json({
+      return reply(409, {
         success: false,
         code: 'DUPLICATE_LEAD',
         fields: uniqueFields,
@@ -1740,7 +1849,7 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
       });
     }
     if (isPhoneUniqueViolation(error)) {
-      return res.status(409).json({
+      return reply(409, {
         success: false,
         code: 'DUPLICATE_LEAD',
         fields: ['phone'],
@@ -1748,14 +1857,19 @@ router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Resp
       });
     }
     if (error?.message === 'NO_ELIGIBLE_USER') {
-      return res.status(409).json({
+      return reply(409, {
         success: false,
         error: 'No eligible RR queue member or fallback owner is available for this lead.',
       });
     }
     console.error('Update lead error:', error);
-    res.status(500).json({ success: false, error: 'Failed to update lead' });
+    return reply(500, { success: false, error: 'Failed to update lead' });
   }
+}
+
+router.put('/:id', authorize('Lead', 'edit'), async (req: AuthRequest, res: Response) => {
+  const result = await updateLeadRecord(req, req.params.id, req.body);
+  return res.status(result.status).json(result.body);
 });
 
 router.delete('/:id', authorize('Lead', 'delete'), async (req: AuthRequest, res: Response) => {
@@ -2032,17 +2146,26 @@ router.post('/:id/move-to-recovery', async (req: AuthRequest, res: Response) => 
         actorId: req.user!.id,
         reason: recoveryReason,
       });
+      // re-read: round robin above has already stamped Salesforce assignment fields on this Lead
+      const currentCustomFields = (await tx.lead.findUnique({ where: { id: lead.id }, select: { customFields: true } }))?.customFields
+        ?? lead.customFields;
       await tx.lead.update({
         where: { id: req.params.id },
         data: {
           status: 'LOST',
           lostAt: unqualifiedAt,
-          customFields: updateSalesforceCustomFields(lead.customFields, {
+          customFields: updateSalesforceCustomFields(currentCustomFields, {
             Unqualified_Date__c: unqualifiedAt.toISOString(),
             Unqualified_Reason__c: recoveryReason.trim(),
             Unqualified_Lost_By__c: unqualifiedBy,
           }),
         },
+      });
+      // Salesforce SLeadTrigger after update: moved to Recovery -> cancel Scheduled follow-ups
+      await cancelScheduledFollowUpsForRecoveryOrBooked(tx, {
+        tenantId: lead.tenantId,
+        leadId: lead.id,
+        event: 'lead moved to Recovery',
       });
 
       await tx.auditLog.create({
@@ -2190,6 +2313,17 @@ router.post('/:id/schedule-site-visit', authorize('Lead', 'edit'), async (req: A
           },
         },
         select: { id: true },
+      });
+      await applySalesforceRuleWrites(tx, {
+        tenantId: lead.tenantId,
+        leadId: lead.id,
+        event: 'site visit created',
+        writes: siteVisitCreatedRuleWrites(scheduledDate),
+      });
+      await tagLeadSiteVisitEvents(tx, {
+        tenantId: lead.tenantId,
+        leadId: lead.id,
+        leadStatus: 'Site Visit Scheduled',
       });
       if (isPreSales) {
         await assignSiteVisitToSVCInTransaction(tx, {

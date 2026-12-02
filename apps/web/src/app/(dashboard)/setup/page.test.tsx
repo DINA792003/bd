@@ -113,6 +113,10 @@ describe("SetupPage", () => {
       "href",
       "/setup/data/import?tenantId=tenant-1",
     );
+    expect(screen.getByRole("link", { name: /^Banner$/i })).toHaveAttribute(
+      "href",
+      "/setup/data/banner?tenantId=tenant-1",
+    );
     expect(screen.getByRole("link", { name: /Data Update/i })).toHaveAttribute(
       "href",
       "/setup/data/update?tenantId=tenant-1",

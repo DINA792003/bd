@@ -1,4 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { prisma } from '@dct-crm/db';
+import { checkCapacityLimits } from './users';
 
 vi.mock('@dct-crm/db', () => ({
   prisma: {
@@ -8,8 +10,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { prisma } from '@dct-crm/db';
-import { checkCapacityLimits } from './users';
 
 describe('checkCapacityLimits', () => {
   beforeEach(() => {

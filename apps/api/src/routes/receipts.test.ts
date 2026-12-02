@@ -2,6 +2,8 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import receiptsRouter from './receipts';
+import { RECEIPT_APPROVAL_REVIEWER_USER_IDS } from '@dct-crm/shared';
 
 const database = vi.hoisted(() => ({
   leadFindFirst: vi.fn(),
@@ -30,6 +32,7 @@ const database = vi.hoisted(() => ({
   unitUpdateMany: vi.fn(),
   moveLeadToBookedBucket: vi.fn(),
   tenantFindFirst: vi.fn(),
+  fieldDefinitionFindFirst: vi.fn(),
   reviewer: { id: '', profileName: 'MIS', isAdmin: false, isSuperAdmin: false },
 }));
 const recordAccess = vi.hoisted(() => ({
@@ -43,6 +46,7 @@ vi.mock('@dct-crm/db', () => ({
       findMany: database.receiptFindMany,
       findFirst: database.receiptFindFirst,
     },
+    fieldDefinition: { findFirst: database.fieldDefinitionFindFirst },
     tenant: { findFirst: database.tenantFindFirst },
     refundRequest: {
       findMany: database.refundRequestFindMany,
@@ -79,8 +83,6 @@ vi.mock('../services/bookedBucket', () => ({
   moveLeadToBookedBucket: database.moveLeadToBookedBucket,
 }));
 
-import receiptsRouter from './receipts';
-import { RECEIPT_APPROVAL_REVIEWER_USER_IDS } from '@dct-crm/shared';
 
 const servers: Server[] = [];
 const lead = { id: 'lead-a', tenantId: 'tenant-a', ownerId: 'sales-a', creatorId: 'sales-a' };
@@ -92,6 +94,8 @@ const booking = {
   quotation: {
     totalPrice: 100000,
     paymentPlan: {
+      bookingAdvanceAmount: 10000,
+      remainingAmount: 90000,
       installments: [
         { milestone: 'On confirmation', percentage: 50, dueMonths: 0 },
         { milestone: 'On possession', percentage: 50, dueMonths: 6 },
@@ -107,6 +111,45 @@ const input = {
   paymentMode: 'UPI',
   transactionId: 'TXN-123',
   receivedDate: '2026-10-15',
+};
+const approvedQuotation = {
+  id: 'quotation-a',
+  quotationNumber: 'QT-2026-000001',
+  area: 1200,
+  villaType: 'Villa',
+  facing: 'East',
+  villaLandArea: 900,
+  commonLandArea: 100,
+  totalVillaLandArea: 1000,
+  landRate: 1000,
+  landDiscountPerSqFt: 10,
+  originalLandCost: 1000000,
+  landDiscountAmount: 10000,
+  finalLandRate: 990,
+  finalLandCost: 990000,
+  villaBuildupArea: 1500,
+  commonBuildupArea: 100,
+  totalVillaSaleableArea: 1600,
+  buildupRate: 2000,
+  buildupDiscountPerSqFt: 20,
+  plcPerSqFt: 50,
+  originalBuildupCost: 3200000,
+  buildupDiscountAmount: 32000,
+  totalPlcAmount: 80000,
+  finalBuildupRate: 1980,
+  finalBuildupCost: 3168000,
+  carpetArea: 1300,
+  originalVillaCost: 4200000,
+  totalDiscountAmount: 42000,
+  finalVillaAmount: 4158000,
+  pricePerSqFt: 3000,
+  basePrice: 4000000,
+  plcAmount: 80000,
+  discountAmount: 42000,
+  gstPercent: 5,
+  gstAmount: 201900,
+  totalPrice: 4239900,
+  corpusFundAmount: 25000,
 };
 
 function authenticateAsFinanceReviewer() {
@@ -240,6 +283,19 @@ describe('receipts API', () => {
     database.leadLandAmountFind.mockResolvedValue({ id: 'lead-a', totalLandAmount: 75000 });
     database.leadLandAmountUpdateMany.mockResolvedValue({ count: 1 });
     database.tenantFindFirst.mockResolvedValue(null);
+    database.fieldDefinitionFindFirst.mockResolvedValue({
+      fieldType: 'picklist',
+      defaultValue: 'Bank Transfer',
+      picklistValues: [
+        { value: 'Cash' },
+        { value: 'Cheque' },
+        { value: 'Bank Transfer' },
+        { value: 'UPI' },
+        { value: 'Card' },
+        { value: 'Other' },
+        { value: 'Wallet' },
+      ],
+    });
     database.bookingFindFirst.mockResolvedValue(booking);
     database.receiptFindStage.mockResolvedValue(null);
     database.receiptFindLeadHistory.mockResolvedValue(null);
@@ -369,6 +425,38 @@ describe('receipts API', () => {
         approvalStatus: 'PENDING_APPROVAL',
         approvalStage: 'MIS',
         misApprovalStatus: 'PENDING_APPROVAL',
+      }),
+    }));
+  });
+
+  it('accepts payment modes configured in the receipt picklist', async () => {
+    const response = await requestReceipt({ ...input, paymentMode: 'Wallet' });
+
+    expect(response.status).toBe(201);
+    expect(database.receiptCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ paymentMode: 'Wallet' }),
+    }));
+  });
+
+  it('rejects payment modes that are not active receipt picklist options', async () => {
+    const response = await requestReceipt({ ...input, paymentMode: 'Cryptocurrency' });
+
+    expect(response.status).toBe(400);
+    expect(database.receiptCreate).not.toHaveBeenCalled();
+  });
+
+  it('creates a booking advance receipt with its explicit purpose', async () => {
+    database.receiptAggregate
+      .mockResolvedValueOnce({ _sum: { amount: 50000 } })
+      .mockResolvedValueOnce({ _sum: { amount: 0 } });
+    const response = await requestReceipt({ ...input, amount: 10000, purpose: 'BOOKING_ADVANCE' });
+    expect(response.status).toBe(201);
+    expect(database.receiptCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        amount: 10000,
+        purpose: 'BOOKING_ADVANCE',
+        kind: 'MIS_SUBMISSION',
+        approvalStage: 'MIS',
       }),
     }));
   });
@@ -519,6 +607,83 @@ describe('receipts API', () => {
     }));
   });
 
+  it('accepts a receipt for the saved Villa Corpus Fund after the Villa price is paid', async () => {
+    database.receiptFindStage.mockResolvedValue({ id: 'initial-receipt' });
+    database.bookingFindFirst.mockResolvedValue({
+      ...booking,
+      quotation: {
+        totalPrice: 105000,
+        paymentPlan: {
+          calculationMode: 'VILLA_COST_V1', totalPaymentPlanAmount: 115000,
+          bookingAdvanceAmount: 10000, remainingAmount: 105000,
+          installments: [
+            { milestone: 'Booking', percentage: 50, stageDue: 42500 },
+            { milestone: 'Handing Over', percentage: 50, stageDue: 52500 },
+            { milestone: 'Corpus Fund', kind: 'CORPUS_FUND', percentage: 0, stageDue: 10000 },
+          ],
+        },
+      },
+    });
+    database.receiptFindManyForBooking.mockResolvedValue([
+      { amount: 10000, kind: 'CRM_PAYMENT', purpose: 'BOOKING_ADVANCE', installmentIndex: null, receivedDate: new Date('2026-10-15') },
+      { amount: 42500, kind: 'CRM_PAYMENT', purpose: 'GENERAL', installmentIndex: 0, receivedDate: new Date('2026-10-16') },
+      { amount: 52500, kind: 'CRM_PAYMENT', purpose: 'GENERAL', installmentIndex: 1, receivedDate: new Date('2026-10-17') },
+    ]);
+    const response = await requestCustomerReceipt({
+      receiptDate: '2026-10-18', receivedFrom: 'Asha Sharma', amount: 10000, paymentMode: 'UPI',
+      transactionId: 'TXN-CORPUS', receivedDate: '2026-10-18', installmentIndex: 2,
+    });
+    expect(response.status).toBe(201);
+    expect(database.receiptCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ installmentIndex: 2, amount: 10000 }),
+    }));
+  });
+
+  it('creates a booking advance customer receipt without assigning it to an installment', async () => {
+    database.receiptFindStage.mockResolvedValue({ id: 'initial-receipt' });
+    database.receiptFindManyForBooking.mockResolvedValue([]);
+    const response = await requestCustomerReceipt({
+      receiptDate: '2026-10-15',
+      receivedFrom: 'Asha Sharma',
+      amount: 10000,
+      purpose: 'BOOKING_ADVANCE',
+      paymentMode: 'UPI',
+      transactionId: 'TXN-ADVANCE-1',
+      receivedDate: '2026-10-15',
+    });
+    expect(response.status).toBe(201);
+    expect(database.receiptCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        amount: 10000,
+        purpose: 'BOOKING_ADVANCE',
+        kind: 'CRM_PAYMENT',
+        installmentIndex: null,
+      }),
+    }));
+  });
+
+  it('rejects booking advance receipts that exceed the remaining configured advance', async () => {
+    database.receiptFindStage.mockResolvedValue({ id: 'initial-receipt' });
+    database.receiptFindManyForBooking.mockResolvedValue([{
+      amount: 8000,
+      kind: 'CRM_PAYMENT',
+      purpose: 'BOOKING_ADVANCE',
+      installmentIndex: null,
+      receivedDate: new Date('2026-10-15T12:00:00.000Z'),
+    }]);
+    const response = await requestCustomerReceipt({
+      receiptDate: '2026-10-15',
+      receivedFrom: 'Asha Sharma',
+      amount: 2001,
+      purpose: 'BOOKING_ADVANCE',
+      paymentMode: 'UPI',
+      transactionId: 'TXN-ADVANCE-2',
+      receivedDate: '2026-10-15',
+    });
+    expect(response.status).toBe(409);
+    expect(database.receiptCreate).not.toHaveBeenCalled();
+  });
+
   it('updates the remaining payment balance only for approved refunds', async () => {
     database.receiptFindStage.mockResolvedValue({ id: 'initial-receipt' });
     database.refundRequestAggregate.mockResolvedValue({ _sum: { amount: 10000 } });
@@ -582,6 +747,23 @@ describe('receipts API', () => {
       transactionId: 'TXN-CUSTOMER-4',
       receivedDate: '2026-10-17',
       installmentIndex: 1,
+    });
+
+    expect(response.status).toBe(409);
+    expect(database.receiptCreate).not.toHaveBeenCalled();
+  });
+
+  it('limits installment receipts to percentages of the amount remaining after booking advance', async () => {
+    database.receiptFindStage.mockResolvedValue({ id: 'initial-receipt' });
+    database.receiptFindManyForBooking.mockResolvedValue([]);
+    const response = await requestCustomerReceipt({
+      receiptDate: '2026-10-15',
+      receivedFrom: 'Asha Sharma',
+      amount: 45001,
+      paymentMode: 'UPI',
+      transactionId: 'TXN-INSTALLMENT-AFTER-ADVANCE',
+      receivedDate: '2026-10-15',
+      installmentIndex: 0,
     });
     expect(response.status).toBe(409);
     expect(database.receiptCreate).not.toHaveBeenCalled();
@@ -723,7 +905,21 @@ describe('receipts API', () => {
     expect(response.status).toBe(200);
     expect(database.receiptFindMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { tenantId: 'tenant-a' },
-      include: expect.objectContaining({ lead: expect.any(Object), booking: expect.any(Object) }),
+      include: expect.objectContaining({
+        lead: expect.any(Object),
+        booking: expect.objectContaining({
+          include: expect.objectContaining({
+            quotation: {
+              select: {
+                quotationNumber: true,
+                customerName: true,
+                totalPrice: true,
+                siteVisit: { select: { status: true, scheduledAt: true, completedAt: true } },
+              },
+            },
+          }),
+        }),
+      }),
     }));
 
     database.reviewer.id = 'sales-a';
@@ -745,9 +941,16 @@ describe('receipts API', () => {
       leadId: 'lead-a',
       bookingId: 'booking-a',
       amount: 25000,
+      kind: 'CRM_PAYMENT',
       approvalStatus: 'PENDING_APPROVAL',
       approvalStage: 'FINANCE',
-      booking: { quotation: { totalPrice: 100000 } },
+      misApprovalStatus: 'APPROVED',
+      booking: {
+        status: 'BOOKED',
+        unitId: 'unit-a',
+        lead: { status: 'BOOKED' },
+        quotation: { totalPrice: 100000 },
+      },
     });
 
     const response = await reviewFinanceReceipt('receipt-a', { decision: 'APPROVE', note: 'Verified' });
@@ -803,6 +1006,98 @@ describe('receipts API', () => {
     expect(database.receiptUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ approvalStatus: 'APPROVED' }),
     }));
+    expect(database.unitUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('tags the Unit with the approved quotation price breakdown after MIS and Finance approval', async () => {
+    authenticateAsFinanceReviewer();
+    database.receiptFindFirst.mockResolvedValue({
+      id: 'receipt-a',
+      receiptNumber: 'RC-2026-000001',
+      amount: 25000,
+      kind: 'MIS_SUBMISSION',
+      approvalStatus: 'PENDING_APPROVAL',
+      approvalStage: 'FINANCE',
+      misApprovalStatus: 'APPROVED',
+      bookingId: 'booking-a',
+      booking: {
+        status: 'BOOKED',
+        unitId: 'unit-a',
+        lead: { status: 'BOOKED' },
+        quotation: {
+          ...approvedQuotation,
+          paymentPlan: booking.quotation.paymentPlan,
+        },
+      },
+    });
+
+    const response = await reviewFinanceReceipt('receipt-a', { decision: 'APPROVE' });
+    const body = await response.json() as { data: { unitPricingTagged: boolean } };
+
+    expect(response.status).toBe(200);
+    expect(body.data.unitPricingTagged).toBe(true);
+    expect(database.unitUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'unit-a', tenantId: 'tenant-a' },
+      data: expect.objectContaining({
+        approvedQuotationId: 'quotation-a',
+        approvedQuotationNumber: 'QT-2026-000001',
+        approvedQuotationFinalLandCost: 990000,
+        approvedQuotationFinalBuildupCost: 3168000,
+        approvedQuotationGstAmount: 201900,
+        approvedQuotationTotalPrice: 4239900,
+        updatedById: 'finance-user',
+      }),
+    }));
+  });
+
+  it('does not tag the Unit if the Lead is not booked', async () => {
+    authenticateAsFinanceReviewer();
+    database.receiptFindFirst.mockResolvedValue({
+      id: 'receipt-a',
+      receiptNumber: 'RC-2026-000001',
+      amount: 25000,
+      kind: 'MIS_SUBMISSION',
+      approvalStatus: 'PENDING_APPROVAL',
+      approvalStage: 'FINANCE',
+      misApprovalStatus: 'APPROVED',
+      bookingId: 'booking-a',
+      booking: {
+        status: 'BOOKED',
+        unitId: 'unit-a',
+        lead: { status: 'QUALIFIED' },
+        quotation: { ...approvedQuotation, paymentPlan: booking.quotation.paymentPlan },
+      },
+    });
+
+    const response = await reviewFinanceReceipt('receipt-a', { decision: 'APPROVE' });
+
+    expect(response.status).toBe(200);
+    expect(database.unitUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not tag the Unit when Finance rejects the MIS-approved receipt', async () => {
+    authenticateAsFinanceReviewer();
+    database.receiptFindFirst.mockResolvedValue({
+      id: 'receipt-a',
+      receiptNumber: 'RC-2026-000001',
+      amount: 25000,
+      kind: 'MIS_SUBMISSION',
+      approvalStatus: 'PENDING_APPROVAL',
+      approvalStage: 'FINANCE',
+      misApprovalStatus: 'APPROVED',
+      bookingId: 'booking-a',
+      booking: {
+        status: 'BOOKED',
+        unitId: 'unit-a',
+        lead: { status: 'BOOKED' },
+        quotation: { ...approvedQuotation, paymentPlan: booking.quotation.paymentPlan },
+      },
+    });
+
+    const response = await reviewFinanceReceipt('receipt-a', { decision: 'REJECT' });
+
+    expect(response.status).toBe(200);
+    expect(database.unitUpdateMany).not.toHaveBeenCalled();
   });
 
   it('does not approve when the quotation total is missing', async () => {

@@ -23,16 +23,23 @@ import {
   type RRMemberUserType,
 } from './rrQueue';
 import { createEnquiryInTransaction, createEnquiryInTransactionWithStatus } from './enquiryService';
-import { extractEnquiryAttributes } from './enquiryFieldMap';
+import { extractEnquiryAttributes, extractMatchedEnquiryAttributes } from './enquiryFieldMap';
 import {
   asCustomFieldObject,
   classifyMatchedLeadLifecycle,
   mergeOperationalLeadCustomFields,
   tagLeadEnquiryAttribution,
-  tagLeadSiteVisitEvents,
   updateSalesforceCustomFields,
 } from './leadEventTagging';
 import { applyReopenedLeadSideEffects, getReopenedRoundRobinUserType } from './leadReopenLifecycle';
+import {
+  applySalesforceRuleWrites,
+  creatorTakesAdminBranch,
+  leadCreateRuleWrites,
+  SALESFORCE_LEAD_RULES,
+  salesforceSourceAlias,
+  siteVisitCreatedRuleWrites,
+} from './salesforceLeadRules';
 
 export type EnquiryAction =
   | 'NEW_LEAD'
@@ -323,7 +330,7 @@ export async function processLeadEnquiry(
       if (!projectId) throw new Error('INVALID_PROJECT');
       const project = await tx.project.findFirst({
         where: { id: projectId, tenantId: input.tenantId, isActive: true },
-        select: { name: true },
+        select: { id: true },
       });
       if (!project) throw new Error('INVALID_PROJECT');
       const siteVisitNumber = await getNextSiteVisitNumber(tx, input.tenantId);
@@ -340,11 +347,11 @@ export async function processLeadEnquiry(
         },
         select: { id: true, siteVisitNumber: true, projectId: true, scheduledAt: true, status: true },
       });
-      await tagLeadSiteVisitEvents(tx, {
+      await applySalesforceRuleWrites(tx, {
         tenantId: input.tenantId,
         leadId,
-        scheduledAt: input.siteVisit.scheduledAt,
-        projectName: project.name,
+        event: 'site visit created',
+        writes: siteVisitCreatedRuleWrites(input.siteVisit.scheduledAt),
       });
       await assignSiteVisitToSVCInTransaction(tx, {
         siteVisitId: siteVisit.id,
@@ -486,7 +493,8 @@ export async function processLeadEnquiry(
         description: metadata.description,
         channelPartner: metadata.channelPartner,
         ownerId: existing.ownerId,
-        attributes: extractEnquiryAttributes(existing.customFields),
+        // Allocated_Project__c / type_of_lead__c come from the incoming enquiry, as in Salesforce
+        attributes: extractMatchedEnquiryAttributes(existing.customFields, input.lead.customFields),
         details: serializeDetails({
           ...metadata.details,
           previousLeadStatus: existing.status,
@@ -950,6 +958,35 @@ export async function processLeadEnquiry(
         input.userId,
       );
     }
+    // Salesforce SLeadTrigger before insert + Dubai_Lead_Update flow (see salesforceLeadRules.ts).
+    // SLeadTrigger:51-58 rewrites 'fb'/'ig' before First/Last source are copied (lines 78-81). The CRM stores
+    // sources in canonical form (canonicalizeLeadSource), so the alias is applied to the raw value and canonicalised.
+    const aliasedSource = canonicalizeLeadSource(
+      salesforceSourceAlias(input.enquiry.source, creatorTakesAdminBranch(input.profileName, input.origin)),
+    );
+    const sourceAliasWrites = aliasedSource && aliasedSource !== metadata.source
+      ? ['Lead_source__c', 'First_Source_Of_Enquiry__c', 'Last_Source_Of_Enquiry__c'].map((field) => ({
+          ruleId: SALESFORCE_LEAD_RULES.sourceAlias.id,
+          field,
+          value: aliasedSource,
+        }))
+      : [];
+    await applySalesforceRuleWrites(tx, {
+      tenantId: input.tenantId,
+      leadId: newLead.id,
+      event: 'lead created',
+      writes: [...sourceAliasWrites, ...leadCreateRuleWrites({
+        customFields: input.lead.customFields as Prisma.JsonValue | undefined,
+        creatorId: input.userId,
+        creatorProfileName: input.profileName,
+        origin: input.origin,
+        secondaryPhone: metadata.secondaryPhone,
+        secondaryCountryCode: metadata.secondaryCountryCode,
+        tertiaryPhone: metadata.tertiaryPhone,
+        tertiaryCountryCode: metadata.tertiaryCountryCode,
+        now,
+      })],
+    });
     const assignedLead = await tx.lead.findUniqueOrThrow({
       where: { id: newLead.id },
       include: {

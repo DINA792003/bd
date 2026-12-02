@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import notesRouter from './notes';
 
 const database = vi.hoisted(() => ({
   leadFindFirst: vi.fn(),
@@ -42,7 +43,6 @@ vi.mock('../services/tenantTimezone', () => ({
   getTenantTimezone: vi.fn().mockResolvedValue('UTC'),
 }));
 
-import notesRouter from './notes';
 
 const servers: Server[] = [];
 

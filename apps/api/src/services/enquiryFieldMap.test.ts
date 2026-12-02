@@ -4,6 +4,7 @@ import {
   LEAD_FIELDS_APPROVED_FOR_DELETION,
   enquiryBackfillKey,
   extractEnquiryAttributes,
+  extractMatchedEnquiryAttributes,
   mergeEnquiryAttributes,
 } from './enquiryFieldMap';
 
@@ -46,5 +47,30 @@ describe('enquiry field mapping', () => {
       Purpose_of_Purchase__c: 'Investment',
     });
     expect(enquiryBackfillKey('lead-1')).toBe('backfill:lead-1');
+  });
+
+  it('takes Allocated_Project__c and type_of_lead__c from the incoming duplicate enquiry (RelatedSourceHandler.cls:294,299)', () => {
+    const existing = {
+      sf_Allocated_Project__c: 'Old Project',
+      sf_type_of_lead__c: 'Direct Lead',
+      sf_Budget_Range__c: '25 lakhs',
+    };
+    expect(extractMatchedEnquiryAttributes(existing, {
+      sf_Allocated_Project__c: 'New Project',
+      sf_type_of_lead__c: 'Transfer Lead',
+      sf_Budget_Range__c: '90 lakhs',
+    })).toEqual({
+      Allocated_Project__c: 'New Project',
+      type_of_lead__c: 'Transfer Lead',
+      // every other attribute still comes from the existing Main Lead
+      Budget_Range__c: '25 lakhs',
+    });
+  });
+
+  it('leaves Allocated_Project__c and type_of_lead__c empty when the incoming enquiry has none, as Salesforce copies blanks too', () => {
+    expect(extractMatchedEnquiryAttributes(
+      { sf_Allocated_Project__c: 'Old Project', sf_type_of_lead__c: 'Direct Lead', sf_Budget_Range__c: '25 lakhs' },
+      {},
+    )).toEqual({ Budget_Range__c: '25 lakhs' });
   });
 });

@@ -14,6 +14,8 @@ export const BOOKING_STAGE_OPTIONS = [
   { value: 'WELCOME_MAIL_RECEIPT_SENT', label: 'Welcome Mail & Receipt Sent' },
   { value: 'PARENT_DOCUMENT_SENT', label: 'Parent Document Sent' },
   { value: 'QUERIES', label: 'Queries' },
+  { value: 'BLOCKED', label: 'Blocked' },
+  { value: 'REGISTERED', label: 'Registered' },
   { value: 'CANCELLED', label: 'Cancelled' },
 ] as const;
 
@@ -203,10 +205,12 @@ export const BOOKING_DETAIL_FIELDS: BookingDetailField[] = [
   { name: 'secondWitnessAddressLine2', label: 'Second Witness Address Line 2', fieldType: 'longText', section: WITNESS },
 
   { name: 'registrationScheduledDate', label: 'Registration Scheduled Date', fieldType: 'date', section: REGISTRATION },
-  { name: 'registrationDate', label: 'Registration Date', fieldType: 'date', section: REGISTRATION },
+  { name: 'registrationNumber', label: 'Registration No.', fieldType: 'text', section: REGISTRATION, editable: false },
+  { name: 'registrationDate', label: 'Registration Date', fieldType: 'date', section: REGISTRATION, editable: false },
+  { name: 'registrationTime', label: 'Registration Time', fieldType: 'text', section: REGISTRATION, editable: false },
   { name: 'saleDeedAcceptedByCustomer', label: 'Sale Deed Accepted by Customer', fieldType: 'checkbox', section: REGISTRATION },
   { name: 'saleDeedCommentsByCustomer', label: 'Sale Deed Comments by Customer', fieldType: 'longText', section: REGISTRATION },
-  { name: 'registrationDone', label: 'Registration Done', fieldType: 'checkbox', section: REGISTRATION },
+  { name: 'registrationDone', label: 'Registration Done', fieldType: 'checkbox', section: REGISTRATION, editable: false },
   { name: 'saleDeedResponseByCustomer', label: 'Sale Deed Response By Customer', fieldType: 'checkbox', section: REGISTRATION },
 
   { name: 'bookingCancellationReason', label: 'Booking Cancellation Reason', fieldType: 'longText', section: CANCELLATION, editable: false },
@@ -232,9 +236,31 @@ export const BOOKING_DETAIL_FIELDS: BookingDetailField[] = [
 ];
 
 const bookingBaseFields: BookingFieldSpec[] = [
+  { name: 'id', label: 'Booking Record Id', fieldType: 'text', section: SYSTEM, editable: false },
+  { name: 'tenantId', label: 'Tenant Id', fieldType: 'text', section: SYSTEM, editable: false },
+  { name: 'leadId', label: 'Lead Id', fieldType: 'lookup', lookupObject: 'Lead', section: SYSTEM, editable: false },
+  { name: 'quotationId', label: 'Quotation Id', fieldType: 'lookup', lookupObject: 'Quotation', section: SYSTEM, editable: false },
+  { name: 'projectId', label: 'Project Id', fieldType: 'lookup', lookupObject: 'Project', section: SYSTEM, editable: false },
+  { name: 'unitId', label: 'Unit Id', fieldType: 'lookup', lookupObject: 'Unit', section: SYSTEM, editable: false },
+  { name: 'createdById', label: 'Created By Id', fieldType: 'lookup', lookupObject: 'User', section: SYSTEM, editable: false },
+  { name: 'ownerId', label: 'Owner Id', fieldType: 'lookup', lookupObject: 'User', section: SYSTEM },
+  { name: 'cancellationStatus', label: 'Cancellation Status', fieldType: 'text', section: CANCELLATION, editable: false },
+  { name: 'cancellationReason', label: 'Cancellation Reason', fieldType: 'longText', section: CANCELLATION },
+  { name: 'cancellationRequestedById', label: 'Cancellation Requested By', fieldType: 'lookup', lookupObject: 'User', section: CANCELLATION, editable: false },
+  { name: 'cancellationRequestedAt', label: 'Cancellation Requested At', fieldType: 'dateTime', section: CANCELLATION, editable: false },
+  { name: 'cancellationReviewedById', label: 'Cancellation Reviewed By', fieldType: 'lookup', lookupObject: 'User', section: CANCELLATION, editable: false },
+  { name: 'cancellationReviewedAt', label: 'Cancellation Reviewed At', fieldType: 'dateTime', section: CANCELLATION, editable: false },
+  { name: 'cancellationReviewNote', label: 'Cancellation Review Note', fieldType: 'longText', section: CANCELLATION },
+  { name: 'welcomeCallCompletedById', label: 'Welcome Call Completed By', fieldType: 'lookup', lookupObject: 'User', section: WELCOME, editable: false },
+  { name: 'details', label: 'Booking Details Data', fieldType: 'longText', section: SYSTEM, editable: false },
+  { name: 'plotDetails', label: 'Plot Details Data', fieldType: 'longText', section: SYSTEM, editable: false },
+  { name: 'firstApplicant', label: 'First Applicant Data', fieldType: 'longText', section: SYSTEM, editable: false },
+  { name: 'secondApplicant', label: 'Second Applicant Data', fieldType: 'longText', section: SYSTEM, editable: false },
+  { name: 'profession', label: 'Profession Data', fieldType: 'longText', section: SYSTEM, editable: false },
+  { name: 'notes', label: 'Booking Notes', fieldType: 'longText', section: BASIC },
   { name: 'facingDirection', label: 'Facing Direction', fieldType: 'text', section: PROPERTY },
   { name: 'firstApplicantAddress', label: 'Applicant Address', fieldType: 'longText', section: FIRST },
-  { name: 'welcomeCallCompletedAt', label: 'Welcome Call Completed At', fieldType: 'dateTime', section: WELCOME },
+  { name: 'welcomeCallCompletedAt', label: 'Welcome Call Completed At', fieldType: 'dateTime', section: WELCOME, editable: false },
 ];
 
 const detailFieldNames = new Set(BOOKING_DETAIL_FIELDS.map(({ name }) => name));

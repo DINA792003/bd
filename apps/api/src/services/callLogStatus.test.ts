@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyCallLogStatusRule } from './callLogStatus';
 
 const notes = vi.hoisted(() => ({
   appendLeadProcessNote: vi.fn(),
@@ -6,7 +7,6 @@ const notes = vi.hoisted(() => ({
 
 vi.mock('./leadNotes', () => notes);
 
-import { applyCallLogStatusRule } from './callLogStatus';
 
 function transactionFor(status: string | null, tenantId = 'tenant-a') {
   const lead = status

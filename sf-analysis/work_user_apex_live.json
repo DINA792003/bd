@@ -1,0 +1,868 @@
+[
+ {
+  "file": "classes/CommunitiesSelfRegController.cls",
+  "line": 39,
+  "method": "registerUser",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u = new User()",
+  "conditions": []
+ },
+ {
+  "file": "classes/CommunitiesSelfRegController.cls",
+  "line": 40,
+  "method": "registerUser",
+  "var": "u",
+  "field": "Username",
+  "op": "=",
+  "statement": "u.Username = userName",
+  "conditions": []
+ },
+ {
+  "file": "classes/CommunitiesSelfRegController.cls",
+  "line": 41,
+  "method": "registerUser",
+  "var": "u",
+  "field": "Email",
+  "op": "=",
+  "statement": "u.Email = email",
+  "conditions": []
+ },
+ {
+  "file": "classes/CommunitiesSelfRegController.cls",
+  "line": 42,
+  "method": "registerUser",
+  "var": "u",
+  "field": "FirstName",
+  "op": "=",
+  "statement": "u.FirstName = firstName",
+  "conditions": []
+ },
+ {
+  "file": "classes/CommunitiesSelfRegController.cls",
+  "line": 43,
+  "method": "registerUser",
+  "var": "u",
+  "field": "LastName",
+  "op": "=",
+  "statement": "u.LastName = lastName",
+  "conditions": []
+ },
+ {
+  "file": "classes/CommunitiesSelfRegController.cls",
+  "line": 44,
+  "method": "registerUser",
+  "var": "u",
+  "field": "CommunityNickname",
+  "op": "=",
+  "statement": "u.CommunityNickname = communityNickname",
+  "conditions": []
+ },
+ {
+  "file": "classes/CommunitiesSelfRegController.cls",
+  "line": 45,
+  "method": "registerUser",
+  "var": "u",
+  "field": "ProfileId",
+  "op": "=",
+  "statement": "u.ProfileId = profileId",
+  "conditions": []
+ },
+ {
+  "file": "classes/Dialercontroller.cls",
+  "line": 12,
+  "method": "direct",
+  "var": "u",
+  "field": "massdialerIds__c",
+  "op": "=",
+  "statement": "u.massdialerIds__c = leadIds",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 21,
+  "method": "registerUser",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u = new User()",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 22,
+  "method": "registerUser",
+  "var": "u",
+  "field": "Username",
+  "op": "=",
+  "statement": "u.Username = userName",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 23,
+  "method": "registerUser",
+  "var": "u",
+  "field": "Email",
+  "op": "=",
+  "statement": "u.Email = email",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 24,
+  "method": "registerUser",
+  "var": "u",
+  "field": "FirstName",
+  "op": "=",
+  "statement": "u.FirstName = firstName",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 25,
+  "method": "registerUser",
+  "var": "u",
+  "field": "LastName",
+  "op": "=",
+  "statement": "u.LastName = lastName",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 26,
+  "method": "registerUser",
+  "var": "u",
+  "field": "CommunityNickname",
+  "op": "=",
+  "statement": "u.CommunityNickname = communityNickname",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 27,
+  "method": "registerUser",
+  "var": "u",
+  "field": "ProfileId",
+  "op": "=",
+  "statement": "u.ProfileId = profileId",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 28,
+  "method": "registerUser",
+  "var": "u",
+  "field": "LocaleSidKey",
+  "op": "=",
+  "statement": "u.LocaleSidKey = 'en_US'",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 29,
+  "method": "registerUser",
+  "var": "u",
+  "field": "TimeZoneSidKey",
+  "op": "=",
+  "statement": "u.TimeZoneSidKey = 'GMT'",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 30,
+  "method": "registerUser",
+  "var": "u",
+  "field": "LanguageLocaleKey",
+  "op": "=",
+  "statement": "u.LanguageLocaleKey = 'en_US'",
+  "conditions": []
+ },
+ {
+  "file": "classes/MicrobatchSelfRegController.cls",
+  "line": 31,
+  "method": "registerUser",
+  "var": "u",
+  "field": "EmailEncodingKey",
+  "op": "=",
+  "statement": "u.EmailEncodingKey = 'UTF-8'",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 439,
+  "method": "updateExten",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u = new User()",
+  "conditions": []
+ },
+ {
+  "file": "classes/PulseApex.cls",
+  "line": 450,
+  "method": "updateExten",
+  "var": "userToUpdate",
+  "field": "Extension",
+  "op": "=",
+  "statement": "userToUpdate.Extension = Extension",
+  "conditions": []
+ },
+ {
+  "file": "classes/PushToCrmController.cls",
+  "line": 14,
+  "method": "moveToCRM",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u = new User()",
+  "conditions": [
+   "try",
+   "if(RRAvaliablequeList.size()>0)",
+   "for(Round_Robin__c rr : RRAvaliablequeList)",
+   "if(rr.Round_Robin_Members__r.size()>0)"
+  ]
+ },
+ {
+  "file": "classes/PushToCrmController.cls",
+  "line": 15,
+  "method": "moveToCRM",
+  "var": "u",
+  "field": "Id",
+  "op": "=",
+  "statement": "u.Id = rr.Round_Robin_Members__r[0].User__c",
+  "conditions": [
+   "try",
+   "if(RRAvaliablequeList.size()>0)",
+   "for(Round_Robin__c rr : RRAvaliablequeList)",
+   "if(rr.Round_Robin_Members__r.size()>0)"
+  ]
+ },
+ {
+  "file": "classes/PushToCrmController.cls",
+  "line": 16,
+  "method": "moveToCRM",
+  "var": "u",
+  "field": "LastAssignmentTime1__c",
+  "op": "=",
+  "statement": "u.LastAssignmentTime1__c = system.now().getTime()",
+  "conditions": [
+   "try",
+   "if(RRAvaliablequeList.size()>0)",
+   "for(Round_Robin__c rr : RRAvaliablequeList)",
+   "if(rr.Round_Robin_Members__r.size()>0)"
+  ]
+ },
+ {
+  "file": "classes/PushToCrmController.cls",
+  "line": 135,
+  "method": "PushingtoCRM",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u = new User(Id = selectedUserId)",
+  "conditions": [
+   "try",
+   "else [i.e. NOT: if (assignedCRM != null)]",
+   "if (!rrList.isEmpty() && rrList[0].Round_Robin_Members__r.size() > 0)"
+  ]
+ },
+ {
+  "file": "classes/PushToCrmController.cls",
+  "line": 136,
+  "method": "PushingtoCRM",
+  "var": "u",
+  "field": "LastAssignmentTime1__c",
+  "op": "=",
+  "statement": "u.LastAssignmentTime1__c = System.now().getTime()",
+  "conditions": [
+   "try",
+   "else [i.e. NOT: if (assignedCRM != null)]",
+   "if (!rrList.isEmpty() && rrList[0].Round_Robin_Members__r.size() > 0)"
+  ]
+ },
+ {
+  "file": "classes/RelatedSourceHandler.cls",
+  "line": 4,
+  "method": "<class>",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "public static user currentUser = new user()",
+  "conditions": []
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 50,
+  "method": "GeneralLeadAssignment",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "user u = new user()",
+  "conditions": [
+   "if(projectAvaliableQueMap.containskey(null) && projectAvaliableQueMap.get(null).size()>0)",
+   "for(Lead l : LdList)",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 51,
+  "method": "GeneralLeadAssignment",
+  "var": "u",
+  "field": "Id",
+  "op": "=",
+  "statement": "u.Id = projectQue[counter].user__c",
+  "conditions": [
+   "if(projectAvaliableQueMap.containskey(null) && projectAvaliableQueMap.get(null).size()>0)",
+   "for(Lead l : LdList)",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 52,
+  "method": "GeneralLeadAssignment",
+  "var": "u",
+  "field": "LastAssignmentTime1__c",
+  "op": "=",
+  "statement": "u.LastAssignmentTime1__c = system.now().getTime()",
+  "conditions": [
+   "if(projectAvaliableQueMap.containskey(null) && projectAvaliableQueMap.get(null).size()>0)",
+   "for(Lead l : LdList)",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 76,
+  "method": "GeneralLeadAssignment",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "user u = new user()",
+  "conditions": [
+   "else if(projectQueMap.containsKey(null) && projectQueMap.get(null).size()>0) [i.e. NOT: if(projectAvaliableQueMap.containskey(null) && projectAvaliableQueMap.get(null).size()>0)]",
+   "for(Lead l : LdList)",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 77,
+  "method": "GeneralLeadAssignment",
+  "var": "u",
+  "field": "Id",
+  "op": "=",
+  "statement": "u.Id = projectQue[counter].user__c",
+  "conditions": [
+   "else if(projectQueMap.containsKey(null) && projectQueMap.get(null).size()>0) [i.e. NOT: if(projectAvaliableQueMap.containskey(null) && projectAvaliableQueMap.get(null).size()>0)]",
+   "for(Lead l : LdList)",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 78,
+  "method": "GeneralLeadAssignment",
+  "var": "u",
+  "field": "LastAssignmentTime1__c",
+  "op": "=",
+  "statement": "u.LastAssignmentTime1__c = system.now().getTime()",
+  "conditions": [
+   "else if(projectQueMap.containsKey(null) && projectQueMap.get(null).size()>0) [i.e. NOT: if(projectAvaliableQueMap.containskey(null) && projectAvaliableQueMap.get(null).size()>0)]",
+   "for(Lead l : LdList)",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 157,
+  "method": "SiteVisitAssignment",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "user u = new user()",
+  "conditions": [
+   "for(string prj : projectinterested)",
+   "if(projectAvaliableQueMap.containskey(prj) && projectAvaliableQueMap.get(prj).size()>0)",
+   "for(Site_Visit__c l : projectLeadMap.get(prj))",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 158,
+  "method": "SiteVisitAssignment",
+  "var": "u",
+  "field": "Id",
+  "op": "=",
+  "statement": "u.Id = projectQue[counter].user__c",
+  "conditions": [
+   "for(string prj : projectinterested)",
+   "if(projectAvaliableQueMap.containskey(prj) && projectAvaliableQueMap.get(prj).size()>0)",
+   "for(Site_Visit__c l : projectLeadMap.get(prj))",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 159,
+  "method": "SiteVisitAssignment",
+  "var": "u",
+  "field": "LastSVAssignmentTime__c",
+  "op": "=",
+  "statement": "u.LastSVAssignmentTime__c = system.now().getTime()",
+  "conditions": [
+   "for(string prj : projectinterested)",
+   "if(projectAvaliableQueMap.containskey(prj) && projectAvaliableQueMap.get(prj).size()>0)",
+   "for(Site_Visit__c l : projectLeadMap.get(prj))",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 180,
+  "method": "SiteVisitAssignment",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "user u = new user()",
+  "conditions": [
+   "for(string prj : projectinterested)",
+   "else if(projectQueMap.containsKey(prj) && projectQueMap.get(prj).size()>0) [i.e. NOT: if(projectAvaliableQueMap.containskey(prj) && projectAvaliableQueMap.get(prj).size()>0)]",
+   "for(Site_Visit__c l : projectLeadMap.get(prj))",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 181,
+  "method": "SiteVisitAssignment",
+  "var": "u",
+  "field": "Id",
+  "op": "=",
+  "statement": "u.Id = projectQue[counter].user__c",
+  "conditions": [
+   "for(string prj : projectinterested)",
+   "else if(projectQueMap.containsKey(prj) && projectQueMap.get(prj).size()>0) [i.e. NOT: if(projectAvaliableQueMap.containskey(prj) && projectAvaliableQueMap.get(prj).size()>0)]",
+   "for(Site_Visit__c l : projectLeadMap.get(prj))",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 182,
+  "method": "SiteVisitAssignment",
+  "var": "u",
+  "field": "LastSVAssignmentTime__c",
+  "op": "=",
+  "statement": "u.LastSVAssignmentTime__c = system.now().getTime()",
+  "conditions": [
+   "for(string prj : projectinterested)",
+   "else if(projectQueMap.containsKey(prj) && projectQueMap.get(prj).size()>0) [i.e. NOT: if(projectAvaliableQueMap.containskey(prj) && projectAvaliableQueMap.get(prj).size()>0)]",
+   "for(Site_Visit__c l : projectLeadMap.get(prj))",
+   "if(projectQue!=null && queueSize > 0 && projectQue[counter] != null && projectQue[counter].user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 403,
+  "method": "assignLead",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "user u = new user()",
+  "conditions": [
+   "for(String queueKey : queueLeadsMap.keySet())",
+   "for(Lead l : leadsForQueue)",
+   "if(member != null && member.user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 404,
+  "method": "assignLead",
+  "var": "u",
+  "field": "Id",
+  "op": "=",
+  "statement": "u.Id = member.user__c",
+  "conditions": [
+   "for(String queueKey : queueLeadsMap.keySet())",
+   "for(Lead l : leadsForQueue)",
+   "if(member != null && member.user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 405,
+  "method": "assignLead",
+  "var": "u",
+  "field": "LastAssignmentTime1__c",
+  "op": "=",
+  "statement": "u.LastAssignmentTime1__c = system.now().getTime()",
+  "conditions": [
+   "for(String queueKey : queueLeadsMap.keySet())",
+   "for(Lead l : leadsForQueue)",
+   "if(member != null && member.user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 502,
+  "method": "assignUnqualifiedLeads",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "user u = new user()",
+  "conditions": [
+   "for(string prj : projectinterested)",
+   "if(projectQue != null && projectQue.size() > 0)",
+   "for(Lead l : leadsForProject)",
+   "if(member != null && member.user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 503,
+  "method": "assignUnqualifiedLeads",
+  "var": "u",
+  "field": "Id",
+  "op": "=",
+  "statement": "u.Id = member.user__c",
+  "conditions": [
+   "for(string prj : projectinterested)",
+   "if(projectQue != null && projectQue.size() > 0)",
+   "for(Lead l : leadsForProject)",
+   "if(member != null && member.user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/RoundRobinHandler.cls",
+  "line": 504,
+  "method": "assignUnqualifiedLeads",
+  "var": "u",
+  "field": "Last_Unqualified_lead_Assigned_Time__c",
+  "op": "=",
+  "statement": "u.Last_Unqualified_lead_Assigned_Time__c = system.now().getTime()",
+  "conditions": [
+   "for(string prj : projectinterested)",
+   "if(projectQue != null && projectQue.size() > 0)",
+   "for(Lead l : leadsForProject)",
+   "if(member != null && member.user__c != null)"
+  ]
+ },
+ {
+  "file": "classes/SiteRegisterController.cls",
+  "line": 29,
+  "method": "registerUser",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u = new User()",
+  "conditions": []
+ },
+ {
+  "file": "classes/SiteRegisterController.cls",
+  "line": 30,
+  "method": "registerUser",
+  "var": "u",
+  "field": "Username",
+  "op": "=",
+  "statement": "u.Username = username",
+  "conditions": []
+ },
+ {
+  "file": "classes/SiteRegisterController.cls",
+  "line": 31,
+  "method": "registerUser",
+  "var": "u",
+  "field": "Email",
+  "op": "=",
+  "statement": "u.Email = email",
+  "conditions": []
+ },
+ {
+  "file": "classes/SiteRegisterController.cls",
+  "line": 32,
+  "method": "registerUser",
+  "var": "u",
+  "field": "CommunityNickname",
+  "op": "=",
+  "statement": "u.CommunityNickname = communityNickname",
+  "conditions": []
+ },
+ {
+  "file": "classes/UserActiveService.cls",
+  "line": 14,
+  "method": "updateMyStatus",
+  "var": "u",
+  "field": "Availability__c",
+  "op": "=",
+  "statement": "u.Availability__c = isOnline",
+  "conditions": []
+ },
+ {
+  "file": "classes/UserAvailabilityApex.cls",
+  "line": 9,
+  "method": "updateAvailability",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u = new User( Id = userId, Availability__c = availability )",
+  "conditions": []
+ },
+ {
+  "file": "classes/UserAvailabilityApex.cls",
+  "line": 142,
+  "method": "updateWorking",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u = new User( Id = userId, is_working__c = working )",
+  "conditions": []
+ },
+ {
+  "file": "classes/UserLoginTriggerClass.cls",
+  "line": 7,
+  "method": "executeAction",
+  "var": "userId",
+  "field": "Availability__c",
+  "op": "=",
+  "statement": "userId.Availability__c = true",
+  "conditions": [
+   "for (User userId : userList)"
+  ]
+ },
+ {
+  "file": "classes/UserLoginTriggerClass.cls",
+  "line": 8,
+  "method": "executeAction",
+  "var": "userId",
+  "field": "Is_Working__c",
+  "op": "=",
+  "statement": "userId.Is_Working__c = true",
+  "conditions": [
+   "for (User userId : userList)"
+  ]
+ },
+ {
+  "file": "classes/UserStatusServicee.cls",
+  "line": 13,
+  "method": "updateMyStatus",
+  "var": "u",
+  "field": "Online_Status__c",
+  "op": "=",
+  "statement": "u.Online_Status__c = isOnline",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 41,
+  "method": "clickToCallNumber",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone = u.phone.replace('+91','')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 42,
+  "method": "clickToCallNumber",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone = u.phone.replace('+','')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 43,
+  "method": "clickToCallNumber",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone= u.phone.replaceAll('\\\\(', '')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 44,
+  "method": "clickToCallNumber",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone= u.phone.replaceAll('\\\\)', '')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 45,
+  "method": "clickToCallNumber",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone= u.phone.replaceAll(' ', '')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 149,
+  "method": "clickToCall",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone = u.phone.replace('+91','')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 150,
+  "method": "clickToCall",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone = u.phone.replace('+','')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 151,
+  "method": "clickToCall",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone= u.phone.replaceAll('\\\\(', '')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 152,
+  "method": "clickToCall",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone= u.phone.replaceAll('\\\\)', '')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 153,
+  "method": "clickToCall",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone= u.phone.replaceAll(' ', '')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 334,
+  "method": "clickToCallLMC",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone = u.phone.replace('+91','')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 335,
+  "method": "clickToCallLMC",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone = u.phone.replace('+','')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 336,
+  "method": "clickToCallLMC",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone= u.phone.replaceAll('\\\\(', '')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 337,
+  "method": "clickToCallLMC",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone= u.phone.replaceAll('\\\\)', '')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 338,
+  "method": "clickToCallLMC",
+  "var": "u",
+  "field": "phone",
+  "op": "=",
+  "statement": "u.phone= u.phone.replaceAll(' ', '')",
+  "conditions": []
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 597,
+  "method": "callConnecting",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u = new user()",
+  "conditions": [
+   "try",
+   "if(!mcubeObjectList.isEmpty())",
+   "if(!checkList.isEmpty() && gsList[0].PreSale_Lead_ReAssignment__c == True)",
+   "if(projectAvaliableQueMap.containsKey(checkList[0].Allocated_Project__c))"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 598,
+  "method": "callConnecting",
+  "var": "u",
+  "field": "Id",
+  "op": "=",
+  "statement": "u.Id = nextMember.User__c",
+  "conditions": [
+   "try",
+   "if(!mcubeObjectList.isEmpty())",
+   "if(!checkList.isEmpty() && gsList[0].PreSale_Lead_ReAssignment__c == True)",
+   "if(projectAvaliableQueMap.containsKey(checkList[0].Allocated_Project__c))"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 599,
+  "method": "callConnecting",
+  "var": "u",
+  "field": "LastAssignmentTime1__c",
+  "op": "=",
+  "statement": "u.LastAssignmentTime1__c = system.now().getTime()",
+  "conditions": [
+   "try",
+   "if(!mcubeObjectList.isEmpty())",
+   "if(!checkList.isEmpty() && gsList[0].PreSale_Lead_ReAssignment__c == True)",
+   "if(projectAvaliableQueMap.containsKey(checkList[0].Allocated_Project__c))"
+  ]
+ },
+ {
+  "file": "classes/mCubeController.cls",
+  "line": 759,
+  "method": "inboundCall",
+  "var": "new User",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "User u=new User()",
+  "conditions": [
+   "if(mcubeObjectList.size() > 0)",
+   "if(data != null)"
+  ]
+ }
+]

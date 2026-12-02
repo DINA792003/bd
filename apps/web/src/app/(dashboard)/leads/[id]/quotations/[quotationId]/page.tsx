@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Download, Eye, FileText, Loader2, MapPinned, Printer } from "lucide-react";
-import { quotationDueLabel, quotationPropertyFields, quotationScheduleAmounts } from "@dct-crm/shared";
+import { quotationDueLabel, quotationPaymentPlanTotal, quotationPropertyFields, quotationScheduleAmounts } from "@dct-crm/shared";
 import { quotationApi } from "@/lib/api";
 import { useAuth } from "@/contexts/auth-context";
 import { Badge } from "@/components/ui/badge";
@@ -224,6 +224,10 @@ export default function QuotationRecordPage() {
                       <p className="mt-0.5 text-sm font-medium">{field.value}</p>
                     </div>
                   ))}
+                  <div className="rounded-md border bg-slate-50 px-3 py-2">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Corpus Fund Amount</p>
+                    <p className="mt-0.5 text-sm font-medium">{quotation.corpusFundAmount == null ? "—" : formatRate(quotation.corpusFundAmount)}</p>
+                  </div>
                 </div>
               </CardContent>
             </Card>
@@ -238,13 +242,15 @@ export default function QuotationRecordPage() {
                   <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-3 bg-slate-50 px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                     <span>Milestone</span><span>Due</span><span className="text-right">Amount</span>
                   </div>
+                  {quotation.paymentPlan?.calculationMode === "VILLA_COST_V1" && <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-3 border-t px-3 py-2 text-sm"><span>Token Advance</span><span>At the time of booking</span><span className="text-right">{formatRate(quotation.paymentPlan.bookingAdvanceAmount ?? 0)}</span></div>}
                   {quotation.paymentPlan?.installments.length ? quotation.paymentPlan.installments.map((installment, index) => (
                     <div key={`${installment.milestone}-${index}`} className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-3 border-t px-3 py-2 text-sm">
-                      <span className="min-w-0">{installment.milestone} ({installment.percentage}%)</span>
+                      <span className="min-w-0">{installment.milestone}{installment.kind === "CORPUS_FUND" ? "" : ` (${installment.percentage}%)`}{quotation.paymentPlan.calculationMode === "VILLA_COST_V1" && <span className="block text-xs text-slate-500">Amount: {formatRate(installment.amountBeforeGst ?? 0)} · GST: {formatRate(installment.gstAmount ?? 0)}</span>}</span>
                       <span className="text-muted-foreground">{quotationDueLabel(installment)}</span>
-                      <span className="text-right font-medium tabular-nums">{formatCurrency(installmentAmounts[index] || 0)}</span>
+                      <span className="text-right font-medium tabular-nums">{formatRate(quotation.paymentPlan.calculationMode === "VILLA_COST_V1" ? installment.stageDue ?? 0 : installmentAmounts[index] || 0)}</span>
                     </div>
                   )) : <p className="border-t px-3 py-3 text-sm text-muted-foreground">No payment schedule was recorded.</p>}
+                  {quotation.paymentPlan?.calculationMode === "VILLA_COST_V1" && <p className="border-t px-3 py-2 text-right text-sm font-semibold">Total Payment Plan Amount: {formatRate(quotationPaymentPlanTotal(quotation.totalPrice, quotation.paymentPlan))}</p>}
                 </div>
               </CardContent>
             </Card>
@@ -281,7 +287,7 @@ export default function QuotationRecordPage() {
               ) : (
                 <div className="flex justify-between gap-3"><span>Taxes</span><span className="tabular-nums">{formatCurrency(0)}</span></div>
               )}
-              <div className="flex justify-between gap-3 rounded-md bg-slate-900 px-3 py-2.5 font-semibold text-white"><span>Final payable amount</span><span className="tabular-nums">{formatCurrency(quotation.totalPrice)}</span></div>
+              <div className="flex justify-between gap-3 rounded-md bg-slate-900 px-3 py-2.5 font-semibold text-white"><span>{quotation.paymentPlan?.calculationMode === "VILLA_COST_V1" && quotation.corpusFundAmount ? "Villa amount including GST (excludes Corpus Fund)" : "Final payable amount"}</span><span className="tabular-nums">{formatCurrency(quotation.totalPrice)}</span></div>
               {quotation.booking ? (
                 <p className="pt-1 font-medium text-emerald-700">Booking {quotation.booking.bookingNumber} saved; this unit is reserved.</p>
               ) : canCreateBooking ? (

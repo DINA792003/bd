@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PageLayoutSections } from "./dynamic-detail";
 import { AssignedLayoutDetail } from "./assigned-layout-detail";
@@ -72,6 +72,37 @@ describe("PageLayoutSections", () => {
     expect(screen.queryByText("secret")).not.toBeInTheDocument();
     expect(screen.getByText("Unit Number").compareDocumentPosition(screen.getByText("Status")))
       .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it("edits visible custom fields from the configured edit layout", () => {
+    const onFieldChange = vi.fn();
+
+    render(
+      <PageLayoutSections
+        fields={[
+          { id: "booking-advance", name: "Booking_Advance__c", label: "Booking Advance", fieldType: "currency", visible: true, editable: true, isCustomField: true },
+          { id: "unit-number", name: "Unit_Number__c", label: "Unit Number", fieldType: "text", visible: true, editable: true, isCustomField: false },
+        ]}
+        layout={{
+          name: "Unit",
+          sections: [{
+            name: "Pricing",
+            fields: ["Booking_Advance__c", "Unit_Number__c"],
+            showOnEdit: true,
+            showOnDetail: true,
+          }],
+        }}
+        record={{ Booking_Advance__c: 10000, Unit_Number__c: "U-0001" }}
+        editing
+        customFieldsOnly
+        onFieldChange={onFieldChange}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Booking Advance"), { target: { value: "25000" } });
+
+    expect(onFieldChange).toHaveBeenCalledWith("Booking_Advance__c", 25000);
+    expect(screen.queryByLabelText("Unit Number")).not.toBeInTheDocument();
   });
 
   it.each([

@@ -144,6 +144,7 @@ const FIELDS: Record<ListModule, FieldDef[]> = {
       { value: 'AVAILABLE', label: 'Available' },
       { value: 'RESERVED', label: 'Reserved' },
       { value: 'BOOKED', label: 'Booked' },
+      { value: 'REGISTERED', label: 'Registered' },
       { value: 'HOLD', label: 'On Hold' },
       { value: 'SOLD', label: 'Sold' },
       { value: 'BLOCKED', label: 'Blocked' },

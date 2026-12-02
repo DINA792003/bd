@@ -1,10 +1,14 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { userRoutes as usersRouter } from './users';
 
 const database = vi.hoisted(() => ({
   userFindFirst: vi.fn(),
   userFindUnique: vi.fn(),
+  userCreate: vi.fn(),
+  userCount: vi.fn(),
+  lockTenant: vi.fn(),
   userUpdate: vi.fn(),
   userDelete: vi.fn(),
   userRoleDeleteMany: vi.fn(),
@@ -23,6 +27,8 @@ vi.mock('@dct-crm/db', () => ({
     user: {
       findFirst: database.userFindFirst,
       findUnique: database.userFindUnique,
+      create: database.userCreate,
+      count: database.userCount,
       update: database.userUpdate,
       delete: database.userDelete,
     },
@@ -69,7 +75,6 @@ vi.mock('../services/userPresence', () => ({
   rejectManagedUserFields: vi.fn(),
 }));
 
-import { userRoutes as usersRouter } from './users';
 
 const servers: Server[] = [];
 
@@ -128,6 +133,9 @@ beforeEach(() => {
     roleId: 'role-old',
   });
   database.tenantFindUnique.mockResolvedValue({ country: 'US' });
+  database.userCreate.mockResolvedValue({ id: 'new-user', email: 'new@example.com' });
+  database.userCount.mockResolvedValue(0);
+  database.lockTenant.mockResolvedValue([{ id: 'tenant-1' }]);
   database.userUpdate.mockImplementation(async ({ data }: any) => ({
     id: 'user-1',
     email: data.email || 'old@example.com',
@@ -163,6 +171,38 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve, reject) => {
     server.close((error) => error ? reject(error) : resolve());
   })));
+});
+
+describe('POST /users', () => {
+  it('creates a User through the capacity-locked workflow', async () => {
+    database.userFindFirst.mockResolvedValue(null);
+    database.tenantFindUnique.mockResolvedValue({ country: 'US', maxTotalUsers: 10, maxAdminUsers: 2 });
+    database.transaction.mockImplementation((callback: (tx: unknown) => Promise<unknown>) => callback({
+      $queryRaw: database.lockTenant,
+      tenant: { findUnique: database.tenantFindUnique },
+      user: { count: database.userCount, create: database.userCreate },
+    }));
+    const app = express();
+    app.use(express.json());
+    app.use('/users', usersRouter);
+    const server = app.listen(0);
+    servers.push(server);
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+    const response = await fetch(`http://127.0.0.1:${address.port}/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'new@example.com', firstName: 'New', phone: '+14155550123' }),
+    });
+    expect(response.status).toBe(201);
+    expect(database.lockTenant).toHaveBeenCalled();
+    expect(database.userCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ tenantId: 'tenant-1', email: 'new@example.com' }),
+    }));
+    expect(database.auditLogCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ objectType: 'User', objectId: 'new-user' }),
+    }));
+  });
 });
 
 describe('PUT /users/:id email changes', () => {

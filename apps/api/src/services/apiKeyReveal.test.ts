@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { issueDefaultApiKey, revealSetupCompanyApiKey, rotateCompanyApiKey } from './apiKeys';
 
 const database = vi.hoisted(() => ({
   apiKeyFindFirst: vi.fn(),
@@ -24,7 +25,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { issueDefaultApiKey, revealSetupCompanyApiKey, rotateCompanyApiKey } from './apiKeys';
 
 beforeEach(() => {
   vi.clearAllMocks();

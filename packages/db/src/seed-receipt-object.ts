@@ -16,11 +16,12 @@ const RECEIPT_FIELDS: ReceiptField[] = [
   { name: 'id', label: 'Receipt Record Id', fieldType: 'text', section: 'Receipt Details', required: true, unique: true },
   { name: 'receiptNumber', label: 'Receipt Number', fieldType: 'text', section: 'Receipt Details', required: true, unique: true },
   { name: 'kind', label: 'Receipt Type', fieldType: 'picklist', section: 'Receipt Details', defaultValue: 'MIS_SUBMISSION', options: ['MIS_SUBMISSION', 'CRM_PAYMENT'] },
+  { name: 'purpose', label: 'Receipt Purpose', fieldType: 'picklist', section: 'Receipt Details', defaultValue: 'GENERAL', options: ['GENERAL', 'BOOKING_ADVANCE'] },
   { name: 'receiptDate', label: 'Receipt Date', fieldType: 'dateTime', section: 'Receipt Details', required: true },
   { name: 'receivedFrom', label: 'Received From', fieldType: 'text', section: 'Receipt Details', required: true },
   { name: 'amount', label: 'Amount', fieldType: 'currency', section: 'Receipt Details', required: true },
   { name: 'installmentIndex', label: 'Installment Sequence', fieldType: 'integer', section: 'Receipt Details' },
-  { name: 'paymentMode', label: 'Payment Mode', fieldType: 'text', section: 'Receipt Details', required: true },
+  { name: 'paymentMode', label: 'Payment Mode', fieldType: 'picklist', section: 'Receipt Details', required: true, defaultValue: 'Bank Transfer', options: ['Cash', 'Cheque', 'Bank Transfer', 'UPI', 'Card', 'Other'] },
   { name: 'transactionId', label: 'Transaction Id', fieldType: 'text', section: 'Receipt Details', unique: true },
   { name: 'receivedDate', label: 'Received Date', fieldType: 'dateTime', section: 'Receipt Details', required: true },
   { name: 'tenantId', label: 'Tenant Id', fieldType: 'text', section: 'Related Records', required: true },
@@ -94,6 +95,7 @@ async function main() {
         isActive: true,
         isCustomField: false,
         isStandardField: true,
+        isNativeField: true,
         searchable: true,
         sortable: true,
         filterable: true,
@@ -102,6 +104,15 @@ async function main() {
         updatedBy: admin.id,
       })),
       skipDuplicates: true,
+    });
+    await prisma.fieldDefinition.updateMany({
+      where: { tenantId: tenant.id, objectId: object.id, name: { in: RECEIPT_FIELDS.map(({ name }) => name) } },
+      data: { isCustomField: false, isStandardField: true, isNativeField: true },
+    });
+
+    await prisma.fieldDefinition.updateMany({
+      where: { tenantId: tenant.id, objectId: object.id, name: 'paymentMode' },
+      data: { fieldType: 'picklist', defaultValue: 'Bank Transfer' },
     });
 
     for (const field of RECEIPT_FIELDS.filter((item) => item.options)) {

@@ -1,4 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  allowHeartbeat,
+  deriveLoggedIn,
+  endAllUserSessions,
+  endSessionBySecret,
+  hashSessionSecret,
+  markSessionStale,
+  openUserSession,
+  reducePresence,
+  rejectManagedUserFields,
+  resetPresenceGuards,
+  sweepIdleSessions,
+  sessionIsAccepted,
+  touchUserSession,
+  validatePresenceSettings,
+} from './userPresence';
 
 type SessionRow = {
   id: string;
@@ -116,22 +132,6 @@ vi.mock('@dct-crm/db', () => {
   };
 });
 
-import {
-  allowHeartbeat,
-  deriveLoggedIn,
-  endAllUserSessions,
-  endSessionBySecret,
-  hashSessionSecret,
-  markSessionStale,
-  openUserSession,
-  reducePresence,
-  rejectManagedUserFields,
-  resetPresenceGuards,
-  sweepIdleSessions,
-  sessionIsAccepted,
-  touchUserSession,
-  validatePresenceSettings,
-} from './userPresence';
 
 const req = { get: () => 'Mozilla/5.0 Chrome', headers: {}, socket: { remoteAddress: '203.0.113.10' } } as never;
 

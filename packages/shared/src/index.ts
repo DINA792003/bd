@@ -1,4 +1,6 @@
 import { z } from 'zod';
+export { canConfigureNativeField, canConfigureNativePicklist } from './native-field-configuration';
+export type { ApprovedQuotationUnitFields } from './approved-quotation-pricing';
 
 export const PHONE_DUPLICATE_ERROR = 'Phone number already exists for another lead.';
 export const DEFAULT_CRM_TIMEZONE = 'Asia/Kolkata';
@@ -261,17 +263,65 @@ export function calculateQuotationPricing(input: QuotationPricingInput) {
   };
 }
 
-export function quotationScheduleAmounts(totalPrice: number, percentages: number[]): number[] {
+export function quotationScheduleAmounts(totalPrice: number, percentages: number[], reconcileRounding = true): number[] {
   const amounts = percentages.map((percentage) => Math.round((totalPrice * percentage) / 100 * 100) / 100);
   const allocated = Math.round(amounts.reduce((sum, amount) => sum + amount, 0) * 100) / 100;
   const remainder = Math.round((totalPrice - allocated) * 100) / 100;
-  if (amounts.length > 0) {
+  if (reconcileRounding && amounts.length > 0) {
     amounts[amounts.length - 1] = Math.round((amounts[amounts.length - 1] + remainder) * 100) / 100;
   }
   return amounts;
 }
 
-export function quotationDueLabel(installment: { dueDays?: number | null; dueMonths?: number | null }): string {
+export function quotationScheduleBreakdown(amountBeforeGst: number, gstAmount: number, percentages: number[], reconcileRounding = true) {
+  const amounts = quotationScheduleAmounts(amountBeforeGst, percentages, reconcileRounding);
+  const stageDues = quotationScheduleAmounts(amountBeforeGst + gstAmount, percentages, reconcileRounding);
+  return amounts.map((amount, index) => {
+    const stageDue = stageDues[index] ?? 0;
+    return {
+      amount,
+      gstAmount: Math.round((stageDue - amount) * 100) / 100,
+      stageDue,
+    };
+  });
+}
+
+export function villaPaymentSchedule(
+  villaAmount: number,
+  gstAmount: number,
+  gstPercent: number,
+  bookingAdvance: number,
+  percentages: number[],
+  reconcileRounding = true,
+) {
+  const round = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
+  const amounts = quotationScheduleAmounts(villaAmount, percentages, reconcileRounding);
+  const taxes = amounts.map((amount) => round(amount * gstPercent / 100));
+  if (reconcileRounding && taxes.length) {
+    const difference = round(gstAmount - taxes.reduce((sum, amount) => sum + amount, 0));
+    taxes[taxes.length - 1] = round(taxes[taxes.length - 1] + difference);
+  }
+  return amounts.map((originalAmount, index) => {
+    const amount = round(originalAmount - (index === 0 ? bookingAdvance : 0));
+    return { originalAmount, amount, gstAmount: taxes[index], stageDue: round(amount + taxes[index]) };
+  });
+}
+
+export function quotationPaymentPlanTotal(totalPrice: number, paymentPlan: unknown): number {
+  if (!paymentPlan || typeof paymentPlan !== 'object' || Array.isArray(paymentPlan)) return totalPrice;
+  const plan = paymentPlan as Record<string, unknown>;
+  if (plan.calculationMode !== 'VILLA_COST_V1') return totalPrice;
+  if (typeof plan.totalPaymentPlanAmount !== 'number' || !Number.isFinite(plan.totalPaymentPlanAmount) || plan.totalPaymentPlanAmount < 0) {
+    throw new Error('Invalid Villa payment plan total');
+  }
+  return plan.totalPaymentPlanAmount;
+}
+
+export function quotationDueLabel(installment: { dueDays?: number | null; dueMonths?: number | null; dueText?: string | null; kind?: string }): string {
+  if (installment.dueText?.trim()) return installment.dueText.trim();
+  if (installment.kind === 'CORPUS_FUND' && installment.dueDays == null && installment.dueMonths == null) {
+    return 'No due date';
+  }
   if (installment.dueDays != null && Number.isFinite(installment.dueDays)) {
     const days = installment.dueDays;
     if (days === 0) return 'Due after 0 days';
@@ -743,6 +793,8 @@ export const activitySchema = z.object({
   leadId: z.string().min(1).nullable().optional(),
   customerId: z.string().min(1).nullable().optional(),
   siteVisitId: z.string().min(1).nullable().optional(),
+  projectId: z.string().min(1).nullable().optional(),
+  unitId: z.string().min(1).nullable().optional(),
   opportunityId: z.string().min(1).nullable().optional(),
   bookingId: z.string().min(1).nullable().optional(),
   startAt: z.string().datetime({ offset: true }).nullable().optional(),
@@ -803,3 +855,4 @@ export * from './quote-unit-facets';
 export * from './list-view-logic';
 export * from './page-layout';
 export * from './payment-plan';
+export * from './villa-quotation';

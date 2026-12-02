@@ -2,6 +2,8 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import leadStatusesRouter from './lead-statuses';
+import { getLeadStatusSettings } from '../../services/leadStatusSettings';
 
 const database = vi.hoisted(() => ({
   settingCreateMany: vi.fn(),
@@ -37,8 +39,6 @@ vi.mock('../../middleware/permissions', () => ({
   requirePermission: () => (_req: Request, _res: ExpressResponse, next: NextFunction) => next(),
 }));
 
-import leadStatusesRouter from './lead-statuses';
-import { getLeadStatusSettings } from '../../services/leadStatusSettings';
 
 const servers: Server[] = [];
 

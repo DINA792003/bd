@@ -1,4 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  canAccessFollowUpRecord,
+  followUpAccessWhere,
+  followUpOwnerClause,
+  followUpReportShowMe,
+  followUpWriteAccessWhere,
+} from './followUpAccess';
+import { getScopeClause } from './recordAccess';
 
 const database = vi.hoisted(() => ({
   userRoleFindMany: vi.fn(),
@@ -24,14 +32,6 @@ vi.mock('./effectivePermissions', () => ({
     hasPermissionIn: vi.fn().mockReturnValue(false),
   },
 }));
-import {
-  canAccessFollowUpRecord,
-  followUpAccessWhere,
-  followUpOwnerClause,
-  followUpReportShowMe,
-  followUpWriteAccessWhere,
-} from './followUpAccess';
-import { getScopeClause } from './recordAccess';
 
 const owner = { id: 'user-a', tenantId: 'tenant-a', isAdmin: false, isSuperAdmin: false };
 const admin = { id: 'admin-a', tenantId: 'tenant-a', isAdmin: true, isSuperAdmin: false };

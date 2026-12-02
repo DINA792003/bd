@@ -1,6 +1,9 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { leadRoutes as leadsRouter, updateLeadRecord } from './leads';
+import { EffectivePermissionService } from '../services/effectivePermissions';
+import type { AuthRequest } from '../middleware/auth';
 
 const database = vi.hoisted(() => ({
   leadCreate: vi.fn(),
@@ -9,6 +12,11 @@ const database = vi.hoisted(() => ({
   leadFindMany: vi.fn(),
   leadCount: vi.fn(),
   leadFindUnique: vi.fn(),
+  bookingFindFirst: vi.fn(),
+  bookingUpdateMany: vi.fn(),
+  followUpFindMany: vi.fn(),
+  followUpUpdateMany: vi.fn(),
+  moveLeadToBookedBucket: vi.fn(),
   followUpFindFirst: vi.fn(),
   projectFindFirst: vi.fn(),
   objectDefinitionFindFirst: vi.fn(),
@@ -55,7 +63,11 @@ vi.mock('@dct-crm/db', () => ({
       count: database.leadCount,
       findUnique: database.leadFindUnique,
     },
-    followUp: { findFirst: database.followUpFindFirst },
+    followUp: {
+      findFirst: database.followUpFindFirst,
+      findMany: database.followUpFindMany,
+      updateMany: database.followUpUpdateMany,
+    },
     objectDefinition: {
       findFirst: database.objectDefinitionFindFirst,
       create: database.objectDefinitionCreate,
@@ -143,6 +155,13 @@ vi.mock('../services/recordAccess', () => ({
     return { ownerId: { in: scope.type === 'OWNER' ? [scope.userId] : scope.userIds } };
   }),
 }));
+vi.mock('../services/bookedBucket', () => ({
+  moveLeadToBookedBucket: database.moveLeadToBookedBucket,
+}));
+
+vi.mock('../services/salesforceUserRules', () => ({
+  recalculateFilesAllottedForBooking: vi.fn(async () => 0),
+}));
 
 vi.mock('../services/leadWorkflowExtras', () => ({
   getNextSiteVisitNumber: vi.fn(),
@@ -195,8 +214,6 @@ vi.mock('../services/effectivePermissions', async (importOriginal) => {
   };
 });
 
-import { leadRoutes as leadsRouter } from './leads';
-import { EffectivePermissionService } from '../services/effectivePermissions';
 
 const servers: Server[] = [];
 
@@ -312,6 +329,8 @@ beforeEach(() => {
   });
   database.projectFindFirst.mockResolvedValue(null);
   database.followUpFindFirst.mockResolvedValue(null);
+  database.followUpFindMany.mockResolvedValue([]);
+  database.followUpUpdateMany.mockResolvedValue({ count: 1 });
   database.objectDefinitionFindFirst.mockResolvedValue(null);
   database.objectDefinitionCreate.mockResolvedValue({ id: 'lead-object-a' });
   database.fieldDefinitionFindMany.mockResolvedValue([]);
@@ -341,6 +360,9 @@ beforeEach(() => {
   });
   database.leadFindMany.mockResolvedValue([]);
   database.leadCount.mockResolvedValue(1);
+  database.bookingFindFirst.mockResolvedValue(null);
+  database.bookingUpdateMany.mockResolvedValue({ count: 1 });
+  database.moveLeadToBookedBucket.mockResolvedValue({ moved: false, owner: null, usedFallback: false });
   rrQueue.assignLeadInTransaction.mockResolvedValue({ assignedUserId: 'svc-member-a' });
   rrQueue.assignSiteVisitToSVCInTransaction.mockResolvedValue({ assignedUserId: 'svc-member-a' });
   database.transaction.mockImplementation((callback: (tx: unknown) => Promise<unknown>) =>
@@ -352,6 +374,15 @@ beforeEach(() => {
         findMany: database.leadFindMany,
         findUnique: database.leadFindUnique,
         findUniqueOrThrow: database.leadFindUnique,
+      },
+      booking: {
+        findFirst: database.bookingFindFirst,
+        findUnique: vi.fn(async () => ({ ownerId: 'previous-booking-owner' })),
+        updateMany: database.bookingUpdateMany,
+      },
+      followUp: {
+        findMany: database.followUpFindMany,
+        updateMany: database.followUpUpdateMany,
       },
       objectDefinition: {
         findFirst: database.objectDefinitionFindFirst,
@@ -809,6 +840,106 @@ describe('POST /api/leads/:id/push-to-svc request validation', () => {
 });
 
 describe('PUT /api/leads/:id owner protection', () => {
+  it('keeps bulk updates in the selected tenant for super administrators', async () => {
+    database.leadFindFirst.mockResolvedValueOnce(null);
+    const req = {
+      user: { id: 'admin-a', isSuperAdmin: true },
+      tenantId: 'tenant-a',
+      query: {},
+    } as AuthRequest;
+    const result = await updateLeadRecord(req, 'other-tenant-lead', { firstName: 'New' }, 'tenant-a');
+    expect(result.status).toBe(404);
+    expect(database.leadFindFirst).toHaveBeenCalledWith({ where: { id: 'other-tenant-lead', tenantId: 'tenant-a' } });
+    expect(database.leadUpdate).not.toHaveBeenCalled();
+  });
+
+  it('clears editable text fields through the Lead workflow', async () => {
+    const lead = { id: 'lead-a', tenantId: 'tenant-a', ownerId: 'svc-a', status: 'PROSPECT', firstName: 'Old' };
+    database.leadFindFirst.mockResolvedValueOnce(lead);
+    database.leadUpdate.mockResolvedValueOnce({ ...lead, firstName: null });
+    const response = await updateLead({ firstName: '' });
+    expect(response.status).toBe(200);
+    expect(database.leadUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ firstName: null }) }));
+    expect(database.auditLogCreate).toHaveBeenCalled();
+  });
+
+  it('assigns the round-robin CRM owner to the booking and the Booked Bucket owner to the lead', async () => {
+    const lead = {
+      id: 'lead-a',
+      tenantId: 'tenant-a',
+      ownerId: 'sales-a',
+      status: 'PROSPECT',
+      projectId: 'project-a',
+      source: 'WEBSITE',
+    };
+    database.leadFindFirst
+      .mockResolvedValueOnce(lead)
+      .mockResolvedValueOnce({
+        ...lead,
+        status: 'BOOKED',
+        ownerId: 'booked-user-a',
+        owner: { id: 'booked-user-a', firstName: 'Booked', lastName: 'User' },
+      });
+    database.bookingFindFirst.mockResolvedValueOnce({ id: 'booking-a', projectId: 'project-a' });
+    rrQueue.assignLeadInTransaction.mockResolvedValueOnce({
+      assignedUserId: 'crm-round-robin-a',
+      queueId: 'crm-queue-a',
+    });
+    database.moveLeadToBookedBucket.mockResolvedValueOnce({
+      moved: true,
+      owner: { id: 'booked-user-a', firstName: 'Booked', lastName: 'User' },
+      usedFallback: false,
+    });
+    database.leadUpdate.mockResolvedValueOnce({
+      ...lead,
+      ownerId: 'crm-round-robin-a',
+      status: 'BOOKED',
+    });
+
+    const response = await updateLead({ status: 'BOOKED' });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      data: {
+        status: 'BOOKED',
+        ownerId: 'booked-user-a',
+        bookedBucketAssignment: { moved: true },
+      },
+    });
+    expect(rrQueue.assignLeadInTransaction).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: 'tenant-a',
+        leadId: 'lead-a',
+        projectId: 'project-a',
+        userType: 'CRM',
+        leadStatus: 'BOOKED',
+      }),
+    );
+    expect(database.bookingUpdateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'booking-a',
+        tenantId: 'tenant-a',
+        status: { in: ['RESERVED', 'BOOKED', 'CONFIRMED'] },
+      },
+      data: { ownerId: 'crm-round-robin-a' },
+    });
+    expect(database.leadUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        ownerId: 'crm-round-robin-a',
+        status: 'BOOKED',
+        rrQueueId: 'crm-queue-a',
+      }),
+    }));
+    expect(database.moveLeadToBookedBucket).toHaveBeenCalledWith(
+      'lead-a',
+      'api',
+      expect.any(Object),
+      'svc-a',
+    );
+  });
+
   it('keeps the existing Pre Sales owner when moving New to Incoming', async () => {
     const lead = { id: 'lead-a', tenantId: 'tenant-a', ownerId: 'presales-a', status: 'NEW', projectId: 'project-a', source: 'WEBSITE' };
     database.leadFindFirst

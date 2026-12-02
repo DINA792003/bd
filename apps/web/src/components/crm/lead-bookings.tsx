@@ -95,11 +95,11 @@ const personName = (person?: { firstName?: string | null; lastName?: string | nu
   [person?.firstName, person?.lastName].filter(Boolean).join(" ") || "—";
 
 const bookingOwnerName = (booking: BookingRecord) =>
-  personName(booking.lead?.bookedBy) !== "—"
-    ? personName(booking.lead?.bookedBy)
-    : personName(booking.owner) !== "—"
-      ? personName(booking.owner)
-      : personName(booking.lead?.owner);
+  personName(booking.owner) !== "—"
+    ? personName(booking.owner)
+    : personName(booking.lead?.owner) !== "—"
+      ? personName(booking.lead?.owner)
+      : personName(booking.lead?.bookedBy);
 
 function DetailField({ label, value }: { label: string; value: unknown }) {
   return (

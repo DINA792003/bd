@@ -2,6 +2,8 @@ import express from 'express';
 import type { Server } from 'http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'crypto';
+import { authenticate, generateToken } from './auth';
+import { resetPresenceGuards } from '../services/userPresence';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'session-gate-test-secret';
 
@@ -39,8 +41,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { authenticate, generateToken } from './auth';
-import { resetPresenceGuards } from '../services/userPresence';
 
 const servers: Server[] = [];
 

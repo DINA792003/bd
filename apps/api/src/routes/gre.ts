@@ -21,6 +21,8 @@ import {
 } from '../services/leadDuplicateDetection';
 import { appendLeadProcessNote } from '../services/leadNotes';
 import { getTenantTimezone } from '../services/tenantTimezone';
+import { applySalesforceRuleWrites, siteVisitCreatedRuleWrites, siteVisitStatusRuleWrites } from '../services/salesforceLeadRules';
+import { applySalesforceSiteVisitRuleWrites, siteVisitStatusFieldRuleWrites } from '../services/salesforceSiteVisitRules';
 
 const router = Router();
 const publicRouter = Router();
@@ -984,6 +986,28 @@ publicRouter.post('/:token/submit', async (req, res) => {
         },
         select: siteVisitSelect,
       });
+      if (scheduledVisitToComplete) {
+        await applySalesforceSiteVisitRuleWrites(tx, {
+          tenantId: context.form.tenantId,
+          siteVisitId: siteVisit.id,
+          event: 'site visit status changed to COMPLETED',
+          expectedStatus: 'COMPLETED',
+          writes: siteVisitStatusFieldRuleWrites('COMPLETED', siteVisitAt!),
+        });
+        await applySalesforceRuleWrites(tx, {
+          tenantId: context.form.tenantId,
+          leadId: lead.id,
+          event: 'site visit status changed to COMPLETED',
+          writes: siteVisitStatusRuleWrites('COMPLETED'),
+        });
+      } else {
+        await applySalesforceRuleWrites(tx, {
+          tenantId: context.form.tenantId,
+          leadId: lead.id,
+          event: 'site visit created',
+          writes: siteVisitCreatedRuleWrites(siteVisitAt!),
+        });
+      }
       if (existingLead && leadStatusChanged) {
         await tx.lead.update({
           where: { id: lead.id },

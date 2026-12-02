@@ -11,6 +11,7 @@ import { useAuth } from "@/contexts/auth-context";
 import { useToast } from "@/hooks/use-toast";
 
 export type ListModule = "LEAD" | "FOLLOW_UP" | "SITE_VISIT" | "BOOKING" | "PROJECT" | "UNIT" | "MIS_APPROVAL";
+const MODULES_WITH_OWNER: ReadonlySet<ListModule> = new Set(["LEAD", "FOLLOW_UP", "SITE_VISIT", "BOOKING", "UNIT"]);
 type Operator = "equals" | "not_equals" | "contains" | "not_contains" | "starts_with" | "greater_than" | "less_than" | "is_empty" | "is_not_empty" | "in" | "not_in" | "between" | "today" | "this_week" | "this_month" | "last_30_days";
 type OwnerFilter = "ALL" | "MINE" | "SELECTED";
 type FilterRule = { id?: number; field: string; operator: Operator; value?: string };
@@ -179,8 +180,11 @@ export function useListView(module: ListModule) {
     setOwnerFilter(filters?.ownerFilter || "ALL");
     setOwnerUserIds(filters?.ownerUserIds || []);
     setLeadRows((filters?.rules || []).map((rule) => ({ field: rule.field, operator: rule.operator, value: rule.value || "" })));
-    setFilterLogic(filters?.filterLogic || "");
-    setLogicOpen(Boolean(filters?.filterLogic));
+    const logic = filters?.filterLogic || (filters?.logic === "OR" && filters.rules.length > 1
+      ? filters.rules.map((_, index) => index + 1).join(" OR ")
+      : "");
+    setFilterLogic(logic);
+    setLogicOpen(Boolean(logic));
     setLogicWarning("");
   };
 
@@ -191,7 +195,7 @@ export function useListView(module: ListModule) {
     setApiTouched(false);
     setVisibility("ONLY_ME");
     setSharedUserIds([]);
-    resetLeadFilters();
+    resetLeadFilters(module === "LEAD" ? undefined : applied);
     setEditor("create");
     setOpen(false);
   };
@@ -216,13 +220,13 @@ export function useListView(module: ListModule) {
     rules: leadRows.map((row, index) => ({ id: index + 1, field: row.field, operator: row.operator, ...(row.value ? { value: row.value } : {}) })),
     filterLogic: logicOpen && filterLogic.trim() ? filterLogic.trim() : null,
   });
-  const leadError = module === "LEAD" ? leadFormError(catalog?.fields || [], ownerFilter, ownerUserIds, leadRows, logicOpen, filterLogic) : "";
+  const leadError = leadFormError(catalog?.fields || [], ownerFilter, ownerUserIds, leadRows, logicOpen, filterLogic);
 
   const saveView = async () => {
     if (leadError) return;
     setSaving(true);
     try {
-      const filters = module === "LEAD" ? leadFilters() : editor === "create" ? applied : editing?.filters;
+      const filters = leadFilters();
       const body = { module, name, apiName, visibility, sharedUserIds, filters };
       if (editor === "create") {
         const response = await listViewApi.create(body);
@@ -371,12 +375,12 @@ export function useListView(module: ListModule) {
 
   const dialog = (
     <Dialog open={editor !== null} onOpenChange={(next) => { if (!next) setEditor(null); }}>
-      <DialogContent className={module === "LEAD" ? "crm-list-view-dialog" : "max-w-lg"}>
+      <DialogContent className="crm-list-view-dialog">
         <DialogHeader className="shrink-0 pr-6">
           <DialogTitle>{editor === "edit" ? "Edit List View" : "Create List View"}</DialogTitle>
           <DialogDescription className="sr-only">Name the list view, choose who can see it, and set the filters it applies.</DialogDescription>
         </DialogHeader>
-        <div className={module === "LEAD" ? "crm-list-view-dialog-body space-y-4 pr-1" : "space-y-3"}>
+        <div className="crm-list-view-dialog-body space-y-4 pr-1">
           <label className="block text-xs font-semibold text-[#1479a8]">List View Name
             <input value={name} onChange={(event) => { setName(event.target.value); if (!apiTouched) setApiName(apiNameFrom(event.target.value)); }} className="crm-filter-control mt-1" />
           </label>
@@ -401,8 +405,9 @@ export function useListView(module: ListModule) {
               ))}
             </div>
           ) : null}
-          {module === "LEAD" && catalog ? (
+          {catalog ? (
             <LeadFilterEditor
+              module={module}
               fields={catalog.fields}
               users={catalog.users}
               ownerFilter={ownerFilter}
@@ -552,6 +557,7 @@ function newRule(fields: FieldDef[]): FilterRule {
 }
 
 function leadFormError(fields: FieldDef[], ownerFilter: OwnerFilter, ownerUserIds: string[], rows: LeadRow[], logicOpen: boolean, filterLogic: string) {
+  if (rows.length > 10) return "A list view can have up to 10 filters. Remove filters before saving.";
   if (ownerFilter === "SELECTED" && ownerUserIds.length === 0) return "Choose at least one user for Filter By Owner.";
   for (const [index, row] of rows.entries()) {
     const field = fields.find((item) => item.key === row.field);
@@ -577,9 +583,10 @@ function rowNeedsValue(operator: Operator) {
 }
 
 function LeadFilterEditor({
-  fields, users, ownerFilter, ownerUserIds, rows, logicOpen, filterLogic, logicWarning, error,
+  module, fields, users, ownerFilter, ownerUserIds, rows, logicOpen, filterLogic, logicWarning, error,
   onOwnerFilter, onOwnerUsers, onRows, onLogicOpen, onLogic, onClearWarning,
 }: {
+  module: ListModule;
   fields: FieldDef[];
   users: { id: string; name: string }[];
   ownerFilter: OwnerFilter;
@@ -611,15 +618,15 @@ function LeadFilterEditor({
   };
   return (
     <div className="space-y-4 border-t border-sky-100 pt-3">
-      <fieldset className="space-y-1 text-sm text-slate-700">
+      {MODULES_WITH_OWNER.has(module) && <fieldset className="space-y-1 text-sm text-slate-700">
         <legend className="text-xs font-semibold text-[#1479a8]">Filter By Owner</legend>
-        {([["ALL", "All Leads"], ["MINE", "My Leads"], ["SELECTED", "Selected Users"]] as const).map(([value, label]) => (
+        {([["ALL", module === "LEAD" ? "All Leads" : "All Records"], ["MINE", module === "LEAD" ? "My Leads" : "My Records"], ["SELECTED", "Selected Users"]] as const).map(([value, label]) => (
           <label key={value} className="flex items-center gap-2">
             <input type="radio" name="lead-owner-filter" checked={ownerFilter === value} onChange={() => onOwnerFilter(value)} /> {label}
           </label>
         ))}
-      </fieldset>
-      {ownerFilter === "SELECTED" ? (
+      </fieldset>}
+      {MODULES_WITH_OWNER.has(module) && ownerFilter === "SELECTED" ? (
         <div className="max-h-32 space-y-1 overflow-y-auto rounded-md border border-sky-100 bg-white p-2">
           {users.map((user) => (
             <label key={user.id} className="flex items-center gap-2 text-sm">
@@ -662,7 +669,7 @@ function LeadFilterEditor({
             );
           })}
         </div>
-        <Button type="button" variant="outline" size="sm" className="mt-2" disabled={rows.length >= 10} onClick={() => onRows([...rows, { field: fields[0]?.key || "", operator: fields[0]?.operators[0] || "equals", value: "" }], true)}>Add Filter</Button>
+        <Button type="button" variant="outline" size="sm" className="mt-2" disabled={rows.length >= 10 || fields.length === 0} onClick={() => onRows([...rows, { field: fields[0]?.key || "", operator: fields[0]?.operators[0] || "equals", value: "" }], true)}>Add Filter</Button>
       </div>
       <div className="space-y-1">
         <p className="text-xs font-semibold text-[#1479a8]">Filter Logic</p>

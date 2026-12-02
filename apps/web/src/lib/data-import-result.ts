@@ -8,6 +8,7 @@ export type ImportRowOutcome = {
   index: number;
   status: "success" | "failed";
   error?: string;
+  warning?: string;
   id?: string;
   action?: string;
   safeToRetry?: boolean;

@@ -2,6 +2,9 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import siteVisitRouter from './siteVisits';
+import { appendLeadProcessNote } from '../services/leadNotes';
+import { applySalesforceRuleWrites } from '../services/salesforceLeadRules';
 
 const database = vi.hoisted(() => ({
   siteVisitFindFirst: vi.fn(),
@@ -86,6 +89,25 @@ vi.mock('../services/leadEventTagging', () => ({
   tagLeadSiteVisitEvents: vi.fn(),
 }));
 
+vi.mock('../services/salesforceLeadRules', () => ({
+  applySalesforceRuleWrites: vi.fn(async () => 0),
+  siteVisitCreatedRuleWrites: vi.fn((scheduledAt: Date) => [{
+    ruleId: 'LEAD.Site_Visit_Schedule_Date__c.site-visit-created',
+    field: 'Site_Visit_Schedule_Date__c',
+    value: scheduledAt.toISOString(),
+  }]),
+  siteVisitStatusRuleWrites: vi.fn((status: string) => [{ ruleId: 'LEAD.Is_SV_Completed__c', field: 'Is_SV_Completed__c', value: status === 'COMPLETED' }]),
+}));
+
+vi.mock('../services/salesforceSiteVisitRules', () => ({
+  applySalesforceSiteVisitRuleWrites: vi.fn(async () => 0),
+  siteVisitStatusFieldRuleWrites: vi.fn(() => [{
+    ruleId: 'SITEVISIT.Is_System_Cancelled__c.status-change',
+    field: 'Is_System_Cancelled__c',
+    value: false,
+  }]),
+}));
+
 vi.mock('../services/siteVisitScheduleFields', () => ({
   ensureSiteVisitScheduleFields: vi.fn(),
 }));
@@ -94,8 +116,6 @@ vi.mock('../services/leadNotes', () => ({
   appendLeadProcessNote: vi.fn(),
 }));
 
-import siteVisitRouter from './siteVisits';
-import { appendLeadProcessNote } from '../services/leadNotes';
 
 const transactionClient = {
   siteVisit: {
@@ -206,6 +226,11 @@ describe('POST /api/site-visits/:id/complete', () => {
           summary: 'System Admin marked this visit as completed',
         }),
       }),
+    }));
+    // Flow Is_SV_Completed_Update_in_Lead
+    expect(vi.mocked(applySalesforceRuleWrites)).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      event: 'site visit status changed to COMPLETED',
+      writes: [{ ruleId: 'LEAD.Is_SV_Completed__c', field: 'Is_SV_Completed__c', value: true }],
     }));
   });
 

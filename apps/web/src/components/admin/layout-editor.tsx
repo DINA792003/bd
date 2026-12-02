@@ -265,7 +265,7 @@ export default function LayoutEditor({ objectName, layout, fields, onSave, onCan
   };
 
   const save = async (stay: boolean) => {
-    const invalid = validateLayoutDocument(doc, fields, objectName);
+    const invalid = validateLayoutDocument(doc, fields, objectName, placedFieldNames(parseLayoutDocument(layout.sections, layout.name)));
     if (invalid) {
       showError(invalid);
       return;
@@ -691,10 +691,11 @@ export default function LayoutEditor({ objectName, layout, fields, onSave, onCan
                     const permission = item.fieldApiName ? previewPermissions[item.fieldApiName] : undefined;
                     if (permission && permission.canRead === false) return null;
                     const field = item.fieldApiName ? fieldsByName.get(item.fieldApiName) : undefined;
+                    if (!field) return null;
                     const readOnly = item.readOnly || permission?.canEdit === false;
                     return (
                       <div key={item.id} className="grid grid-cols-[9rem_minmax(0,1fr)] items-center gap-2 text-sm">
-                        <span className="truncate text-muted-foreground">{field?.label || item.fieldApiName}</span>
+                        <span className="truncate text-muted-foreground">{field.label || field.name}</span>
                         <span className="truncate rounded border bg-muted/30 px-2 py-1">{sampleValue(field)}{readOnly ? " · Read-only" : ""}{item.required ? " · Required" : ""}</span>
                       </div>
                     );
@@ -710,6 +711,7 @@ export default function LayoutEditor({ objectName, layout, fields, onSave, onCan
 }
 
 function PaletteTile({ label, detail, disabled, onDragStart }: { label: string; detail?: string; disabled?: boolean; onDragStart: () => void }) {
+  const previewRef = useRef<HTMLSpanElement>(null);
   return (
     <button
       type="button"
@@ -723,12 +725,13 @@ function PaletteTile({ label, detail, disabled, onDragStart }: { label: string; 
         }
         event.dataTransfer.effectAllowed = "copy";
         event.dataTransfer.setData("text/plain", label);
+        if (previewRef.current) event.dataTransfer.setDragImage(previewRef.current, 0, 0);
         onDragStart();
       }}
-      className={`h-8 truncate rounded border px-2 text-left text-xs ${disabled ? "cursor-not-allowed bg-muted text-muted-foreground opacity-50" : "bg-background hover:border-primary"}`}
+      className={`h-8 select-none truncate rounded border px-2 text-left text-xs ${disabled ? "cursor-not-allowed bg-muted text-muted-foreground opacity-50" : "bg-background hover:border-primary"}`}
       style={{ contentVisibility: "auto" }}
     >
-      {label}
+      <span ref={previewRef}>{label}</span>
     </button>
   );
 }
@@ -826,10 +829,12 @@ function SectionCard({
         <div className={section.columns === 2 ? "grid max-h-[32rem] grid-cols-1 gap-px overflow-y-auto bg-border md:grid-cols-2" : "grid max-h-[32rem] gap-px overflow-y-auto bg-border"}>
           {columns.map((column) => {
             const items = columnItems(section, column);
+            const visibleItems = items.filter((item) => item.type === "blank" || (item.fieldApiName && fieldsByName.has(item.fieldApiName)));
             return (
               <div key={column} className="bg-card">
-                {Array.from({ length: items.length + 1 }, (_, row) => {
-                  const item = items[row];
+                {Array.from({ length: visibleItems.length + 1 }, (_, visibleRow) => {
+                  const item = visibleItems[visibleRow];
+                  const row = item ? items.indexOf(item) : items.length;
                   return (
                     <div
                       key={item?.id || `empty-${column}-${row}`}
@@ -887,6 +892,7 @@ function FieldSlot({
   onProperties: () => void;
   onDragStart: () => void;
 }) {
+  const previewRef = useRef<HTMLSpanElement>(null);
   const isLocked = field ? isLockedLayoutField(field, objectName) : false;
   const label = item.type === "blank" ? "Blank Space" : field?.label || item.fieldApiName;
   return (
@@ -894,14 +900,16 @@ function FieldSlot({
       draggable
       onDragStart={(event) => {
         event.stopPropagation();
+        event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData("text/plain", label || "field");
+        if (previewRef.current) event.dataTransfer.setDragImage(previewRef.current, 0, 0);
         onDragStart();
       }}
       onClick={(event) => {
         if (item.type !== "field") return;
         onToggle(item.id, event.metaKey || event.ctrlKey);
       }}
-      className={`flex items-center gap-2 px-2 py-1.5 text-sm ${selected ? "bg-sky-50" : ""}`}
+      className={`flex select-none items-center gap-2 px-2 py-1.5 text-sm ${selected ? "bg-sky-50" : ""}`}
     >
       {item.type === "field" && (
         <input
@@ -912,7 +920,7 @@ function FieldSlot({
           onClick={(event) => event.stopPropagation()}
         />
       )}
-      <span className="w-40 shrink-0 truncate text-muted-foreground">{label}</span>
+      <span ref={previewRef} className="w-40 shrink-0 truncate text-muted-foreground">{label}</span>
       <span className="min-w-0 flex-1 truncate">{item.type === "blank" ? "" : label}</span>
       {item.required && <span className="text-destructive" title="Required">*</span>}
       {(item.readOnly || isLocked) && <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-label={isLocked ? "System field" : "Read-only"} />}

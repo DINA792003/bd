@@ -1,0 +1,714 @@
+{
+ "ApprovalWrapperControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "BatchBirthdayReminderTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "Batch_PresalesLeadShuffle": {
+  "isTest": false,
+  "kinds": [
+   "Batch"
+  ],
+  "calledBy": [
+   "class SchedulePresalesLeadShuffleBatch"
+  ],
+  "reachable": true
+ },
+ "BookingController": {
+  "isTest": false,
+  "kinds": [
+   "Schedulable",
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "trigger BookingTrigger",
+   "class SendEmailController",
+   "Aura CreateBooking",
+   "Aura CreateBooking1",
+   "Aura GenerateBookingForm",
+   "Aura RedirectToCreateBooking"
+  ],
+  "reachable": true
+ },
+ "BookingControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "BookingFileUploadControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "BookingTriggerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "BulkApprovalControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "BulkLeadOwnerChange": {
+  "isTest": false,
+  "kinds": [
+   "Invocable"
+  ],
+  "calledBy": [
+   "flow Bulk_Leads_Owner_Change"
+  ],
+  "reachable": true
+ },
+ "BulkLeadOwnerChangeTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "BulkReassignmenController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "Aura BulkReassignment"
+  ],
+  "reachable": true
+ },
+ "BulkReassignmenControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "CPPortalApex": {
+  "isTest": false,
+  "kinds": [
+   "@RemoteAction"
+  ],
+  "calledBy": [
+   "VF CPPortalVFP.page",
+   "VF Cppp.page",
+   "VF cppv2.page",
+   "VF cppv3.page"
+  ],
+  "reachable": true
+ },
+ "CPPortalVFApex": {
+  "isTest": false,
+  "kinds": [
+   "@RemoteAction"
+  ],
+  "calledBy": [],
+  "reachable": false
+ },
+ "CSAT_Controller": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "Aura CSAT_FORM",
+   "Aura sendCSAT_Form"
+  ],
+  "reachable": true
+ },
+ "CSAT_Controller_Test": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "CallDetailTriggerHandler": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [
+   "trigger CallDetail_Trigger"
+  ],
+  "reachable": true
+ },
+ "CallDetailTriggerHandlerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "CallDetail_TriggerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "ConsolidatedReceiptControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "CreateLead_MobileAPI": {
+  "isTest": false,
+  "kinds": [
+   "REST resource",
+   "HTTP method"
+  ],
+  "calledBy": [],
+  "reachable": true
+ },
+ "EMailControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "EnquireNow_MobileAPI": {
+  "isTest": false,
+  "kinds": [
+   "REST resource",
+   "HTTP method"
+  ],
+  "calledBy": [],
+  "reachable": true
+ },
+ "FollowUpTriggerHandler": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [
+   "trigger FollowUpTrigger"
+  ],
+  "reachable": true
+ },
+ "FollowUpTriggerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "GetAQuote_MobileAPI": {
+  "isTest": false,
+  "kinds": [
+   "REST resource",
+   "HTTP method"
+  ],
+  "calledBy": [],
+  "reachable": true
+ },
+ "GreTestApex": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [],
+  "reachable": false
+ },
+ "HierarchialNotificationTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadHistoryActivityControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadMergeControllers": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "class LeadMergeControllersTestt",
+   "Aura MergerLead",
+   "LWC leadmergeid -> mergeLeadsByCustomId"
+  ],
+  "reachable": true
+ },
+ "LeadMergeControllersTestt": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadNotesController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "class LeadNotesControllerTest",
+   "LWC savenote -> saveComments",
+   "LWC savenote -> searchLead"
+  ],
+  "reachable": true
+ },
+ "LeadNotesControllerTest": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadPhoneSearchControllerTest": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadReassignControlle": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadReassignController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "class LeadReassignController_Test",
+   "class LeadReassignController_FullCoverageTest",
+   "class LeadReassignControllerr",
+   "class LeadReassignControllerTest2",
+   "class LeadReassignControllerTest",
+   "LWC leadReassign -> getLeadStatusPicklistValues",
+   "LWC leadReassign -> getLeadsByOwner",
+   "LWC leadReassign -> getUsers",
+   "LWC leadReassign -> reassignLeads",
+   "LWC leadreassign1 -> getLeadStatusPicklistValues",
+   "LWC leadreassign1 -> getLeadsByOwner",
+   "LWC leadreassign1 -> getUsers",
+   "LWC leadreassign1 -> reassignLeads"
+  ],
+  "reachable": true
+ },
+ "LeadReassignControllerTest2": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadReassignController_FullCoverageTest": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadReassignControllerr": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadReassignControllersss": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadSearchController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "Aura CheckCustomerExists"
+  ],
+  "reachable": true
+ },
+ "LeadSearchControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "LeadToSFController": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [
+   "VF LeadToSF.page"
+  ],
+  "reachable": true
+ },
+ "LightningFileUploadHandler1_Test": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "MakeCallControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "MergeLeadControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "MissedCallNotifierQueueableTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "NOCControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "NewSiteVisit": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "Aura NewSiteVisit"
+  ],
+  "reachable": true
+ },
+ "PulseApex": {
+  "isTest": false,
+  "kinds": [
+   "REST resource",
+   "@AuraEnabled",
+   "HTTP method"
+  ],
+  "calledBy": [],
+  "reachable": true
+ },
+ "PushToCrmControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "RcsLogsApex": {
+  "isTest": false,
+  "kinds": [
+   "REST resource",
+   "HTTP method"
+  ],
+  "calledBy": [],
+  "reachable": true
+ },
+ "ReVisitControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "ReceiptControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "ReceiptPDFControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "ReferFriend_MobileAPI": {
+  "isTest": false,
+  "kinds": [
+   "REST resource",
+   "HTTP method"
+  ],
+  "calledBy": [],
+  "reachable": true
+ },
+ "ReferralPortalController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "LWC referralPortal -> getProjects",
+   "LWC referralPortal -> saveReferral"
+  ],
+  "reachable": true
+ },
+ "RelatedSourceHandler": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [
+   "trigger SLeadTrigger"
+  ],
+  "reachable": true
+ },
+ "RelatedSourceHandlerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "RequestQuote_MobileAPI": {
+  "isTest": false,
+  "kinds": [
+   "REST resource",
+   "HTTP method"
+  ],
+  "calledBy": [],
+  "reachable": true
+ },
+ "RoundRobinHandler": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [
+   "trigger SLeadTrigger",
+   "trigger SiteVisitTrigger",
+   "class Batch_PresalesLeadShuffle",
+   "class PreSalesRoundRobinInvoker",
+   "class greController",
+   "class greLaunchController",
+   "class GreTestApex"
+  ],
+  "reachable": true
+ },
+ "RoundRobinHandlerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "SLeadTriggerTest": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "SMSTemplateMsgControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "ScheduleSiteVisit_MobileAPI": {
+  "isTest": false,
+  "kinds": [
+   "REST resource"
+  ],
+  "calledBy": [],
+  "reachable": true
+ },
+ "ScheduleSiteVisit_MobileAPITest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "SimplyfyFilesCntrlTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "SiteVisitController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "LWC svc -> checkToCreateSiteVisit",
+   "LWC svc -> createSiteVisit",
+   "LWC svc -> getAvailableProjects",
+   "LWC svc -> getPicklistValues"
+  ],
+  "reachable": true
+ },
+ "SiteVisitMissedNotificationTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "SiteVisitTriggerHandler": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [
+   "trigger SiteVisitTrigger"
+  ],
+  "reachable": true
+ },
+ "SiteVisitTriggerHandlerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "SiteVisitTriggerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "StatusController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "class LeadPhoneSearchController",
+   "class LeadPhoneSearchControllerTest",
+   "Aura StatusUpdateComponent"
+  ],
+  "reachable": true
+ },
+ "StatusControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "TestBirthdayEmailBatch": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "UnitPriceChangeControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "UpdateLastNotes": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "class StatusController",
+   "class mCubeController",
+   "class PulseApex",
+   "Aura showStatusNotes"
+  ],
+  "reachable": true
+ },
+ "UpdateLastNotesTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "callController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled"
+  ],
+  "calledBy": [
+   "Aura CallInDetailPage",
+   "Aura CallInDetailPageV3"
+  ],
+  "reachable": true
+ },
+ "callControllerCMPApex": {
+  "isTest": false,
+  "kinds": [],
+  "calledBy": [
+   "class callControllerCMPApexTest",
+   "Aura CallCustomerCMP"
+  ],
+  "reachable": true
+ },
+ "callControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "followUpControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "greController": {
+  "isTest": false,
+  "kinds": [
+   "@RemoteAction"
+  ],
+  "calledBy": [
+   "class LaunchSiteVisitController",
+   "class LaunchSiteVisitControllerv2",
+   "LWC greForm -> getLeadByMobileNumber",
+   "LWC greForm -> getLeadSourcePicklistValues",
+   "LWC greForm -> getProjectNameById",
+   "LWC greForm -> getVoiceOfCustomerePicklistValues",
+   "LWC greForm -> insertLead",
+   "VF GreFormV2VFP.page",
+   "VF GreFormVFP.page"
+  ],
+  "reachable": true
+ },
+ "greLaunchController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled",
+   "@RemoteAction"
+  ],
+  "calledBy": [
+   "VF GreFormVFPage.page"
+  ],
+  "reachable": true
+ },
+ "mCubeController": {
+  "isTest": false,
+  "kinds": [
+   "@AuraEnabled",
+   "@future",
+   "webservice"
+  ],
+  "calledBy": [
+   "class MakeCallController",
+   "class callController",
+   "class PulseApex",
+   "Aura CallPanel",
+   "Aura Click2Call",
+   "Aura mCubeLightningPage",
+   "Aura massdialer",
+   "VF calland.page",
+   "VF routeCall.page"
+  ],
+  "reachable": true
+ },
+ "mCubeController_Test": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "manulaSharingClassTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ },
+ "transferLeadControllerTest": {
+  "isTest": true,
+  "kinds": [],
+  "calledBy": [],
+  "reachable": false
+ }
+}

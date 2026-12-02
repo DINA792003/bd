@@ -6,6 +6,12 @@ import { hashApiKey } from './apiKeys';
 import { applyCallLogStatusRule } from './callLogStatus';
 import { processLeadEnquiry } from './enquiryProcessing';
 import { ingestTelephonyCall, type TelephonyStore } from './telephonyInbound';
+import {
+  applyCallDetailAfterSaveRules,
+  callDetailInsertData,
+  callDetailUpdateData,
+  logCallDetailFieldRules,
+} from './salesforceCallDetailRules';
 
 export function generateTelephonySecret() {
   const integrationKey = `tel_${randomBytes(32).toString('base64url')}`;
@@ -177,13 +183,23 @@ function storeFor(tx: Prisma.TransactionClient): TelephonyStore {
     async createCall(input) {
       const endAt = new Date();
       const startAt = new Date(endAt.getTime() - Math.max(input.duration, 1) * 1000);
+      const callTo = input.calledNumber?.slice(0, 50);
+      // Salesforce CallDetailTriggerHandler.handleBeforeInsert: owner = user whose phone is the called number, else System Administrator
+      const { ruleIds, ...insertRuleData } = await callDetailInsertData(tx, {
+        tenantId: input.tenantId, callType: 'INBOUND', callFrom: input.callerNumber, callTo, ownerId: null,
+      });
+      // Salesforce inserts the call and the provider then updates it; the CRM writes it once, so the
+      // before-update rules (inbound call type, Owner's TL / Manager) are applied here as well.
+      const updateRuleData = await callDetailUpdateData(tx, {
+        tenantId: input.tenantId, callType: 'INBOUND', leadId: input.leadId, ownerId: insertRuleData.ownerId ?? null, inboundCallType: null,
+      });
       const created = await tx.callDetail.create({
         data: {
           tenantId: input.tenantId,
           name: `Inbound ${input.providerCallId}`.slice(0, 255),
           callId: `${input.tenantId}:${input.providerCallId}`.slice(0, 255),
           callFrom: input.callerNumber.slice(0, 255),
-          callTo: input.calledNumber?.slice(0, 50),
+          callTo,
           landingNumber: input.calledNumber?.slice(0, 255),
           callType: 'INBOUND',
           duration: input.duration,
@@ -194,9 +210,19 @@ function storeFor(tx: Prisma.TransactionClient): TelephonyStore {
           notes: input.agent ? `Agent: ${input.agent}` : 'Telephony / Inbound call',
           leadId: input.leadId,
           createdById: input.userId,
+          ...insertRuleData,
+          ...updateRuleData,
         },
         select: { id: true },
       });
+      await logCallDetailFieldRules(tx, {
+        tenantId: input.tenantId, callDetailId: created.id, leadId: input.leadId,
+        event: 'inbound call received', values: { ...insertRuleData, ...updateRuleData }, ruleIds,
+      });
+      // after insert (Lead counts / TAT) and after update (Called Back, TAT)
+      const saved = { tenantId: input.tenantId, leadId: input.leadId, callType: 'INBOUND', status: input.callStatus };
+      await applyCallDetailAfterSaveRules(tx, saved, 'insert');
+      await applyCallDetailAfterSaveRules(tx, saved, 'update');
       return created;
     },
     async applyStatus(input) {

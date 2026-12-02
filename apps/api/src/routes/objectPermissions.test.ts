@@ -2,6 +2,7 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { objectPermissionRoutes } from './objectPermissions';
 
 const database = vi.hoisted(() => ({
   objectFindFirst: vi.fn(),
@@ -50,7 +51,6 @@ vi.mock('../services/effectivePermissions', () => ({
   EffectivePermissionService: permissionService,
 }));
 
-import { objectPermissionRoutes } from './objectPermissions';
 
 const servers: Server[] = [];
 

@@ -32,6 +32,7 @@ import { RecordPageHeader } from "@/components/crm/record-page-header";
 import { RecordSummary } from "@/components/crm/record-summary";
 
 import { projectApi, unitApi } from "@/lib/api";
+import { defaultPicklistValue, useUnitPicklists } from "@/hooks/use-unit-picklists";
 import { projectLocationLabel } from "@/lib/project-location";
 import { ProjectLocationFields } from "@/components/projects/project-location-fields";
 import { ProjectMap } from "@/components/projects/project-map";
@@ -40,10 +41,8 @@ import { notifyUnitInventoryUpdated, subscribeToUnitInventoryUpdates } from "@/l
 import { createIllustrativeProjectPlots, projectUnitStatusColors, projectUnitStatuses } from "@/lib/project-land-layout";
 import {
   APARTMENT_BLOCKS,
-  UNIT_PROPERTY_TYPES,
   apartmentFloorsForBlock,
   formatApartmentFloor,
-  isUnitPropertyType,
   unitUsesBlockAndFloor,
 } from "@dct-crm/shared";
 import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
@@ -173,6 +172,7 @@ export default function ProjectDetailPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast } = useToast();
+  const unitPicklists = useUnitPicklists();
   const [project, setProject] = React.useState<ProjectData | null>(null);
   const [units, setUnits] = React.useState<Unit[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
@@ -195,7 +195,7 @@ export default function ProjectDetailPage() {
   const [unitFloorInput, setUnitFloorInput] = React.useState("");
   const [unitAreaInput, setUnitAreaInput] = React.useState("");
   const [unitGstInput, setUnitGstInput] = React.useState("0");
-  const [unitStatusInput, setUnitStatusInput] = React.useState("AVAILABLE");
+  const [unitStatusInput, setUnitStatusInput] = React.useState("");
   const { hasPermission, hasEffectivePermission, hasFullAccess, isSuperAdmin } = useAuth();
   const canCreateUnit = hasFullAccess || isSuperAdmin || hasPermission("Unit", "create") || hasEffectivePermission("UNIT_CREATE");
 
@@ -364,13 +364,19 @@ export default function ProjectDetailPage() {
 
   const openCreateUnit = () => {
     setUnitNumberInput("");
-    setUnitTypeInput("");
+    setUnitTypeInput(defaultPicklistValue(unitPicklists.typeField));
     setUnitBlockInput("");
     setUnitPriceInput("");
     setUnitFloorInput("");
     setUnitAreaInput("");
     setUnitGstInput("0");
-    setUnitStatusInput("AVAILABLE");
+    const selectableStatuses = unitPicklists.statusOptions.filter((option) => option.value !== "REGISTERED");
+    setUnitStatusInput(
+      selectableStatuses.find((option) => option.isDefault)?.value
+        || selectableStatuses.find((option) => option.value === unitPicklists.statusField?.defaultValue)?.value
+        || selectableStatuses[0]?.value
+        || "",
+    );
     setCreateDialogOpen(true);
   };
 
@@ -380,8 +386,20 @@ export default function ProjectDetailPage() {
     const type = unitTypeInput.trim();
     const price = Number(unitPriceInput.replace(/,/g, ""));
     const located = unitUsesBlockAndFloor(type, project.projectType);
-    if (!isUnitPropertyType(type)) {
-      toast({ title: "Type is required", description: "Choose Apartment, Plot, or Villa.", variant: "destructive" as any });
+    if (!unitPicklists.typeOptions.some((option) => option.value === type)) {
+      toast({
+        title: "Type is required",
+        description: unitPicklists.error || "Choose an active Unit Type option from the Unit object configuration.",
+        variant: "destructive" as any,
+      });
+      return;
+    }
+    if (!unitPicklists.statusOptions.some((option) => option.value === unitStatusInput && option.value !== "REGISTERED")) {
+      toast({
+        title: "Status is required",
+        description: unitPicklists.error || "Choose an active Status option from the Unit object configuration.",
+        variant: "destructive" as any,
+      });
       return;
     }
     if (!number || number.length > 50) {
@@ -686,6 +704,11 @@ export default function ProjectDetailPage() {
                 : "The unit number must be unique in this project."}
             </DialogDescription>
           </DialogHeader>
+          {unitPicklists.error && (
+            <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            Unit field options could not be loaded: {unitPicklists.error}
+            </p>
+          )}
           <form
             className="grid min-h-0 flex-1 gap-4 overflow-y-auto py-2 pr-1 sm:grid-cols-2"
             onSubmit={(event) => {
@@ -698,12 +721,13 @@ export default function ProjectDetailPage() {
               <Input value={project.name} readOnly />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="unit-type">Type</Label>
+              <Label htmlFor="unit-type">{unitPicklists.typeField?.label || "Type"}</Label>
               <select
                 id="unit-type"
                 className={unitSelectClass}
                 value={unitTypeInput}
                 required
+                disabled={unitPicklists.isLoading || !!unitPicklists.error}
                 onChange={(event) => {
                   const nextType = event.target.value;
                   setUnitTypeInput(nextType);
@@ -714,8 +738,8 @@ export default function ProjectDetailPage() {
                 }}
               >
                 <option value="">Select type</option>
-                {UNIT_PROPERTY_TYPES.map((type) => (
-                  <option key={type} value={type}>{type}</option>
+                {unitPicklists.typeOptions.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
                 ))}
               </select>
             </div>
@@ -769,7 +793,7 @@ export default function ProjectDetailPage() {
                 onChange={(event) => setUnitNumberInput(event.target.value)}
                 maxLength={50}
                 required
-                placeholder={unitTypeInput === "Apartment" ? "Unit 1" : unitTypeInput === "Villa" ? "Villa 1" : "Plot 1"}
+                placeholder="Enter unit number"
               />
             </div>
             <div className="space-y-2">
@@ -777,17 +801,20 @@ export default function ProjectDetailPage() {
               <CurrencyInput id="unit-price" step="any" value={unitPriceInput} onChange={(event) => setUnitPriceInput(event.target.value)} required placeholder="0" />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="unit-status">Status</Label>
+              <Label htmlFor="unit-status">{unitPicklists.statusField?.label || "Status"}</Label>
               <select
                 id="unit-status"
                 className={unitSelectClass}
                 value={unitStatusInput}
                 onChange={(event) => setUnitStatusInput(event.target.value)}
+                disabled={unitPicklists.isLoading || !!unitPicklists.error}
               >
-                <option value="AVAILABLE">Available</option>
-                <option value="HOLD">Hold</option>
-                <option value="SOLD">Sold</option>
-                <option value="BLOCKED">Blocked</option>
+                <option value="">Select status</option>
+                {unitPicklists.statusOptions
+                  .filter((option) => option.value !== "REGISTERED")
+                  .map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
               </select>
             </div>
             <div className="space-y-2">

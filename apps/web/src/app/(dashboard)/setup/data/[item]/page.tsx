@@ -1,5 +1,6 @@
 import SetupSectionPage from "../../section-page";
 import DataOperationPage from "../data-operation-page";
+import DocumentBannerSettings from "../../document-banner-settings";
 
 const items = {
   reports: { label: "Reports", description: "Build and review reports for CRM data.", href: "/reports" },
@@ -12,6 +13,7 @@ const items = {
 
 export default async function DataSetupPage({ params }: { params: { item: string } }) {
   const item = items[params.item as keyof typeof items];
+  if (params.item === "banner") return <DocumentBannerSettings />;
   if (params.item === "import" || params.item === "update" || params.item === "export") {
     return <DataOperationPage mode={params.item} />;
   }

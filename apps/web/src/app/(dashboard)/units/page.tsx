@@ -14,6 +14,7 @@ import { ListPageHeader } from "@/components/crm/list-page-header";
 import { projectApi, unitApi } from "@/lib/api";
 import { subscribeToUnitInventoryUpdates } from "@/lib/unit-inventory-events";
 import { useToast } from "@/hooks/use-toast";
+import { useUnitPicklists } from "@/hooks/use-unit-picklists";
 
 interface Unit {
   id: string;
@@ -47,61 +48,15 @@ const statusColors: Record<string, string> = {
   HOLD: "bg-amber-100 text-amber-800",
   RESERVED: "bg-blue-100 text-blue-800",
   BOOKED: "bg-violet-100 text-violet-800",
+  REGISTERED: "bg-emerald-100 text-emerald-800",
   SOLD: "bg-slate-100 text-slate-800",
   BLOCKED: "bg-red-100 text-red-800",
 };
 
-const STATUS_OPTIONS = ["AVAILABLE", "RESERVED", "BOOKED"];
-
-const columns: ColumnDef<Unit>[] = [
-  {
-    accessorKey: "number",
-    header: "Unit",
-    cell: ({ row }) => (
-      <Link href={`/units/${row.original.id}`} className="font-semibold text-[#075d91] hover:underline">
-        {row.original.unitCode || row.original.number}
-      </Link>
-    ),
-  },
-  { accessorKey: "number", id: "unitNumber", header: "Unit Number", cell: ({ row }) => row.original.number || "—" },
-  {
-    id: "project",
-    header: "Project",
-    cell: ({ row }) => {
-      const project = row.original.project;
-      return project ? (
-        <Link href={`/projects/${project.id}`} className="text-[#1479a8] hover:underline">
-          {project.name}
-        </Link>
-      ) : "—";
-    },
-  },
-  { accessorKey: "type", header: "Type", cell: ({ row }) => row.original.type || "—" },
-  { accessorKey: "floor", header: "Floor", cell: ({ row }) => row.original.floor ?? "—" },
-  {
-    accessorKey: "area",
-    header: "Area",
-    cell: ({ row }) => row.original.area == null ? "—" : `${row.original.area} sq ft`,
-  },
-  {
-    accessorKey: "price",
-    header: "Price",
-    cell: ({ row }) => formatCurrency(row.original.price),
-  },
-  {
-    accessorKey: "status",
-    header: "Status",
-    cell: ({ row }) => (
-      <Badge className={statusColors[row.original.status] || "bg-gray-100 text-gray-800"}>
-        {row.original.status.replace(/_/g, " ")}
-      </Badge>
-    ),
-  },
-];
-
 export default function UnitsPage() {
   const { toast } = useToast();
   const listViews = useListView("UNIT");
+  const unitPicklists = useUnitPicklists();
   const [units, setUnits] = React.useState<Unit[]>([]);
   const [pagination, setPagination] = React.useState<Pagination>({ page: 1, limit: 20, total: 0 });
   const [search, setSearch] = React.useState("");
@@ -110,6 +65,51 @@ export default function UnitsPage() {
   const [projectOptions, setProjectOptions] = React.useState<{ id: string; name: string }[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
+  const columns = React.useMemo<ColumnDef<Unit>[]>(() => [
+    {
+      accessorKey: "number",
+      header: "Unit",
+      cell: ({ row }) => (
+        <Link href={`/units/${row.original.id}`} className="font-semibold text-[#075d91] hover:underline">
+          {row.original.unitCode || row.original.number}
+        </Link>
+      ),
+    },
+    { accessorKey: "number", id: "unitNumber", header: "Unit Number", cell: ({ row }) => row.original.number || "—" },
+    {
+      id: "project",
+      header: "Project",
+      cell: ({ row }) => {
+        const project = row.original.project;
+        return project ? (
+          <Link href={`/projects/${project.id}`} className="text-[#1479a8] hover:underline">
+            {project.name}
+          </Link>
+        ) : "—";
+      },
+    },
+    { accessorKey: "type", header: "Type", cell: ({ row }) => row.original.type || "—" },
+    { accessorKey: "floor", header: "Floor", cell: ({ row }) => row.original.floor ?? "—" },
+    {
+      accessorKey: "area",
+      header: "Area",
+      cell: ({ row }) => row.original.area == null ? "—" : `${row.original.area} sq ft`,
+    },
+    {
+      accessorKey: "price",
+      header: "Price",
+      cell: ({ row }) => formatCurrency(row.original.price),
+    },
+    {
+      accessorKey: "status",
+      header: "Status",
+      cell: ({ row }) => (
+        <Badge className={statusColors[row.original.status] || "bg-gray-100 text-gray-800"}>
+          {unitPicklists.statusOptions.find((option) => option.value === row.original.status)?.label || row.original.status.replace(/_/g, " ")}
+        </Badge>
+      ),
+    },
+  ], [unitPicklists.statusOptions]);
 
   React.useEffect(() => {
     projectApi
@@ -187,13 +187,18 @@ export default function UnitsPage() {
           onChange={setStatusFilter}
           options={[
             { label: "All Statuses", value: "" },
-            ...STATUS_OPTIONS.map((status) => ({
-              label: status.charAt(0) + status.slice(1).toLowerCase(),
-              value: status,
+            ...unitPicklists.statusOptions.map((option) => ({
+              label: option.label,
+              value: option.value,
             })),
           ]}
         />
       </CommonFilterPanel>
+      {unitPicklists.error && (
+        <p role="alert" className="text-sm text-destructive">
+          Unit status options could not be loaded: {unitPicklists.error}
+        </p>
+      )}
 
       <Card className="rounded-xl border-sky-100 shadow-sm">
         <CardContent className="space-y-4 p-4">

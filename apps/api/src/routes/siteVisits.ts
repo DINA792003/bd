@@ -32,6 +32,15 @@ import {
 } from '../services/rrQueue';
 import { validateObjectCustomFields } from '../services/customFieldValidation';
 import { tagLeadSiteVisitEvents } from '../services/leadEventTagging';
+import {
+  applySalesforceRuleWrites,
+  siteVisitCreatedRuleWrites,
+  siteVisitStatusRuleWrites,
+} from '../services/salesforceLeadRules';
+import {
+  applySalesforceSiteVisitRuleWrites,
+  siteVisitStatusFieldRuleWrites,
+} from '../services/salesforceSiteVisitRules';
 import { ensureSiteVisitScheduleFields } from '../services/siteVisitScheduleFields';
 import { appendLeadProcessNote } from '../services/leadNotes';
 import { getTenantTimezone } from '../services/tenantTimezone';
@@ -344,16 +353,15 @@ router.get('/:id/history', authorize('SiteVisit', 'read'), async (req: AuthReque
   }
 });
 
-router.post('/', authorize('SiteVisit', 'create'), async (req: AuthRequest, res: Response) => {
-  try {
+export async function createSiteVisitRecord(req: AuthRequest, input: unknown) {
     const tenantId = req.tenantId!;
     const { id: userId } = req.user!;
-    const data = siteVisitSchema.parse(req.body);
+    const data = siteVisitSchema.parse(input);
     const customFieldError = data.customFields
       ? await validateObjectCustomFields(tenantId, 'SiteVisit', data.customFields, false)
       : null;
     if (customFieldError) {
-      return res.status(400).json({ success: false, error: customFieldError });
+      return { status: 400 as const, error: customFieldError };
     }
 
     const lead = await prisma.lead.findFirst({
@@ -370,15 +378,15 @@ router.post('/', authorize('SiteVisit', 'create'), async (req: AuthRequest, res:
       },
     });
     if (!lead) {
-      return res.status(404).json({ success: false, error: 'Lead not found' });
+      return { status: 404 as const, error: 'Lead not found' };
     }
     if (!(await canAccessLead(req.user!, lead))) {
-      return res.status(403).json({ success: false, error: 'You do not have access to this lead' });
+      return { status: 403 as const, error: 'You do not have access to this lead' };
     }
 
     const siteVisitStatus = data.status || 'SCHEDULED';
     if (siteVisitStatus === 'COMPLETED') {
-      return res.status(400).json({ success: false, error: 'Use the completion action to complete a site visit.' });
+      return { status: 400 as const, error: 'Use the completion action to complete a site visit.' };
     }
     const result = await prisma.$transaction(async (tx) => {
       const project = await tx.project.findFirst({
@@ -405,6 +413,12 @@ router.post('/', authorize('SiteVisit', 'create'), async (req: AuthRequest, res:
           customFields: (data.customFields || {}) as Prisma.InputJsonObject,
         },
         select: { id: true },
+      });
+      await applySalesforceRuleWrites(tx, {
+        tenantId,
+        leadId: lead.id,
+        event: 'site visit created',
+        writes: siteVisitCreatedRuleWrites(new Date(data.scheduledAt)),
       });
       if (siteVisitStatus === 'SCHEDULED') {
         await assignSiteVisitToSVCInTransaction(tx, {
@@ -442,13 +456,7 @@ router.post('/', authorize('SiteVisit', 'create'), async (req: AuthRequest, res:
         await tagLeadSiteVisitEvents(tx, {
           tenantId,
           leadId: lead.id,
-          scheduledAt: new Date(data.scheduledAt),
-          projectName: project.name,
-          leadStatus:
-            lead.status === 'PROSPECT' &&
-            canTransitionStatus(profileName, 'PROSPECT', 'SITE_VISIT_SCHEDULED')
-              ? 'Site Visit Scheduled'
-              : undefined,
+          leadStatus: 'Site Visit Scheduled',
         });
       }
 
@@ -479,17 +487,30 @@ router.post('/', authorize('SiteVisit', 'create'), async (req: AuthRequest, res:
       });
     });
 
-    res.status(201).json({ success: true, data: result });
+    return { status: 201 as const, data: result };
+}
+
+export function siteVisitCreationError(error: unknown) {
+  if (error instanceof Error && error.message === 'PROJECT_NOT_AVAILABLE') {
+    return { status: 404 as const, error: 'Project not found' };
+  }
+  if (error instanceof Error && ['SVC_QUEUE_NOT_CONFIGURED', 'NO_ELIGIBLE_SVC_MEMBER', 'SVC_ASSIGNEE_NOT_ELIGIBLE'].includes(error.message)) {
+    return { status: 409 as const, error: 'No eligible SVC owner is configured for this project.' };
+  }
+  return null;
+}
+
+router.post('/', authorize('SiteVisit', 'create'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await createSiteVisitRecord(req, req.body);
+    if (result.status !== 201) return res.status(result.status).json({ success: false, error: result.error });
+    res.status(201).json({ success: true, data: result.data });
   } catch (error: any) {
     if (error.name === 'ZodError') {
       return res.status(400).json({ success: false, error: error.errors[0].message });
     }
-    if (error instanceof Error && error.message === 'PROJECT_NOT_AVAILABLE') {
-      return res.status(404).json({ success: false, error: 'Project not found' });
-    }
-    if (error instanceof Error && ['SVC_QUEUE_NOT_CONFIGURED', 'NO_ELIGIBLE_SVC_MEMBER', 'SVC_ASSIGNEE_NOT_ELIGIBLE'].includes(error.message)) {
-      return res.status(409).json({ success: false, error: 'No eligible SVC owner is configured for this project.' });
-    }
+    const knownError = siteVisitCreationError(error);
+    if (knownError) return res.status(knownError.status).json({ success: false, error: knownError.error });
     console.error('Create site visit error:', error);
     res.status(500).json({ success: false, error: 'Failed to create site visit' });
   }
@@ -574,14 +595,12 @@ export async function updateSiteVisitRecord(req: AuthRequest, id: string, input:
         data: updateData,
       });
 
-      let projectName: string | undefined;
       if (projectChanged && data.projectId) {
         const project = await tx.project.findFirst({
           where: { id: data.projectId, tenantId, isActive: true },
-          select: { id: true, name: true },
+          select: { id: true },
         });
         if (!project) throw new Error('PROJECT_NOT_AVAILABLE');
-        projectName = project.name;
       }
       if (existing.status === 'SCHEDULED' && (projectChanged || data.assigneeId)) {
         await assignSiteVisitToSVCInTransaction(tx, {
@@ -630,24 +649,21 @@ export async function updateSiteVisitRecord(req: AuthRequest, id: string, input:
           content: `Site visit ${updated.siteVisitNumber} was moved to another lead.`,
         });
       }
-      const affectedLeadIds = new Set([existing.leadId, updated.leadId]);
-      if (data.scheduledAt || projectChanged || updated.leadId !== existing.leadId) {
-        if (!projectName && updated.leadId !== existing.leadId) {
-          projectName = updated.projectId
-            ? (await tx.project.findFirst({
-                where: { id: updated.projectId, tenantId },
-                select: { name: true },
-              }))?.name
-            : undefined;
-        }
-        for (const leadId of affectedLeadIds) {
-          await tagLeadSiteVisitEvents(tx, {
-            tenantId,
-            leadId,
-            scheduledAt: updated.leadId === leadId ? updated.scheduledAt : undefined,
-            projectName: updated.leadId === leadId ? projectName : undefined,
-          });
-        }
+      if (updated.status !== existing.status && updated.leadId) {
+        await applySalesforceSiteVisitRuleWrites(tx, {
+          tenantId,
+          siteVisitId: updated.id,
+          event: `site visit status changed to ${updated.status}`,
+          expectedStatus: updated.status,
+          writes: siteVisitStatusFieldRuleWrites(updated.status),
+        });
+        // Flow Is_SV_Completed_Update_in_Lead: visit status changed -> Lead.Is_SV_Completed__c
+        await applySalesforceRuleWrites(tx, {
+          tenantId,
+          leadId: updated.leadId,
+          event: `site visit status changed to ${updated.status}`,
+          writes: siteVisitStatusRuleWrites(updated.status),
+        });
       }
 
       return tx.siteVisit.findUniqueOrThrow({
@@ -736,12 +752,15 @@ router.post('/:id/complete', async (req: AuthRequest, res: Response) => {
           userId,
           content: `Site visit completed: ${applied.siteVisit.siteVisitNumber}\nCompleted: ${formatCRMDateTime(completedAt, await getTenantTimezone(tenantId))}\nRating: ${parsed.data.rating}\nFeedback: ${parsed.data.feedback.trim()}`,
         });
-        await tagLeadSiteVisitEvents(tx, {
+        await applySalesforceSiteVisitRuleWrites(tx, {
           tenantId,
-          leadId: existing.leadId,
-          leadStatus: applied.leadStatus === 'SITE_VISIT_HAPPENED' ? 'Site Visit Completed' : undefined,
-          feedback: parsed.data.feedback.trim(),
+          siteVisitId: existing.id,
+          event: 'site visit status changed to COMPLETED',
+          expectedStatus: 'COMPLETED',
+          writes: siteVisitStatusFieldRuleWrites('COMPLETED', completedAt),
         });
+        // Flow Is_SV_Completed_Update_in_Lead: visit status changed -> Lead.Is_SV_Completed__c
+        await applySalesforceRuleWrites(tx, { tenantId, leadId: existing.leadId, event: 'site visit status changed to COMPLETED', writes: siteVisitStatusRuleWrites('COMPLETED') });
         if (applied.leadStatus === 'SITE_VISIT_HAPPENED' && existing.lead?.status !== 'SITE_VISIT_HAPPENED') {
           await assignCompletedSiteVisitToSalesInTransaction(tx, existing.id, tenantId);
         }
@@ -856,7 +875,6 @@ router.patch('/:id/complete', authorize('SiteVisit', 'edit'), async (req: AuthRe
       if (!siteVisit) throw new Error('Completed Site Visit could not be loaded.');
 
       let leadStatus = existing.lead?.status || null;
-      let leadStatusTag: string | undefined;
       if (existing.lead && existing.lead.status === 'SITE_VISIT_SCHEDULED') {
         const lead = await tx.lead.update({
           where: { id: existing.leadId },
@@ -864,7 +882,6 @@ router.patch('/:id/complete', authorize('SiteVisit', 'edit'), async (req: AuthRe
           select: { status: true },
         });
         leadStatus = lead.status;
-        leadStatusTag = 'Site Visit Completed';
 
         await tx.auditLog.create({
           data: {
@@ -887,12 +904,15 @@ router.patch('/:id/complete', authorize('SiteVisit', 'edit'), async (req: AuthRe
           },
         });
       }
-      await tagLeadSiteVisitEvents(tx, {
+      await applySalesforceSiteVisitRuleWrites(tx, {
         tenantId,
-        leadId: existing.leadId,
-        leadStatus: leadStatusTag,
-        feedback: customerFeedback,
+        siteVisitId: existing.id,
+        event: 'site visit status changed to COMPLETED',
+        expectedStatus: 'COMPLETED',
+        writes: siteVisitStatusFieldRuleWrites('COMPLETED', new Date(completedAt)),
       });
+      // Flow Is_SV_Completed_Update_in_Lead: visit status changed -> Lead.Is_SV_Completed__c
+      await applySalesforceRuleWrites(tx, { tenantId, leadId: existing.leadId, event: 'site visit status changed to COMPLETED', writes: siteVisitStatusRuleWrites('COMPLETED') });
 
       await tx.auditLog.create({
         data: {
@@ -1006,15 +1026,21 @@ router.patch('/:id/cancel', authorize('SiteVisit', 'edit'), async (req: AuthRequ
       return res.status(403).json({ success: false, error: 'Not authorized to cancel this site visit' });
     }
 
+    const cancelledAt = new Date();
     const result = await prisma.$transaction(async (tx) => {
       const siteVisit = await tx.siteVisit.update({
         where: { id: req.params.id },
-        data: { status: 'CANCELLED', cancellationReason: reason, cancelledAt: new Date(), cancelledById: userId },
+        data: { status: 'CANCELLED', cancellationReason: reason, cancelledAt, cancelledById: userId },
       });
-      await tagLeadSiteVisitEvents(tx, {
+      await applySalesforceSiteVisitRuleWrites(tx, {
         tenantId,
-        leadId: existing.leadId,
+        siteVisitId: siteVisit.id,
+        event: 'site visit status changed to CANCELLED',
+        expectedStatus: 'CANCELLED',
+        writes: siteVisitStatusFieldRuleWrites('CANCELLED', cancelledAt),
       });
+      // Flow Is_SV_Completed_Update_in_Lead: visit status changed -> Lead.Is_SV_Completed__c
+      await applySalesforceRuleWrites(tx, { tenantId, leadId: existing.leadId, event: 'site visit status changed to CANCELLED', writes: siteVisitStatusRuleWrites('CANCELLED') });
 
       if (existing.lead && existing.lead.status === 'SITE_VISIT_SCHEDULED') {
         const otherScheduled = await tx.siteVisit.count({
@@ -1175,11 +1201,16 @@ router.post('/:id/revisit', authorize('SiteVisit', 'create'), async (req: AuthRe
           actorId: userId,
         });
       }
+      await applySalesforceRuleWrites(tx, {
+        tenantId,
+        leadId: existing.leadId,
+        event: 'site visit created',
+        writes: siteVisitCreatedRuleWrites(new Date(parsed.data.scheduledAt)),
+      });
       await tagLeadSiteVisitEvents(tx, {
         tenantId,
         leadId: existing.leadId,
-        scheduledAt: new Date(parsed.data.scheduledAt),
-        projectName: project.name,
+        leadStatus: 'Site Visit Scheduled',
       });
 
       await tx.auditLog.create({

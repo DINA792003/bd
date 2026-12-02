@@ -3,7 +3,7 @@ import { EffectivePermissionService } from './effectivePermissions';
 import { canEditLead, getRecordScope } from './recordAccess';
 import { createOwnerHistory } from './ownerHistory';
 import { appendLeadProcessNote } from './leadNotes';
-import { reassignScheduledChildrenToOwner } from './leadReopenLifecycle';
+import { moveScheduledChildrenToLeadOwner } from './leadReopenLifecycle';
 
 export async function changeLeadOwner(params: {
   leadId: string;
@@ -79,10 +79,12 @@ export async function changeLeadOwner(params: {
         project: { select: { id: true, name: true } },
       },
     });
-    await reassignScheduledChildrenToOwner(tx, {
+    await moveScheduledChildrenToLeadOwner(tx, {
       tenantId: lead.tenantId,
       leadId: lead.id,
       newOwnerId: newOwner.id,
+      leadStatus: lead.status,
+      customFields: lead.customFields,
     });
 
     await createOwnerHistory({

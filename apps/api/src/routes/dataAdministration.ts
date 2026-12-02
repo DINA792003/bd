@@ -1,20 +1,20 @@
 import { Router, Response } from 'express';
-import { randomUUID } from 'node:crypto';
 import { parse } from 'csv-parse/sync';
 import { z } from 'zod';
-import { prisma, unitFieldTags } from '@dct-crm/db';
-import { followUpSchema, leadCreateSchema, leadUpdateSchema, resolveUnitLocation } from '@dct-crm/shared';
+import { prisma } from '@dct-crm/db';
+import { activitySchema, followUpSchema, leadCreateSchema, leadUpdateSchema, taskSchema } from '@dct-crm/shared';
+import { Prisma } from '@prisma/client';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/permissions';
 import { authorize } from '../middleware/authorization';
 import { bulkImportRecords, getRecord, listRecords, updateRecord } from '../services/dynamicCrud';
-import { getFieldDefinitions, getObjectDefinition, getUserFieldPermissions, getUserObjectPermissions } from '../services/metadata';
+import { getAllFieldDefinitions, getFieldDefinitions, getObjectDefinition, getUserFieldPermissions, getUserObjectPermissions, validateFieldValue } from '../services/metadata';
 import { EffectivePermissionService } from '../services/effectivePermissions';
 import {
   applyScope,
-  canAccessLead,
   getLeadRecordScope,
   getRecordScope,
+  getReportRecordAccessClause,
   getScopeClause,
   leadScopeClause,
 } from '../services/recordAccess';
@@ -24,7 +24,6 @@ import {
   sourceEnumValue,
   type LeadEnquiryInput,
 } from '../services/enquiryProcessing';
-import { moveLeadToBookedBucket } from '../services/bookedBucket';
 import {
   duplicateLeadFields,
   duplicateLeadMessage,
@@ -32,24 +31,24 @@ import {
   leadDuplicateContactKeys,
 } from '../services/leadDuplicateDetection';
 import { getLeadPicklistOptions, validateLeadPicklists } from '../services/leadPicklists';
-import { importUserRows } from '../services/userImport';
-import { ensureUserObjectOnce } from '../services/userObject';
-import { projectUpdateFields, updateProjectRecord } from './projects';
-import { updateUnitRecord } from './units';
-import { updateUserRecord, updateUserSchema } from './users';
-import { updateFollowUpRecord } from './followUps';
+import { createProjectRecord, projectSchema, projectUpdateFields, updateProjectRecord } from './projects';
+import { createUnitRecord, unitSchema, updateUnitRecord } from './units';
+import { createUserRecord, inviteUserSchema, updateUserRecord, updateUserSchema } from './users';
+import { createFollowUpRecord, updateFollowUpRecord } from './followUps';
 import { DuplicateScheduledFollowUpError } from '../services/followUpService';
-import { updateSiteVisitRecord, updateSiteVisitSchema } from './siteVisits';
-import { activityUpdateFields, updateActivityRecord } from './activities';
-import { callDetailUpdateSchema, updateCallDetailRecord } from './callDetails';
+import { createSiteVisitRecord, siteVisitCreationError, siteVisitSchema, updateSiteVisitRecord, updateSiteVisitSchema } from './siteVisits';
+import { isSiteVisitImportField, siteVisitImportFieldNames, withSiteVisitImportFields } from '../services/siteVisitImportFields';
+import { activityTaskLinkTableAvailable, activityUpdateFields, createActivityRecord, updateActivityRecord } from './activities';
+import { callDetailSchema, callDetailUpdateSchema, createCallDetailRecord, updateCallDetailRecord } from './callDetails';
+import { callDetailImportFieldNames, withCallDetailImportFields } from '../services/callDetailImportFields';
 import { enquiryUpdateSchema, updateEnquiryRecord } from './enquiries';
+import { LEAD_DIFFABLE_FIELDS, updateLeadRecord } from './leads';
 
 const router = Router();
 router.use(authenticate);
 const MAX_IMPORT_RECORDS = 100_000;
 const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
 const LEAD_IMPORT_BATCH_SIZE = 500;
-const STANDARD_IMPORT_BATCH_SIZE = 500;
 
 const STANDARD_EXPORT_MODELS: Record<string, string> = {
   lead: 'lead',
@@ -64,6 +63,7 @@ const STANDARD_EXPORT_MODELS: Record<string, string> = {
 const STANDARD_IMPORT_CONFIG: Record<string, { model: string; hasCreator: boolean }> = Object.fromEntries(
   Object.entries(STANDARD_EXPORT_MODELS).map(([name, model]) => [name, { model, hasCreator: ['lead', 'project', 'unit', 'task', 'followUp', 'activity'].includes(model) }])
 );
+STANDARD_IMPORT_CONFIG.calldetail = { model: 'callDetail', hasCreator: true };
 
 const LEAD_STATUSES = new Set([
   'NEW',
@@ -211,7 +211,153 @@ function importValueError(value: unknown, fieldType: string, rawValue?: string):
   return null;
 }
 
-const UNIT_IMPORT_STATUSES = new Set(['AVAILABLE', 'RESERVED', 'BOOKED', 'HOLD', 'SOLD', 'BLOCKED']);
+type CustomImportField = {
+  name: string;
+  label?: string;
+  fieldType?: string;
+  required: boolean;
+  editable?: boolean;
+  defaultValue?: string | null;
+  picklistValues?: Array<{ value: string; isActive?: boolean }>;
+  lookupObject?: string | null;
+  isCustomField?: boolean;
+  isStandardField?: boolean;
+};
+
+function prepareCustomImportRow(
+  row: Record<string, string>,
+  fields: CustomImportField[],
+  update: boolean,
+): { data: Record<string, unknown>; error?: string } {
+  const data: Record<string, unknown> = {};
+  for (const field of fields) {
+    const raw = row[field.name].trim();
+    if (!raw) {
+      if (field.required) return { data, error: `${field.label || field.name} is required` };
+      if (update) data[field.name] = null;
+      else data[field.name] = '';
+      continue;
+    }
+    const type = field.fieldType || 'text';
+    if (!['text', 'longText', 'richText', 'number', 'integer', 'decimal', 'currency', 'percentage', 'date', 'dateTime', 'time', 'boolean', 'email', 'phone', 'url', 'picklist', 'multiPicklist', 'lookup', 'relationship'].includes(type)) {
+      return { data, error: `${field.label || field.name}: unsupported field type ${type}.` };
+    }
+    let value: unknown;
+    if (type === 'multiPicklist' && raw.startsWith('[')) {
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        return { data, error: `${field.label || field.name}: Enter a valid JSON array of picklist values.` };
+      }
+      if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+        return { data, error: `${field.label || field.name}: Enter a valid JSON array of picklist values.` };
+      }
+    } else {
+      value = type === 'multiPicklist'
+        ? raw.split(';').map((item) => item.trim()).filter(Boolean)
+        : convertImportValue(raw, type);
+    }
+    if (type === 'multiPicklist' && Array.isArray(value) && value.length === 0) {
+      return { data, error: `${field.label || field.name}: Select a configured picklist value.` };
+    }
+    const conversionError = type === 'multiPicklist' ? null : importValueError(value, type, raw);
+    if (conversionError) return { data, error: `${field.label || field.name}: ${conversionError}` };
+    const storedValue = type === 'date' || type === 'dateTime' ? raw : value;
+    const validation = validateFieldValue(field, storedValue);
+    if (!validation.valid) return { data, error: validation.error || `Invalid value for ${field.label || field.name}.` };
+    if (type === 'picklist' || type === 'multiPicklist') {
+      const options = new Set((field.picklistValues || []).filter((option) => option.isActive !== false).map((option) => option.value));
+      const values = Array.isArray(storedValue) ? storedValue : [storedValue];
+      if (values.some((option) => typeof option !== 'string' || !options.has(option))) {
+        return { data, error: `${field.label || field.name}: Select a configured picklist value.` };
+      }
+    }
+    data[field.name] = storedValue;
+  }
+  return { data };
+}
+
+const STANDARD_REFERENCE_LOOKUPS = {
+  lead: (where: Record<string, unknown>) => prisma.lead.findFirst({ where, select: { id: true } }),
+  project: (where: Record<string, unknown>) => prisma.project.findFirst({ where, select: { id: true } }),
+  unit: (where: Record<string, unknown>) => prisma.unit.findFirst({ where, select: { id: true } }),
+  user: (where: Record<string, unknown>) => prisma.user.findFirst({ where, select: { id: true } }),
+  sitevisit: (where: Record<string, unknown>) => prisma.siteVisit.findFirst({ where, select: { id: true } }),
+  activity: (where: Record<string, unknown>) => prisma.activity.findFirst({ where, select: { id: true } }),
+  followup: (where: Record<string, unknown>) => prisma.followUp.findFirst({ where, select: { id: true } }),
+  calldetail: (where: Record<string, unknown>) => prisma.callDetail.findFirst({ where, select: { id: true } }),
+  booking: (where: Record<string, unknown>) => prisma.booking.findFirst({ where, select: { id: true } }),
+  receipt: (where: Record<string, unknown>) => prisma.receipt.findFirst({ where, select: { id: true } }),
+  quotation: (where: Record<string, unknown>) => prisma.quotation.findFirst({ where, select: { id: true } }),
+} as const;
+
+function isStandardReferenceKey(value: string): value is keyof typeof STANDARD_REFERENCE_LOOKUPS {
+  return Object.prototype.hasOwnProperty.call(STANDARD_REFERENCE_LOOKUPS, value);
+}
+
+type ReferenceTarget =
+  | { kind: 'custom'; name: string; allRecords: boolean }
+  | { kind: 'standard'; name: string; key: keyof typeof STANDARD_REFERENCE_LOOKUPS; scope: Record<string, unknown> | null };
+
+function customImportReferenceValidator(req: AuthRequest) {
+  const targets = new Map<string, Promise<ReferenceTarget | null>>();
+  const references = new Map<string, Promise<boolean>>();
+  return async (fields: CustomImportField[], data: Record<string, unknown>): Promise<string | null> => {
+    for (const field of fields) {
+      if (!['lookup', 'relationship'].includes(field.fieldType || '') || data[field.name] == null || data[field.name] === '') continue;
+      const targetName = field.lookupObject?.trim();
+      if (!targetName) return `${field.label || field.name}: related object is not configured.`;
+      if (!targets.has(targetName)) {
+        targets.set(targetName, (async () => {
+          const target = await getObjectDefinition(req.tenantId!, targetName);
+          if (!target || target.isActive === false) return null;
+          if (target.objectType === 'standard') {
+            const key = target.name.toLowerCase();
+            if (!isStandardReferenceKey(key)) return null;
+            const module = key === 'calldetail' ? 'ACTIVITY' : target.name.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
+            if (!req.user!.isSuperAdmin && !req.apiKey) {
+              const permissions = await EffectivePermissionService.getEffectivePermissionsCached(req.user!, req.user!.id);
+              if (!EffectivePermissionService.hasPermissionIn(permissions, `${module}_READ`)) return null;
+            }
+            const scope = await getReportRecordAccessClause(req.user!, target.name);
+            return { kind: 'standard' as const, name: target.name, key, scope };
+          }
+          if (target.objectType !== 'custom') return null;
+          const permissions = await getUserObjectPermissions(req.tenantId!, req.user!.id, target.name, req.user);
+          const fullAccess = req.user!.isSuperAdmin || (!permissions && (await EffectivePermissionService.getEffectivePermissionsCached(req.user!, req.user!.id))
+            .some((permission) => permission.name === 'FULL_SYSTEM_ACCESS'));
+          if (!fullAccess && !permissions?.canRead && !permissions?.viewAll && !permissions?.modifyAll) return null;
+          return { kind: 'custom' as const, name: target.name, allRecords: Boolean(fullAccess || permissions?.viewAll || permissions?.modifyAll) };
+        })());
+      }
+      const target = await targets.get(targetName)!;
+      if (!target) return `${field.label || field.name}: related object is unavailable or not supported.`;
+      const id = String(data[field.name]);
+      const key = JSON.stringify([target.name, id]);
+      if (!references.has(key)) {
+        references.set(key, (async () => {
+          if (target.kind === 'standard') {
+            const where = applyScope({ id, tenantId: req.tenantId! }, target.scope);
+            return Boolean(await STANDARD_REFERENCE_LOOKUPS[target.key](where));
+          }
+          const record = await getRecord(req.tenantId!, target.name, id);
+          return Boolean(record?.isActive && (target.allRecords || record.ownerId === req.user!.id));
+        })());
+      }
+      if (!(await references.get(key)!)) return `${field.label || field.name}: related record was not found or is inaccessible.`;
+    }
+    return null;
+  };
+}
+
+async function resolveTaskRelatedTo(validateReferences: ReturnType<typeof customImportReferenceValidator>, relatedId: string) {
+  const matches: Array<'siteVisitId' | 'projectId' | 'unitId'> = [];
+  for (const [name, field] of [['SiteVisit', 'siteVisitId'], ['Project', 'projectId'], ['Unit', 'unitId']] as const) {
+    const reference = { name: 'relatedTo', label: 'Related To', required: true, fieldType: 'lookup', lookupObject: name };
+    if (!await validateReferences([reference], { relatedTo: relatedId })) matches.push(field);
+  }
+  return matches.length === 1 ? matches[0] : null;
+}
 
 const UNIT_IMPORT_COLUMNS: Record<string, string> = {
   Unit_Number__c: 'number',
@@ -274,311 +420,14 @@ const TASK_UPDATE_COLUMNS: Record<string, string> = {
   sf_Priority: 'priority',
   sf_OwnerId: 'assignedToId',
   sf_WhoId: 'leadId',
+  sf_WhatId: 'relatedTo',
 };
-
-function importNumber(value: unknown) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) return Number(value);
-  return undefined;
-}
-
-function importText(value: unknown) {
-  if (value == null) return '';
-  return String(value).trim();
-}
-
-async function nextImportedUnitCode(tenantId: string) {
-  const rows = await prisma.$queryRaw<Array<{ unitCode: string }>>`
-    SELECT "unitCode"
-    FROM "Unit"
-    WHERE "tenantId" = ${tenantId}
-      AND "unitCode" ~ '^U-[0-9]+$'
-    ORDER BY LENGTH("unitCode") DESC, "unitCode" DESC
-    LIMIT 1
-  `;
-  const current = rows[0]?.unitCode ? Number(rows[0].unitCode.slice(2)) : 0;
-  const next = Number.isFinite(current) ? current + 1 : 1;
-  return `U-${String(next).padStart(4, '0')}`;
-}
-
-async function importUnitRecords(input: {
-  tenantId: string;
-  userId: string;
-  fields: string[];
-  records: Record<string, string>[];
-  fieldTypes: Map<string, string>;
-}) {
-  const projects = new Map<string, { id: string; name: string; projectType: string | null } | null>();
-  const users = new Map<string, string | null>();
-  const leads = new Map<string, string | null>();
-  let importedCount = 0;
-  const importErrors: { index: number; error: string }[] = [];
-  const rowResults: { index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }[] = [];
-
-  const resolveProject = async (value: string) => {
-    const key = value.trim().toLowerCase();
-    if (projects.has(key)) return projects.get(key) ?? null;
-    const project = await prisma.project.findFirst({
-      where: {
-        tenantId: input.tenantId,
-        OR: [{ id: value.trim() }, { name: { equals: value.trim(), mode: 'insensitive' } }],
-      },
-      select: { id: true, name: true, projectType: true },
-    });
-    projects.set(key, project);
-    return project;
-  };
-
-  const resolveUser = async (value: string) => {
-    const key = value.trim().toLowerCase();
-    if (users.has(key)) return users.get(key) ?? null;
-    const user = await prisma.user.findFirst({
-      where: {
-        tenantId: input.tenantId,
-        OR: [{ id: value.trim() }, { email: { equals: value.trim(), mode: 'insensitive' } }],
-      },
-      select: { id: true },
-    });
-    users.set(key, user?.id ?? null);
-    return user?.id ?? null;
-  };
-
-  const resolveLead = async (value: string) => {
-    const key = value.trim().toLowerCase();
-    if (leads.has(key)) return leads.get(key) ?? null;
-    const lead = await prisma.lead.findFirst({
-      where: {
-        tenantId: input.tenantId,
-        OR: [{ id: value.trim() }, { leadNumber: { equals: value.trim(), mode: 'insensitive' } }],
-      },
-      select: { id: true },
-    });
-    leads.set(key, lead?.id ?? null);
-    return lead?.id ?? null;
-  };
-
-  for (let index = 0; index < input.records.length; index += 1) {
-    const row = input.records[index];
-    const values: Record<string, unknown> = {};
-    for (const field of input.fields) {
-      const column = UNIT_IMPORT_COLUMNS[field];
-      if (!column || column === 'project') continue;
-      const value = convertImportValue(String(row[field] ?? ''), input.fieldTypes.get(field) || 'text');
-      if (value === undefined) continue;
-      values[column] = value;
-    }
-
-    const fail = (detail: string, safeToRetry = true) => {
-      const message = `Import failed on row ${index + 2}: ${detail}`;
-      importErrors.push({ index, error: message });
-      rowResults.push({ index, status: 'failed', error: message, safeToRetry });
-    };
-
-    const projectValue = input.fields
-      .filter((field) => UNIT_IMPORT_COLUMNS[field] === 'project')
-      .map((field) => String(row[field] ?? '').trim())
-      .find(Boolean);
-    if (!projectValue) {
-      fail('Project is required.');
-      continue;
-    }
-    const project = await resolveProject(projectValue);
-    if (!project) {
-      fail(`Project "${projectValue}" was not found for this company.`);
-      continue;
-    }
-
-    const number = importText(values.number);
-    const type = importText(values.type);
-    if (!number) {
-      fail('Unit Number is required.');
-      continue;
-    }
-    if (!type) {
-      fail('Unit Type is required.');
-      continue;
-    }
-    const price = importNumber(values.price);
-    if (price == null || price < 0) {
-      fail('Unit Price is required.');
-      continue;
-    }
-    const floor = values.floor == null || values.floor === '' ? null : importNumber(values.floor);
-    const buildupArea = values.buildupArea == null || values.buildupArea === '' ? null : importNumber(values.buildupArea);
-    const minimumBookingAmount = values.minimumBookingAmount == null || values.minimumBookingAmount === '' ? null : importNumber(values.minimumBookingAmount);
-    const gstValue = values.gst == null || values.gst === '' ? 0 : importNumber(String(values.gst).replace(/%\s*$/, ''));
-    const area = values.area == null || values.area === '' ? null : importNumber(values.area);
-    const areaField = values.areaField == null || values.areaField === '' ? null : importNumber(values.areaField);
-    if (floor === undefined || (floor != null && !Number.isInteger(floor))) {
-      fail('Floor must be a whole number.');
-      continue;
-    }
-    if (buildupArea === undefined || (buildupArea != null && !Number.isInteger(buildupArea))) {
-      fail('Buildup Area must be a whole number.');
-      continue;
-    }
-    if (minimumBookingAmount === undefined || (minimumBookingAmount != null && !Number.isInteger(minimumBookingAmount))) {
-      fail('Minimum Booking Amount must be a whole number.');
-      continue;
-    }
-    if (gstValue === undefined || gstValue == null || gstValue < 0 || gstValue > 100) {
-      fail('GST (%) must be a number between 0 and 100.');
-      continue;
-    }
-    const gst = Math.round(gstValue * 100) / 100;
-    if (area === undefined || (area != null && area < 0) || areaField === undefined || (areaField != null && areaField < 0)) {
-      fail('Area must be zero or greater.');
-      continue;
-    }
-
-    const status = importText(values.status).toUpperCase();
-    if (status && !UNIT_IMPORT_STATUSES.has(status)) {
-      fail('Status must be AVAILABLE, RESERVED, BOOKED, HOLD, SOLD, or BLOCKED.');
-      continue;
-    }
-    const allowedDiscount = importText(values.allowedDiscount);
-    if (allowedDiscount.length > 25) {
-      fail('Allowed Discountt can be at most 25 characters.');
-      continue;
-    }
-    const block = importText(values.block);
-    if (block.length > 255) {
-      fail('Block can be at most 255 characters.');
-      continue;
-    }
-
-    const location = resolveUnitLocation({
-      type,
-      block,
-      floor,
-      projectType: project.projectType,
-    });
-    if (!location.ok) {
-      fail(location.error);
-      continue;
-    }
-
-    const ownerValue = importText(values.ownerId);
-    const customerValue = importText(values.customerLeadId);
-    const bookingValue = importText(values.bookingLeadId);
-    const opportunityValue = importText(values.opportunityLeadId);
-    const ownerId = ownerValue ? await resolveUser(ownerValue) : null;
-    const customerLeadId = customerValue ? await resolveLead(customerValue) : null;
-    const bookingLeadId = bookingValue ? await resolveLead(bookingValue) : null;
-    const opportunityLeadId = opportunityValue ? await resolveLead(opportunityValue) : null;
-    if (ownerValue && !ownerId) {
-      fail(`Owner "${ownerValue}" was not found.`);
-      continue;
-    }
-    if (customerValue && !customerLeadId) {
-      fail(`Customer "${customerValue}" was not found.`);
-      continue;
-    }
-    if (bookingValue && !bookingLeadId) {
-      fail(`Opportunity "${bookingValue}" was not found.`);
-      continue;
-    }
-    if (opportunityValue && !opportunityLeadId) {
-      fail(`Opportunity "${opportunityValue}" was not found.`);
-      continue;
-    }
-
-    const registrationDate = values.registrationDate instanceof Date ? values.registrationDate : null;
-    if (values.registrationDate && !(registrationDate && !Number.isNaN(registrationDate.getTime()))) {
-      fail('Registration Date is not a valid date.');
-      continue;
-    }
-
-    const duplicate = await prisma.unit.findFirst({
-      where: {
-        tenantId: input.tenantId,
-        projectId: project.id,
-        number,
-        block: location.block,
-        floor: location.floor,
-      },
-      select: { id: true },
-    });
-    if (duplicate) {
-      fail('Unit number already exists in this location.');
-      continue;
-    }
-
-    const unitCode = importText(values.unitCode) || await nextImportedUnitCode(input.tenantId);
-    try {
-      const [unit] = await prisma.$transaction([
-        prisma.unit.create({
-          data: {
-            tenantId: input.tenantId,
-            projectId: project.id,
-            unitCode,
-            number,
-            type: location.type,
-            block: location.block,
-            floor: location.floor,
-            price,
-            area,
-            status: (status || 'AVAILABLE') as 'AVAILABLE',
-            buildupArea,
-            allowedDiscount: allowedDiscount || null,
-            minimumBookingAmount,
-            gst,
-            msp: importText(values.msp) || null,
-            plc: importText(values.plc) || null,
-            nonPlc: importText(values.nonPlc) || null,
-            registrationDate,
-            ownerId,
-            customerLeadId,
-            bookingLeadId,
-            opportunityLeadId,
-            createdById: input.userId,
-            updatedById: input.userId,
-            customFields: unitFieldTags({
-              allowedDiscount: allowedDiscount || null,
-              price,
-              buildupArea,
-              createdById: input.userId,
-              customerLeadId,
-              floor: location.floor,
-              updatedById: input.userId,
-              minimumBookingAmount,
-              gst,
-              msp: importText(values.msp) || null,
-              nonPlc: importText(values.nonPlc) || null,
-              bookingLeadId,
-              opportunityLeadId,
-              ownerId,
-              plc: importText(values.plc) || null,
-              projectId: project.id,
-              projectName: project.name,
-              registrationDate,
-              area,
-              areaField,
-              status: status || 'AVAILABLE',
-              unitCode,
-              number,
-              type: location.type,
-              block: location.block,
-            }),
-          },
-        }),
-        prisma.project.update({
-          where: { id: project.id },
-          data: { totalUnits: { increment: 1 } },
-        }),
-      ]);
-      importedCount += 1;
-      rowResults.push({ index, status: 'success', id: unit.id, action: 'CREATE' });
-    } catch (error: any) {
-      const detail = error?.code === 'P2002'
-        ? 'Unit number already exists in this location.'
-        : 'This row could not be saved.';
-      fail(detail, false);
-    }
-  }
-
-  return { importedCount, importErrors, rowResults };
-}
+const TASK_IMPORT_FIELDS = Object.keys(TASK_UPDATE_COLUMNS);
+const TASK_IMPORT_REQUIRED = ['sf_Subject', 'sf_ActivityDate', 'sf_Status', 'sf_OwnerId', 'sf_WhoId', 'sf_WhatId'];
+const TASK_STATUS_VALUES: Record<string, string> = {
+  'not started': 'PLANNED', planned: 'PLANNED', 'in progress': 'IN_PROGRESS', completed: 'COMPLETED', canceled: 'CANCELLED', cancelled: 'CANCELLED',
+};
+const TASK_PRIORITY_VALUES: Record<string, string> = { low: 'LOW', normal: 'MEDIUM', medium: 'MEDIUM', high: 'HIGH' };
 
 function isAllocatedProjectField(field: { name: string; label?: string }): boolean {
   const normalizedName = field.name.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -595,7 +444,17 @@ function isAllocatedProjectField(field: { name: string; label?: string }): boole
   ].includes(normalizedName) || normalizedLabel === 'allocatedproject';
 }
 
-router.post('/import', requirePermission('DATA_IMPORT'), async (req: AuthRequest, res: Response) => {
+router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res: Response, next) => {
+  const objectName = typeof req.body?.objectName === 'string' ? req.body.objectName.trim().toLowerCase() : '';
+  return objectName === 'project' ? authorize('Project', 'create')(req, res, next)
+    : objectName === 'unit' ? authorize('Unit', 'create')(req, res, next)
+    : objectName === 'user' ? authorize('User', 'create')(req, res, next)
+    : objectName === 'activity' ? authorize('Activity', 'create')(req, res, next)
+    : objectName === 'task' ? authorize('Task', 'create')(req, res, () => authorize('Activity', 'create')(req, res, next))
+    : objectName === 'calldetail' ? authorize('CallDetail', 'create')(req, res, () => authorize('Activity', 'create')(req, res, next))
+    : objectName === 'followup' ? authorize('FollowUp', 'create')(req, res, next)
+    : objectName === 'sitevisit' ? authorize('SiteVisit', 'create')(req, res, next) : next();
+}, async (req: AuthRequest, res: Response) => {
   let leadImportJobId: string | undefined;
   let leadImportCounts: { totalRows: number; createdCount: number; linkedCount: number } | undefined;
   try {
@@ -613,11 +472,40 @@ router.post('/import', requirePermission('DATA_IMPORT'), async (req: AuthRequest
       return res.status(413).json({ success: false, error: 'CSV imports are limited to 25 MB.' });
     }
 
-    if (objectName.trim().toLowerCase() === 'user') await ensureUserObjectOnce(req.tenantId!);
     const object = await getObjectDefinition(req.tenantId!, objectName.trim());
     if (!object) return res.status(404).json({ success: false, error: 'Object not found' });
     const normalizedObjectName = String(object?.name || objectName.trim()).trim().toLowerCase();
-    const availableFields = (await getFieldDefinitions(req.tenantId!, object.id) as Array<{ name: string; label?: string; required: boolean; isActive: boolean; isSystemField: boolean; fieldType?: string }>).filter((field) => field.isActive && !field.isSystemField);
+    if (object.objectType !== 'custom' && normalizedObjectName !== 'user' && !STANDARD_IMPORT_CONFIG[normalizedObjectName]) {
+      return res.status(501).json({
+        success: false,
+        error: 'Bulk import is not supported for this standard object.',
+        notProcessed: true,
+      });
+    }
+    if (object.objectType !== 'custom' && !['lead', 'project', 'unit', 'user', 'activity', 'followup', 'sitevisit', 'task', 'calldetail'].includes(normalizedObjectName)) {
+      return res.status(501).json({
+        success: false,
+        error: 'Bulk import is not supported for this standard object until its normal creation workflow is supported.',
+        notProcessed: true,
+      });
+    }
+    const allStandardFields = ['followup', 'sitevisit', 'task', 'calldetail'].includes(normalizedObjectName) && object.objectType !== 'custom'
+      ? await getAllFieldDefinitions(req.tenantId!, object.id, object.name) : null;
+    const fieldDefinitions = (allStandardFields
+      ? (normalizedObjectName === 'sitevisit' ? withSiteVisitImportFields(allStandardFields, object.id)
+        : normalizedObjectName === 'calldetail' ? withCallDetailImportFields(allStandardFields, object.id) : allStandardFields)
+        .filter((field) => field.visible !== false)
+      : await getFieldDefinitions(req.tenantId!, object.id)) as Array<CustomImportField & { isActive: boolean; isSystemField: boolean }>;
+    const userInsert = normalizedObjectName === 'user' && object.objectType !== 'custom';
+    const callDetailInsert = normalizedObjectName === 'calldetail' && object.objectType !== 'custom';
+    const availableFields = fieldDefinitions.filter((field) => field.isActive &&
+      (!field.isSystemField || (userInsert && ['email', 'profileId'].includes(field.name)) || (callDetailInsert && field.name === 'leadId')));
+    if (normalizedObjectName === 'activity' && object.objectType !== 'custom' &&
+        fieldDefinitions.length === 0 && (await getAllFieldDefinitions(req.tenantId!, object.id, object.name)).length === 0) {
+      for (const name of activityUpdateFields) {
+        availableFields.push({ name, label: name, required: name === 'type' || name === 'subject', isActive: true, isSystemField: false, fieldType: 'text' });
+      }
+    }
     if (normalizedObjectName === 'lead' && !availableFields.some((field) => field.name === 'originalSubmissionId')) {
       availableFields.push({
         name: 'originalSubmissionId',
@@ -641,7 +529,75 @@ router.post('/import', requirePermission('DATA_IMPORT'), async (req: AuthRequest
     if (invalidFields.length > 0) {
       return res.status(400).json({ success: false, error: `Invalid fields: ${invalidFields.join(', ')}` });
     }
-    const requiredFields = availableFields.filter((field) => field.required).map((field) => field.name);
+    if (['project', 'unit', 'activity', 'followup', 'sitevisit', 'task', 'calldetail'].includes(normalizedObjectName) && object.objectType !== 'custom') {
+      const isUnit = normalizedObjectName === 'unit';
+      const isActivity = normalizedObjectName === 'activity';
+      const isFollowUp = normalizedObjectName === 'followup';
+      const isSiteVisit = normalizedObjectName === 'sitevisit';
+      const isTask = normalizedObjectName === 'task';
+      const isCallDetail = normalizedObjectName === 'calldetail';
+      const unsupported = fields.filter((name: string) => isUnit
+        ? !Object.prototype.hasOwnProperty.call(UNIT_UPDATE_COLUMNS, name)
+        : isActivity ? !activityUpdateFields.includes(name)
+        : isFollowUp ? !Object.prototype.hasOwnProperty.call(followUpSchema.shape, name)
+        : isSiteVisit ? !availableFields.some((field) => field.name === name && isSiteVisitImportField(field))
+        : isTask ? !TASK_IMPORT_FIELDS.includes(name)
+        : isCallDetail ? !callDetailImportFieldNames.includes(name)
+        : !projectUpdateFields.includes(name));
+      if (unsupported.length) {
+        return res.status(400).json({ success: false, error: `Fields not supported for ${isUnit ? 'Unit' : isActivity ? 'Activity' : isFollowUp ? 'FollowUp' : isSiteVisit ? 'SiteVisit' : isTask ? 'Task' : isCallDetail ? 'CallDetail' : 'Project'} imports: ${unsupported.join(', ')}`, notProcessed: true });
+      }
+      if (isUnit) {
+        const destinations = fields.map((name: string) => UNIT_UPDATE_COLUMNS[name]);
+        if (new Set(destinations).size !== destinations.length) {
+          return res.status(400).json({ success: false, error: 'Map each CRM field only once.', notProcessed: true });
+        }
+      }
+      const fieldPermissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
+      const deniedFields = fields.filter((name: string) =>
+        (!(isCallDetail && name === 'leadId') && availableFields.some((field) => field.name === name && field.editable === false))
+        || fieldPermissions.some((permission) => permission.fieldName === name && (!permission.canEdit || ((isSiteVisit || isTask || isCallDetail) && !permission.canRead))));
+      if (deniedFields.length) {
+        return res.status(403).json({ success: false, error: `You cannot edit fields: ${deniedFields.join(', ')}`, notProcessed: true });
+      }
+    }
+    if (userInsert) {
+      const supported = new Set(['email', 'firstName', 'lastName', 'phone', 'profileId', 'roleId']);
+      const unsupported = fields.filter((name: string) => !supported.has(name));
+      if (unsupported.length) {
+        return res.status(400).json({ success: false, error: `Fields not supported for User imports: ${unsupported.join(', ')}`, notProcessed: true });
+      }
+      const fieldPermissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
+      const denied = fields.filter((name: string) =>
+        (!['email', 'profileId'].includes(name) && availableFields.some((field) => field.name === name && field.editable === false))
+        || fieldPermissions.some((permission) => permission.fieldName === name && !permission.canEdit));
+      if (denied.length) {
+        return res.status(403).json({ success: false, error: `You cannot edit fields: ${denied.join(', ')}`, notProcessed: true });
+      }
+    }
+    if (object.objectType === 'custom') {
+      if (fields.includes('ownerId') || fieldDefinitions.some((field) => field.name === 'ownerId' && field.defaultValue != null)) {
+        return res.status(400).json({ success: false, error: 'Assign record owners through the normal owner action.', notProcessed: true });
+      }
+      const permissions = await getUserObjectPermissions(req.tenantId!, req.user!.id, object.name || objectName.trim(), req.user);
+      const fullAccess = req.user!.isSuperAdmin || (!permissions && (await EffectivePermissionService.getEffectivePermissionsCached(req.user!, req.user!.id))
+        .some((permission) => permission.name === 'FULL_SYSTEM_ACCESS'));
+      if (!fullAccess && !permissions?.canCreate && !permissions?.modifyAll) {
+        return res.status(403).json({ success: false, error: 'Insufficient permissions to create records for this object.', notProcessed: true });
+      }
+      const fieldPermissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
+      const deniedFields = fields.filter((name: string) =>
+        availableFields.some((field) => field.name === name && field.editable === false)
+        || fieldPermissions.some((permission) => permission.fieldName === name && !permission.canEdit));
+      if (deniedFields.length) {
+        return res.status(403).json({ success: false, error: `You cannot edit fields: ${deniedFields.join(', ')}`, notProcessed: true });
+      }
+    }
+    const requiredFields = [...new Set([
+      ...availableFields.filter((field) => field.required).map((field) => field.name),
+      ...(normalizedObjectName === 'task' && object.objectType !== 'custom' ? TASK_IMPORT_REQUIRED : []),
+      ...(callDetailInsert ? ['leadId', 'callType', 'startAt', 'endAt'] : []),
+    ])];
     const missingRequired = requiredFields.filter((field) => !fields.includes(field));
     if (missingRequired.length > 0) {
       return res.status(400).json({ success: false, error: `Please select all required fields: ${missingRequired.join(', ')}`, notProcessed: true });
@@ -659,22 +615,33 @@ router.post('/import', requirePermission('DATA_IMPORT'), async (req: AuthRequest
     if (missingCsvFields.length > 0) {
       return res.status(400).json({ success: false, error: `CSV is missing selected fields: ${missingCsvFields.join(', ')}` });
     }
-    if (normalizedObjectName === 'user') {
-      const userImport = await importUserRows({
-        tenantId: req.tenantId!,
-        actorId: req.user!.id,
-        rows,
-      });
-      if (userImport.importedCount === 0 && userImport.importErrors.length > 0) {
-        return res.status(400).json({
-          success: false,
-          error: userImport.importErrors[0].error,
-          data: { count: 0, errors: userImport.importErrors, rowResults: userImport.rowResults },
-        });
+    if (userInsert) {
+      const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+      for (const [index, row] of rows.entries()) {
+        const data = Object.fromEntries((fields as string[])
+          .filter((field) => String(row[field] ?? '').trim() !== '')
+          .map((field) => [field, row[field].trim()]));
+        const parsed = inviteUserSchema.safeParse(data);
+        if (!parsed.success) {
+          const issue = parsed.error.issues[0];
+          rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid User values.', safeToRetry: true });
+          continue;
+        }
+        try {
+          const result = await createUserRecord(req.tenantId!, req.user!.id, parsed.data);
+          if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+          else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
+        } catch (error) {
+          console.error('User import failed:', error);
+          rowResults.push({ index, status: 'failed', error: 'This User could not be created.', safeToRetry: false });
+        }
       }
-      return res.status(201).json({
-        success: true,
-        data: { count: userImport.importedCount, errors: userImport.importErrors, rowResults: userImport.rowResults },
+      const count = rowResults.filter((row) => row.status === 'success').length;
+      const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
+      return res.status(count ? 201 : 400).json({
+        success: count > 0,
+        ...(count ? {} : { error: errors[0]?.error || 'No Users were imported.' }),
+        data: { count, errors, rowResults },
       });
     }
 
@@ -702,9 +669,8 @@ router.post('/import', requirePermission('DATA_IMPORT'), async (req: AuthRequest
     }
 
     const records = rows.map((row) => Object.fromEntries(fields.map((field) => [field, row[field] ?? ''])));
-    const standardConfig = STANDARD_IMPORT_CONFIG[objectName.trim().toLowerCase()];
+    const standardConfig = object.objectType === 'custom' ? undefined : STANDARD_IMPORT_CONFIG[normalizedObjectName];
     if (standardConfig) {
-      const delegate = (prisma as any)[standardConfig.model];
       const fieldTypes = new Map(availableFields.map((field: any) => [field.name, field.fieldType]));
 
       if (standardConfig.model === 'lead') {
@@ -1110,83 +1076,390 @@ router.post('/import', requirePermission('DATA_IMPORT'), async (req: AuthRequest
       }
 
       if (standardConfig.model === 'unit') {
-        const unitImport = await importUnitRecords({
-          tenantId: req.tenantId!,
-          userId: req.user!.id,
-          fields,
-          records,
-          fieldTypes,
-        });
-        if (unitImport.importedCount === 0 && unitImport.importErrors.length > 0) {
-          return res.status(400).json({
-            success: false,
-            error: unitImport.importErrors[0].error,
-            data: { count: 0, errors: unitImport.importErrors, rowResults: unitImport.rowResults },
-          });
+        const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+        const numericFields = new Set(['floor', 'area', 'price', 'buildupArea', 'minimumBookingAmount', 'areaField', 'gst']);
+        for (const [index, row] of records.entries()) {
+          const data: Record<string, unknown> = {};
+          let invalidValue = '';
+          for (const field of fields as string[]) {
+            const raw = String(row[field] ?? '').trim();
+            if (!raw) continue;
+            const destination = UNIT_UPDATE_COLUMNS[field];
+            if (numericFields.has(destination)) {
+              const value = Number(raw);
+              if (!Number.isFinite(value)) { invalidValue = `${field}: Enter a valid number.`; break; }
+              data[destination] = value;
+            } else {
+              data[destination] = destination === 'status' ? raw.toUpperCase() : raw;
+            }
+          }
+          if (invalidValue) {
+            rowResults.push({ index, status: 'failed', error: invalidValue, safeToRetry: true });
+            continue;
+          }
+          const validation = unitSchema.safeParse(data);
+          if (!validation.success) {
+            const issue = validation.error.issues[0];
+            rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid Unit values.', safeToRetry: true });
+            continue;
+          }
+          try {
+            const result = await createUnitRecord(req.tenantId!, req.user!.id, validation.data);
+            if (result.status !== 201) {
+              rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+            } else {
+              rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
+            }
+          } catch (error) {
+            console.error('Unit import failed:', error);
+            const duplicate = error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+            rowResults.push({ index, status: 'failed', error: duplicate ? 'A Unit with this number or generated code already exists.' : 'This Unit could not be created.', safeToRetry: duplicate });
+          }
         }
-        return res.status(201).json({
-          success: true,
-          data: { count: unitImport.importedCount, errors: unitImport.importErrors, rowResults: unitImport.rowResults },
+        const count = rowResults.filter((row) => row.status === 'success').length;
+        const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
+        return res.status(count ? 201 : 400).json({
+          success: count > 0,
+          ...(count ? {} : { error: errors[0]?.error || 'No Units were imported.' }),
+          data: { count, errors, rowResults },
         });
       }
 
-      let importedCount = 0;
-      const importErrors: { index: number; error: string }[] = [];
-      const rowResults: { index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string }[] = [];
-      for (let start = 0; start < records.length; start += STANDARD_IMPORT_BATCH_SIZE) {
-        const batch = records.slice(start, start + STANDARD_IMPORT_BATCH_SIZE).map((row, offset) => {
-          const data: Record<string, unknown> = { id: randomUUID(), tenantId: req.tenantId! };
-          for (const field of fields) {
-            const value = convertImportValue(String(row[field] ?? ''), fieldTypes.get(field) || 'text');
-            if (value !== undefined) data[field] = value;
+      if (standardConfig.model === 'activity') {
+        const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+        for (const [index, row] of records.entries()) {
+          const data: Record<string, string> = {};
+          for (const field of fields as string[]) {
+            const value = String(row[field] ?? '').trim();
+            if (value) data[field] = ['type', 'status', 'priority'].includes(field) ? value.toUpperCase() : value;
           }
-          if (standardConfig.hasCreator) data.creatorId = req.user!.id;
-          return { index: start + offset, data };
+          if (data.dueDate && Number.isNaN(new Date(data.dueDate).getTime())) {
+            rowResults.push({ index, status: 'failed', error: 'dueDate: Enter a valid date.', safeToRetry: true });
+            continue;
+          }
+          const parsed = activitySchema.safeParse(data);
+          if (!parsed.success) {
+            const issue = parsed.error.issues[0];
+            rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid Activity values.', safeToRetry: true });
+            continue;
+          }
+          try {
+            const leadIds = new Set([parsed.data.leadId, parsed.data.customerId].filter((id): id is string => Boolean(id)));
+            let missingLead = false;
+            for (const id of leadIds) {
+              if (!await prisma.lead.findFirst({ where: { id, tenantId: req.tenantId! }, select: { id: true } })) {
+                missingLead = true;
+                break;
+              }
+            }
+            if (missingLead) {
+              rowResults.push({ index, status: 'failed', error: 'Linked lead was not found in this company.', safeToRetry: true });
+              continue;
+            }
+            const result = await createActivityRecord(req, parsed.data);
+            if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+            else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
+          } catch (error) {
+            console.error('Activity import failed:', error);
+            rowResults.push({ index, status: 'failed', error: 'This Activity could not be created.', safeToRetry: false });
+          }
+        }
+        const count = rowResults.filter((row) => row.status === 'success').length;
+        const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
+        return res.status(count ? 201 : 400).json({
+          success: count > 0,
+          ...(count ? {} : { error: errors[0]?.error || 'No Activities were imported.' }),
+          data: { count, errors, rowResults },
         });
-        try {
-          await delegate.createMany({ data: batch.map(({ data }) => data) });
-          importedCount += batch.length;
-          batch.forEach(({ index, data }) => rowResults.push({ index, status: 'success', id: String(data.id), action: 'CREATE' }));
-        } catch (batchError) {
-          console.error('Batched standard-record import failed; retrying the affected rows individually:', batchError);
-          for (const { index, data } of batch) {
-            try {
-              await delegate.create({ data });
-              importedCount += 1;
-              rowResults.push({ index, status: 'success', id: String(data.id), action: 'CREATE' });
-            } catch (error: any) {
-              const detail = error?.meta?.cause || error?.message || 'Invalid row';
-              const message = `Import failed on row ${index + 2}: ${detail}`;
-              importErrors.push({ index, error: message });
-              rowResults.push({ index, status: 'failed', error: message });
+      }
+
+      if (standardConfig.model === 'callDetail') {
+        const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+        for (const [index, row] of records.entries()) {
+          const data: Record<string, string> = {};
+          for (const field of fields as string[]) {
+            const value = String(row[field] ?? '').trim();
+            if (value) data[field] = ['callType', 'status'].includes(field) ? value.toUpperCase() : value;
+          }
+          const parsed = callDetailSchema.safeParse(data);
+          if (!parsed.success) {
+            const issue = parsed.error.issues[0];
+            rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.join('.')}: ${issue.message}` : 'Invalid Call Detail values.', safeToRetry: true });
+            continue;
+          }
+          try {
+            const result = await createCallDetailRecord(req, parsed.data);
+            if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+            else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
+          } catch (error) {
+            console.error('Call Detail import failed:', error);
+            rowResults.push({ index, status: 'failed', error: 'This Call Detail could not be created.', safeToRetry: false });
+          }
+        }
+        const count = rowResults.filter((row) => row.status === 'success').length;
+        const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
+        return res.status(count ? 201 : 400).json({
+          success: count > 0,
+          ...(count ? {} : { error: errors[0]?.error || 'No Call Details were imported.' }),
+          data: { count, errors, rowResults },
+        });
+      }
+
+      if (standardConfig.model === 'task') {
+        const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+        const validateReferences = customImportReferenceValidator(req);
+        for (const [index, row] of records.entries()) {
+          const status = TASK_STATUS_VALUES[String(row.sf_Status || '').trim().toLowerCase()];
+          const rawPriority = String(row.sf_Priority || '').trim().toLowerCase();
+          const priority = rawPriority ? TASK_PRIORITY_VALUES[rawPriority] : undefined;
+          if (!status || (rawPriority && !priority)) {
+            rowResults.push({ index, status: 'failed', error: 'Unsupported Task status or priority.', safeToRetry: true });
+            continue;
+          }
+          const date = taskSchema.shape.dueDate.safeParse(row.sf_ActivityDate);
+          if (!date.success) {
+            rowResults.push({ index, status: 'failed', error: `sf_ActivityDate: ${date.error.issues[0]?.message || 'Invalid date.'}`, safeToRetry: true });
+            continue;
+          }
+          const data = {
+            type: 'TASK',
+            subject: String(row.sf_Subject || '').trim(),
+            description: String(row.sf_Description || '').trim() || undefined,
+            dueDate: date.data,
+            status,
+            priority,
+            assignedToId: String(row.sf_OwnerId || '').trim(),
+            leadId: String(row.sf_WhoId || '').trim(),
+          };
+          const parsed = activitySchema.safeParse(data);
+          if (!parsed.success) {
+            const issue = parsed.error.issues[0];
+            rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.join('.')}: ${issue.message}` : 'Invalid Task values.', safeToRetry: true });
+            continue;
+          }
+          try {
+            const lead = await prisma.lead.findFirst({ where: { id: parsed.data.leadId!, tenantId: req.tenantId! }, select: { id: true } });
+            if (!lead) {
+              rowResults.push({ index, status: 'failed', error: 'Linked Lead was not found in this company.', safeToRetry: true });
+              continue;
+            }
+            const relatedId = String(row.sf_WhatId || '').trim();
+            const relatedField = await resolveTaskRelatedTo(validateReferences, relatedId);
+            if (!relatedField) {
+              rowResults.push({ index, status: 'failed', error: 'Related To must identify one accessible Site Visit, Project or Unit.', safeToRetry: true });
+              continue;
+            }
+            const result = await createActivityRecord(req, { ...parsed.data, [relatedField]: relatedId }, true);
+            if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+            else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
+          } catch (error) {
+            console.error('Task import failed:', error);
+            rowResults.push({ index, status: 'failed', error: 'This Task could not be created.', safeToRetry: false });
+          }
+        }
+        const count = rowResults.filter((row) => row.status === 'success').length;
+        const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
+        return res.status(count ? 201 : 400).json({
+          success: count > 0,
+          ...(count ? {} : { error: errors[0]?.error || 'No Tasks were imported.' }),
+          data: { count, errors, rowResults },
+        });
+      }
+
+      if (standardConfig.model === 'siteVisit') {
+        const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+        const customFields = availableFields.filter((field) => fields.includes(field.name) && !siteVisitImportFieldNames.includes(field.name));
+        const validateReferences = customImportReferenceValidator(req);
+        for (const [index, row] of records.entries()) {
+          const data: Record<string, unknown> = {};
+          let invalidValue = '';
+          for (const field of fields as string[]) {
+            if (!siteVisitImportFieldNames.includes(field)) continue;
+            const value = String(row[field] ?? '').trim();
+            if (!value) continue;
+            if (field === 'transportRequired') {
+              const normalized = value.toLowerCase();
+              if (!['true', 'false', '1', '0', 'yes', 'no'].includes(normalized)) {
+                invalidValue = `${field}: Enter a valid true/false value.`;
+                break;
+              }
+              data[field] = ['true', '1', 'yes'].includes(normalized);
+            } else if (field === 'rating') {
+              const number = Number(value);
+              if (!Number.isFinite(number)) { invalidValue = `${field}: Enter a valid number.`; break; }
+              data[field] = number;
+            } else {
+              data[field] = field === 'status' ? value.toUpperCase() : value;
+            }
+          }
+          const parsed = siteVisitSchema.safeParse(data);
+          if (invalidValue || !parsed.success) {
+            const issue = parsed.success ? undefined : parsed.error.issues[0];
+            rowResults.push({ index, status: 'failed', error: invalidValue || (issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid SiteVisit values.'), safeToRetry: true });
+            continue;
+          }
+          if (parsed.data.status === 'CANCELLED' && parsed.data.assigneeId) {
+            rowResults.push({ index, status: 'failed', error: 'An assignee cannot be set when creating a cancelled site visit.', safeToRetry: true });
+            continue;
+          }
+          try {
+            const custom = prepareCustomImportRow(row, customFields, false);
+            const customError = custom.error || await validateReferences(customFields, custom.data);
+            if (customError) {
+              rowResults.push({ index, status: 'failed', error: customError, safeToRetry: true });
+              continue;
+            }
+            const result = await createSiteVisitRecord(req, { ...parsed.data, ...(customFields.length ? { customFields: custom.data } : {}) });
+            if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+            else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
+          } catch (error) {
+            const knownError = siteVisitCreationError(error);
+            if (knownError) rowResults.push({ index, status: 'failed', error: knownError.error, safeToRetry: true });
+            else {
+              console.error('SiteVisit import failed:', error);
+              rowResults.push({ index, status: 'failed', error: 'This SiteVisit could not be created.', safeToRetry: false });
             }
           }
         }
-      }
-
-      if (importedCount === 0 && importErrors.length > 0) {
-        return res.status(400).json({
-          success: false,
-          error: importErrors[0].error,
-          data: { count: 0, errors: importErrors, rowResults },
+        const count = rowResults.filter((row) => row.status === 'success').length;
+        const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
+        return res.status(count ? 201 : 400).json({
+          success: count > 0,
+          ...(count ? {} : { error: errors[0]?.error || 'No SiteVisits were imported.' }),
+          data: { count, errors, rowResults },
         });
       }
-      return res.status(201).json({
-        success: true,
-        data: { count: importedCount, errors: importErrors, rowResults },
-      });
+
+      if (standardConfig.model === 'followUp') {
+        const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+        for (const [index, row] of records.entries()) {
+          const data: Record<string, unknown> = {};
+          let invalidValue = '';
+          for (const field of fields as string[]) {
+            const value = String(row[field] ?? '').trim();
+            if (!value) continue;
+            if (['awaitedFollowUp', 'isSystemCancelled', 'testCheckbox'].includes(field)) {
+              const normalized = value.toLowerCase();
+              if (!['true', 'false', '1', '0', 'yes', 'no'].includes(normalized)) {
+                invalidValue = `${field}: Enter a valid true/false value.`;
+                break;
+              }
+              data[field] = ['true', '1', 'yes'].includes(normalized);
+            } else {
+              data[field] = field === 'status' ? value.toUpperCase() : value;
+            }
+          }
+          if (invalidValue) {
+            rowResults.push({ index, status: 'failed', error: invalidValue, safeToRetry: true });
+            continue;
+          }
+          const parsed = followUpSchema.safeParse(data);
+          if (!parsed.success) {
+            const issue = parsed.error.issues[0];
+            rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid FollowUp values.', safeToRetry: true });
+            continue;
+          }
+          if (Number.isNaN(new Date(parsed.data.dueDate).getTime())) {
+            rowResults.push({ index, status: 'failed', error: 'dueDate: Enter a valid date.', safeToRetry: true });
+            continue;
+          }
+          try {
+            const result = await createFollowUpRecord(req, parsed.data);
+            if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+            else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
+          } catch (error) {
+            if (error instanceof DuplicateScheduledFollowUpError) {
+              rowResults.push({ index, status: 'failed', error: error.message, safeToRetry: true });
+            } else {
+              console.error('FollowUp import failed:', error);
+              rowResults.push({ index, status: 'failed', error: 'This FollowUp could not be created.', safeToRetry: false });
+            }
+          }
+        }
+        const count = rowResults.filter((row) => row.status === 'success').length;
+        const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
+        return res.status(count ? 201 : 400).json({
+          success: count > 0,
+          ...(count ? {} : { error: errors[0]?.error || 'No FollowUps were imported.' }),
+          data: { count, errors, rowResults },
+        });
+      }
+
+      if (standardConfig.model === 'project') {
+        const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+        const numericFields = new Set(['latitude', 'longitude', 'allowedRadiusMeters', 'totalUnits']);
+        for (const [index, row] of records.entries()) {
+          const data: Record<string, unknown> = {};
+          let invalidValue = '';
+          for (const field of fields as string[]) {
+            const raw = String(row[field] ?? '').trim();
+            if (!raw) continue;
+            if (numericFields.has(field)) {
+              const value = Number(raw);
+              if (!Number.isFinite(value)) { invalidValue = `${field}: Enter a valid number.`; break; }
+              data[field] = value;
+            } else {
+              data[field] = raw;
+            }
+          }
+          if (invalidValue) {
+            rowResults.push({ index, status: 'failed', error: invalidValue, safeToRetry: true });
+            continue;
+          }
+          const validation = projectSchema.safeParse(data);
+          if (!validation.success) {
+            const issue = validation.error.issues[0];
+            rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid Project values.', safeToRetry: true });
+            continue;
+          }
+          try {
+            const result = await createProjectRecord(req.tenantId!, req.user!.id, validation.data);
+            rowResults.push({ index, status: 'success', id: result.project.id, action: 'CREATE', ...(result.warning ? { warning: result.warning } : {}) });
+          } catch (error) {
+            console.error('Project import failed:', error);
+            rowResults.push({ index, status: 'failed', error: 'This Project could not be created.', safeToRetry: false });
+          }
+        }
+        const count = rowResults.filter((row) => row.status === 'success').length;
+        const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
+        return res.status(count ? 201 : 400).json({
+          success: count > 0,
+          ...(count ? {} : { error: errors[0]?.error || 'No Projects were imported.' }),
+          data: { count, errors, rowResults },
+        });
+      }
+
+      return res.status(501).json({ success: false, error: 'Bulk import is not supported for this standard object.', notProcessed: true });
     }
 
-    const result = await bulkImportRecords(req.tenantId!, objectName.trim(), records, req.user!.id);
-    const rowResults = result.rowResults;
-    if (result.created === 0 && result.errors.length > 0) {
+    const selectedFields = availableFields.filter((field) => fields.includes(field.name));
+    const validateReferences = customImportReferenceValidator(req);
+    const prepared: Array<{ index: number; data: Record<string, unknown>; error?: string }> = [];
+    for (const [index, row] of records.entries()) {
+      const preparedRow = prepareCustomImportRow(row, selectedFields, false);
+      const error = preparedRow.error || await validateReferences(selectedFields, preparedRow.data) || undefined;
+      prepared.push({ index, data: preparedRow.data, error });
+    }
+    const validRows = prepared.filter((row) => !row.error);
+    const result = validRows.length
+      ? await bulkImportRecords(req.tenantId!, objectName.trim(), validRows.map((row) => row.data), req.user!.id)
+      : { created: 0, errors: [], rowResults: [] };
+    const rowResults = [
+      ...prepared.filter((row) => row.error).map((row) => ({
+        index: row.index, status: 'failed' as const, error: row.error, safeToRetry: true,
+      })),
+      ...result.rowResults.map((row) => ({ ...row, index: validRows[row.index].index })),
+    ].sort((a, b) => a.index - b.index);
+    const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error: error || 'Invalid row' }));
+    const finalResult = { ...result, errors, rowResults };
+    if (result.created === 0 && errors.length > 0) {
       return res.status(400).json({
         success: false,
-        error: `No records were imported. ${result.errors[0].error}`,
-        data: { ...result, rowResults },
+        error: `No records were imported. ${errors[0].error}`,
+        data: finalResult,
       });
     }
-    res.status(201).json({ success: true, data: { ...result, rowResults } });
+    res.status(201).json({ success: true, data: finalResult });
   } catch (error: any) {
     if (leadImportJobId) {
       try {
@@ -1211,11 +1484,123 @@ router.post('/import', requirePermission('DATA_IMPORT'), async (req: AuthRequest
   }
 });
 
+async function updateLeadImportRows(req: AuthRequest, res: Response, objectName: string, fields: string[], csv: string) {
+  if (!fields.includes('id')) {
+    return res.status(400).json({ success: false, error: 'Map the Lead record ID to update Leads.', notProcessed: true });
+  }
+  if (new Set(fields).size !== fields.length) {
+    return res.status(400).json({ success: false, error: 'Map each CRM field only once.', notProcessed: true });
+  }
+  const object = await getObjectDefinition(req.tenantId!, objectName);
+  if (!object) return res.status(404).json({ success: false, error: 'Object not found', notProcessed: true });
+  const definitions = (await getFieldDefinitions(req.tenantId!, object.id) as Array<CustomImportField & {
+    isActive: boolean;
+    isSystemField: boolean;
+    isCustomField?: boolean;
+    isStandardField?: boolean;
+  }>).filter((field) => field.isActive && !field.isSystemField);
+  const available = new Map(definitions.map((field) => [field.name, field]));
+  const nativeFields = new Set(Object.keys(leadUpdateSchema.shape));
+  const persistedFields = new Set<string>(LEAD_DIFFABLE_FIELDS);
+  const protectedFields = new Set(['ownerId', 'projectId', 'score', 'statusId', 'customFields']);
+  const invalidFields = fields.filter((name) => {
+    if (name === 'id') return false;
+    const field = available.get(name);
+    return !field || protectedFields.has(name) || (nativeFields.has(name) && !persistedFields.has(name))
+      || (!nativeFields.has(name) && !(field.isCustomField && !field.isStandardField));
+  });
+  if (invalidFields.length) {
+    return res.status(400).json({ success: false, error: `Fields not supported for Lead updates: ${invalidFields.join(', ')}`, notProcessed: true });
+  }
+  const permissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
+  const deniedFields = fields.filter((name) => name !== 'id' && (
+    available.get(name)?.editable === false || permissions.some((permission) => permission.fieldName === name && !permission.canEdit)
+  ));
+  if (deniedFields.length) {
+    return res.status(403).json({ success: false, error: `You cannot edit fields: ${deniedFields.join(', ')}`, notProcessed: true });
+  }
+  if (Buffer.byteLength(csv, 'utf8') > MAX_IMPORT_BYTES) {
+    return res.status(413).json({ success: false, error: 'CSV updates are limited to 25 MB.', notProcessed: true });
+  }
+  let rows: Record<string, string>[];
+  try {
+    rows = parse(csv, {
+      columns: (headers: string[]) => {
+        if (new Set(headers).size !== headers.length) throw new Error('CSV column names must be unique.');
+        return headers;
+      },
+      skip_empty_lines: true, bom: true, trim: true,
+    }) as Record<string, string>[];
+  } catch (error) {
+    return res.status(400).json({ success: false, error: error instanceof Error ? error.message : 'Invalid CSV.', notProcessed: true });
+  }
+  if (!rows.length || rows.length > MAX_IMPORT_RECORDS) {
+    return res.status(400).json({ success: false, error: `Provide between 1 and ${MAX_IMPORT_RECORDS.toLocaleString()} rows.`, notProcessed: true });
+  }
+  const missing = fields.filter((field) => !Object.prototype.hasOwnProperty.call(rows[0], field));
+  if (missing.length) {
+    return res.status(400).json({ success: false, error: `CSV is missing selected fields: ${missing.join(', ')}`, notProcessed: true });
+  }
+  const customFields = definitions.filter((field) => fields.includes(field.name) && !nativeFields.has(field.name));
+  const validateReferences = customImportReferenceValidator(req);
+  const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; warning?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+  const seenIds = new Set<string>();
+  for (const [index, row] of rows.entries()) {
+    const fail = (error: string, safeToRetry = true) => rowResults.push({ index, status: 'failed', error, safeToRetry });
+    const id = row.id.trim();
+    if (!id) { fail('Lead record ID is required.'); continue; }
+    if (seenIds.has(id)) { fail('The Lead record ID appears more than once in this upload.'); continue; }
+    seenIds.add(id);
+    const custom = prepareCustomImportRow(row, customFields, true);
+    if (custom.error) { fail(custom.error); continue; }
+    const referenceError = await validateReferences(customFields, custom.data);
+    if (referenceError) { fail(referenceError); continue; }
+    const data: Record<string, unknown> = {};
+    if (customFields.length) data.customFields = custom.data;
+    let invalidValue = '';
+    for (const name of fields) {
+      if (name === 'id' || !nativeFields.has(name)) continue;
+      const field = available.get(name)!;
+      const raw = row[name].trim();
+      if (!raw) {
+        const acceptsNull = leadUpdateSchema.safeParse({ [name]: null }).success;
+        const acceptsBlank = leadUpdateSchema.safeParse({ [name]: '' }).success;
+        if (field.required || (!acceptsNull && !acceptsBlank)) {
+          invalidValue = `${field.label || name} cannot be cleared through the Lead workflow.`;
+          break;
+        }
+        data[name] = acceptsNull ? null : '';
+        continue;
+      }
+      const value = convertImportValue(raw, field.fieldType || 'text');
+      const error = importValueError(value, field.fieldType || 'text', raw);
+      if (error) { invalidValue = `${field.label || name}: ${error}`; break; }
+      data[name] = name === 'status' && typeof value === 'string' ? normalizeLeadStatus(value) : value;
+    }
+    if (invalidValue) { fail(invalidValue); continue; }
+    if (!Object.keys(data).length) { fail('Map at least one field to update.'); continue; }
+    const result = await updateLeadRecord(req, id, data, req.tenantId!);
+    if (!result.body.success) {
+      fail(result.body.error || 'Lead update failed.', result.status < 500);
+      continue;
+    }
+    rowResults.push({ index, status: 'success', id, action: 'UPDATE' });
+  }
+  const updated = rowResults.filter((row) => row.status === 'success').length;
+  const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
+  return res.status(updated ? 200 : 400).json({
+    success: updated > 0,
+    ...(updated ? {} : { error: errors[0]?.error || 'No Leads were updated.' }),
+    data: { count: updated, updated, created: 0, errors, rowResults },
+  });
+}
+
 router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res: Response, next) => {
   const objectName = typeof req.body?.objectName === 'string' ? req.body.objectName.trim().toLowerCase() : '';
-  if (['project', 'unit', 'user', 'followup', 'sitevisit', 'activity', 'task', 'calldetail', 'enquiry'].includes(objectName)) {
-    const name = objectName === 'project' ? 'Project' : objectName === 'unit' ? 'Unit' : objectName === 'user' ? 'User' : objectName === 'followup' ? 'FollowUp' : objectName === 'sitevisit' ? 'SiteVisit' : objectName === 'task' ? 'Task' : objectName === 'calldetail' ? 'CallDetail' : objectName === 'enquiry' ? 'Enquiry' : 'Activity';
-    return authorize(name, 'edit')(req, res, next);
+  if (['lead', 'project', 'unit', 'user', 'followup', 'sitevisit', 'activity', 'task', 'calldetail', 'enquiry'].includes(objectName)) {
+    const name = objectName === 'lead' ? 'Lead' : objectName === 'project' ? 'Project' : objectName === 'unit' ? 'Unit' : objectName === 'user' ? 'User' : objectName === 'followup' ? 'FollowUp' : objectName === 'sitevisit' ? 'SiteVisit' : objectName === 'task' ? 'Task' : objectName === 'calldetail' ? 'CallDetail' : objectName === 'enquiry' ? 'Enquiry' : 'Activity';
+    return authorize(name, 'edit')(req, res, () =>
+      objectName === 'task' ? authorize('Activity', 'edit')(req, res, next) : next());
   }
   return next();
 }, async (req: AuthRequest, res: Response) => {
@@ -1246,12 +1631,15 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
       if (!fields.includes('id')) {
         return res.status(400).json({ success: false, error: `Map the ${label} record ID to update records.`, notProcessed: true });
       }
-      const definitions = (await getFieldDefinitions(req.tenantId!, object.id))
-        .filter((field: { isActive: boolean; isSystemField: boolean }) => field.isActive && !field.isSystemField);
+      const definitions = (isTask
+        ? await getAllFieldDefinitions(req.tenantId!, object.id, object.name)
+        : await getFieldDefinitions(req.tenantId!, object.id))
+        .filter((field: { isActive: boolean; isSystemField: boolean; visible?: boolean; editable?: boolean }) =>
+          field.isActive && !field.isSystemField && (!isTask || (field.visible !== false && field.editable !== false)));
       const available = new Set(definitions.map((field: { name: string }) => field.name));
       const invalidFields = fields.filter((field: string) => field !== 'id' && ((isActivity
         ? !activityUpdateFields.includes(field)
-        : isTask ? !Object.prototype.hasOwnProperty.call(TASK_UPDATE_COLUMNS, field)
+        : isTask ? !available.has(field) || !Object.prototype.hasOwnProperty.call(TASK_UPDATE_COLUMNS, field)
         : !available.has(field)) || (isUnit
         ? !Object.prototype.hasOwnProperty.call(UNIT_UPDATE_COLUMNS, field)
         : isUser ? !Object.prototype.hasOwnProperty.call(updateUserSchema.shape, field)
@@ -1269,7 +1657,7 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
         return res.status(400).json({ success: false, error: 'Map each CRM field only once.', notProcessed: true });
       }
       const fieldPermissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
-      const deniedFields = fields.filter((field: string) => field !== 'id' && fieldPermissions.some((permission) => permission.fieldName === field && !permission.canEdit));
+      const deniedFields = fields.filter((field: string) => field !== 'id' && fieldPermissions.some((permission) => permission.fieldName === field && (!permission.canEdit || (isTask && !permission.canRead))));
       if (deniedFields.length) {
         return res.status(403).json({ success: false, error: `You cannot edit fields: ${deniedFields.join(', ')}`, notProcessed: true });
       }
@@ -1284,8 +1672,9 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
       if (missing.length) {
         return res.status(400).json({ success: false, error: `CSV is missing selected fields: ${missing.join(', ')}`, notProcessed: true });
       }
-      const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+      const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; warning?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
       const userScope = isUser ? await getRecordScope(req.user!, 'User', 'USER') : null;
+      const validateTaskReferences = isTask ? customImportReferenceValidator(req) : null;
       const numericFields = new Set(isUnit
         ? ['floor', 'area', 'price', 'buildupArea', 'minimumBookingAmount', 'areaField', 'gst']
         : isSiteVisit ? ['rating'] : isUser || isFollowUp || isActivity || isTask || isCallDetail || isEnquiry ? [] : ['latitude', 'longitude', 'allowedRadiusMeters', 'totalUnits']);
@@ -1308,10 +1697,7 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
             data[destination] = value;
           } else if (isTask && ['status', 'priority'].includes(destination)) {
             const value = row[field].trim().toLowerCase();
-            const options: Record<string, Record<string, string>> = {
-              status: { 'not started': 'PLANNED', 'in progress': 'IN_PROGRESS', completed: 'COMPLETED', canceled: 'CANCELLED', cancelled: 'CANCELLED' },
-              priority: { low: 'LOW', normal: 'MEDIUM', medium: 'MEDIUM', high: 'HIGH' },
-            };
+            const options: Record<string, Record<string, string>> = { status: TASK_STATUS_VALUES, priority: TASK_PRIORITY_VALUES };
             const normalized = options[destination][value];
             if (!normalized) { invalidValue = `${field}: Unsupported task ${destination}.`; break; }
             data[destination] = normalized;
@@ -1323,7 +1709,8 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
               break;
             }
             data[destination] = ['true', '1', 'yes'].includes(value);
-          } else if ((isFollowUp || isActivity || isTask) && destination === 'dueDate' && Number.isNaN(new Date(row[field]).getTime())) {
+          } else if ((isTask && destination === 'dueDate' && !taskSchema.shape.dueDate.safeParse(row[field]).success)
+            || ((isFollowUp || isActivity) && destination === 'dueDate' && Number.isNaN(new Date(row[field]).getTime()))) {
             invalidValue = `${field}: Enter a valid date.`;
             break;
           } else {
@@ -1385,6 +1772,13 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
             if (result.status !== 200) { fail(result.error); continue; }
             rowResults.push({ index, status: 'success', id: result.data.id, action: 'UPDATE' });
           } else if (isTask) {
+            if (typeof data.relatedTo === 'string') {
+              const relatedId = data.relatedTo.trim();
+              const relatedField = await resolveTaskRelatedTo(validateTaskReferences!, relatedId);
+              if (!relatedField) { fail('Related To must identify one accessible Site Visit, Project or Unit.'); continue; }
+              delete data.relatedTo;
+              data[relatedField] = relatedId;
+            }
             if (typeof data.leadId === 'string') {
               const leadValue = data.leadId.trim();
               const lead = await prisma.lead.findFirst({
@@ -1417,7 +1811,7 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
           } else {
             const result = await updateProjectRecord(req.tenantId!, req.user!.id, id, data);
             if (!result) { fail('Project not found.'); continue; }
-            rowResults.push({ index, status: 'success', id: result.project.id, action: 'UPDATE' });
+            rowResults.push({ index, status: 'success', id: result.project.id, action: 'UPDATE', ...(result.warning ? { warning: result.warning } : {}) });
           }
         } catch (error) {
           if (error instanceof z.ZodError) {
@@ -1449,6 +1843,12 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
       const object = await getObjectDefinition(req.tenantId!, objectName.trim());
       if (!object) return res.status(404).json({ success: false, error: 'Object not found' });
       if (object.objectType === 'custom') {
+        if (new Set(fields).size !== fields.length) {
+          return res.status(400).json({ success: false, error: 'Map each CRM field only once.', notProcessed: true });
+        }
+        if (fields.includes('ownerId')) {
+          return res.status(400).json({ success: false, error: 'Assign record owners through the normal owner action.', notProcessed: true });
+        }
         if (!fields.includes('id')) {
           return res.status(400).json({ success: false, error: 'Map the record ID to update custom records.', notProcessed: true });
         }
@@ -1458,22 +1858,35 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
         if (!fullAccess && !permissions?.canUpdate && !permissions?.modifyAll) {
           return res.status(403).json({ success: false, error: 'Insufficient permissions to update this object.', notProcessed: true });
         }
-        const definitions = (await getFieldDefinitions(req.tenantId!, object.id))
+        const definitions = (await getFieldDefinitions(req.tenantId!, object.id) as Array<CustomImportField & { isActive: boolean; isSystemField: boolean }>)
           .filter((field: { isActive: boolean; isSystemField: boolean }) => field.isActive && !field.isSystemField);
-        const available = new Map<string, string>(definitions.map((field: { name: string; fieldType: string }) => [field.name, field.fieldType]));
+        const available = new Map(definitions.map((field) => [field.name, field]));
         const invalidFields = fields.filter((field: string) => field !== 'id' && !available.has(field));
         if (invalidFields.length) {
           return res.status(400).json({ success: false, error: `Invalid fields: ${invalidFields.join(', ')}`, notProcessed: true });
         }
         const fieldPermissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
-        const deniedFields = fields.filter((field: string) => field !== 'id' && fieldPermissions.some((permission) => permission.fieldName === field && !permission.canEdit));
+        const deniedFields = fields.filter((field: string) => field !== 'id' && (
+          available.get(field)?.editable === false
+          || fieldPermissions.some((permission) => permission.fieldName === field && !permission.canEdit)));
         if (deniedFields.length) {
           return res.status(403).json({ success: false, error: `You cannot edit fields: ${deniedFields.join(', ')}`, notProcessed: true });
         }
         if (Buffer.byteLength(csv, 'utf8') > MAX_IMPORT_BYTES) {
           return res.status(413).json({ success: false, error: 'CSV updates are limited to 25 MB.', notProcessed: true });
         }
-        const rows = parse(csv, { columns: true, skip_empty_lines: true, bom: true, trim: true }) as Record<string, string>[];
+        let rows: Record<string, string>[];
+        try {
+          rows = parse(csv, {
+            columns: (headers: string[]) => {
+              if (new Set(headers).size !== headers.length) throw new Error('CSV column names must be unique.');
+              return headers;
+            },
+            skip_empty_lines: true, bom: true, trim: true,
+          }) as Record<string, string>[];
+        } catch (error) {
+          return res.status(400).json({ success: false, error: error instanceof Error ? error.message : 'Invalid CSV.', notProcessed: true });
+        }
         if (!rows.length || rows.length > MAX_IMPORT_RECORDS) {
           return res.status(400).json({ success: false, error: `Provide between 1 and ${MAX_IMPORT_RECORDS.toLocaleString()} rows.`, notProcessed: true });
         }
@@ -1482,6 +1895,8 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
           return res.status(400).json({ success: false, error: `CSV is missing selected fields: ${missing.join(', ')}`, notProcessed: true });
         }
         const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
+        const selectedFields = definitions.filter((field) => fields.includes(field.name));
+        const validateReferences = customImportReferenceValidator(req);
         for (const [index, row] of rows.entries()) {
           const fail = (message: string, safeToRetry = true) => rowResults.push({ index, status: 'failed', error: message, safeToRetry });
           const id = String(row.id || '').trim();
@@ -1492,19 +1907,11 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
             fail('You do not have access to update this record.');
             continue;
           }
-          const data: Record<string, unknown> = {};
-          let invalidValue = '';
-          for (const field of fields as string[]) {
-            if (field === 'id' || !String(row[field] ?? '').trim()) continue;
-            const raw = row[field];
-            const fieldType = available.get(field) || 'text';
-            const value = convertImportValue(raw, fieldType);
-            const error = importValueError(value, fieldType, raw);
-            if (error) { invalidValue = `${field}: ${error}`; break; }
-            data[field] = fieldType === 'date' || fieldType === 'dateTime' ? raw : value;
-          }
+          const { data, error: invalidValue } = prepareCustomImportRow(row, selectedFields, true);
           if (invalidValue) { fail(invalidValue); continue; }
-          if (!Object.keys(data).length) { fail('Provide at least one non-empty field to update.'); continue; }
+          if (!Object.keys(data).length) { fail('Map at least one field to update.'); continue; }
+          const referenceError = await validateReferences(selectedFields, data);
+          if (referenceError) { fail(referenceError); continue; }
           try {
             const updated = await updateRecord(req.tenantId!, object.name, id, data, req.user!.id);
             if (!updated) { fail('Record not found.'); continue; }
@@ -1528,276 +1935,19 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
         data: { objectName, fieldCount: fields.length },
       });
     }
-    if (!fields.includes('originalSubmissionId')) {
-      return res.status(400).json({
-        success: false,
-        error: 'Map a CSV column to Enquiry Original Submission ID to update Leads. Contact details are never used as update keys.',
-      });
-    }
-    if (!fields.includes('source')) {
-      return res.status(400).json({ success: false, error: 'Map Lead Source so the source-system ID can be resolved within its source namespace.' });
-    }
-    const object = await getObjectDefinition(req.tenantId!, objectName.trim());
-    if (!object) return res.status(404).json({ success: false, error: 'Object not found' });
-    const definitions = (await getFieldDefinitions(req.tenantId!, object.id) as Array<{
-      name: string;
-      required: boolean;
-      isActive: boolean;
-      isSystemField: boolean;
-      fieldType?: string;
-    }>).filter((field) => field.isActive && !field.isSystemField);
-    if (!definitions.some((field) => field.name === 'originalSubmissionId')) {
-      definitions.push({ name: 'originalSubmissionId', required: false, isActive: true, isSystemField: false, fieldType: 'text' });
-    }
-    const availableNames = new Set(definitions.map((field) => field.name));
-    const invalidFields = fields.filter((field: string) => !availableNames.has(field));
-    if (invalidFields.length) {
-      return res.status(400).json({ success: false, error: `Invalid fields: ${invalidFields.join(', ')}` });
-    }
-    const rows = parse(csv, { columns: true, skip_empty_lines: true, bom: true, trim: true }) as Record<string, string>[];
-    if (!rows.length) return res.status(400).json({ success: false, error: 'CSV must contain at least one data row' });
-    if (rows.length > MAX_IMPORT_RECORDS) {
-      return res.status(400).json({ success: false, error: `Import is limited to ${MAX_IMPORT_RECORDS.toLocaleString()} records per request` });
-    }
-    const missingCsvFields = fields.filter((field: string) => !Object.prototype.hasOwnProperty.call(rows[0], field));
-    if (missingCsvFields.length) {
-      return res.status(400).json({ success: false, error: `CSV is missing selected fields: ${missingCsvFields.join(', ')}` });
-    }
-
-    const leadFields = new Set(Object.keys(leadCreateSchema.shape));
-    const enquiryFields = new Set([
-      'secondaryPhone', 'tertiaryPhone', 'secondaryEmail', 'tertiaryEmail', 'originalSubmissionId',
-      'countryCode', 'secondaryCountryCode', 'tertiaryCountryCode', 'subSource', 'campaignId',
-      'campaign', 'subCampaignId', 'subCampaign', 'medium', 'enquiryDescription', 'channelPartner',
-      'enquiryDate',
-    ]);
-    const fieldTypes = new Map(definitions.map((field) => [field.name, field.fieldType || 'text']));
-    const picklists = await getLeadPicklistOptions(req.tenantId!);
-    const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string }> = [];
-    const seenExternalIds = new Set<string>();
-    let updatedCount = 0;
-    let createdCount = 0;
-    for (let index = 0; index < rows.length; index += 1) {
-      const row = rows[index];
-      const fail = (detail: string) => rowResults.push({
-        index,
-        status: 'failed',
-        error: `Update failed on row ${index + 2}: ${detail}`,
-      });
-      const sourceSystemId = String(row.originalSubmissionId || '').trim();
-      const source = String(row.source || '').trim();
-      if (!sourceSystemId || !source) {
-        fail('Enquiry Original Submission ID and Lead Source are required to locate a Lead.');
-        continue;
-      }
-      const sourcePrefix = `${source.toUpperCase()}:`;
-      const canonicalId = sourceSystemId.toUpperCase().startsWith(sourcePrefix)
-        ? `${sourcePrefix}${sourceSystemId.slice(sourcePrefix.length)}`
-        : `${sourcePrefix}${sourceSystemId}`;
-      if (seenExternalIds.has(canonicalId)) {
-        fail('The Enquiry Original Submission ID appears more than once in this upload.');
-        continue;
-      }
-      seenExternalIds.add(canonicalId);
-      const sourceOptions = picklists.get('source');
-      if (!sourceOptions?.has(source)) {
-        fail('Select a configured Lead Source for this company.');
-        continue;
-      }
-      const existingEnquiry = await prisma.enquiry.findFirst({
-        where: { tenantId: req.tenantId!, originalSubmissionId: canonicalId },
-        include: { lead: true },
-      });
-      if (existingEnquiry?.lead && existingEnquiry.lead.tenantId !== req.tenantId) {
-        fail('No Lead matched this Enquiry Original Submission ID in this company.');
-        continue;
-      }
-      if (existingEnquiry?.lead && !(await canAccessLead(req.user!, existingEnquiry.lead))) {
-        fail('You do not have permission to update this Lead.');
-        continue;
-      }
-      const leadData: Record<string, unknown> = {};
-      const customPatch: Record<string, unknown> = {};
-      const enquiryData: Record<string, unknown> = {};
-      let invalidValue: string | null = null;
-      for (const field of fields as string[]) {
-        if (field === 'originalSubmissionId') continue;
-        const raw = String(row[field] ?? '').trim();
-        if (!raw) continue;
-        const value = convertImportValue(raw, fieldTypes.get(field) || 'text');
-        if (value === undefined) continue;
-        invalidValue = importValueError(value, fieldTypes.get(field) || 'text', raw);
-        if (invalidValue) break;
-        if (field === 'status' && typeof value === 'string') leadData[field] = normalizeLeadStatus(value);
-        else if (leadFields.has(field)) leadData[field] = value;
-        else if (enquiryFields.has(field)) enquiryData[field] = value;
-        else customPatch[field] = value;
-      }
-      if (invalidValue) {
-        fail(invalidValue);
-        continue;
-      }
-      const picklistError = validateLeadPicklists(leadData, picklists, { partial: true });
-      if (picklistError) {
-        fail(picklistError.message);
-        continue;
-      }
-      const mergedCustomFields = {
-        ...(existingEnquiry?.lead?.customFields && typeof existingEnquiry.lead.customFields === 'object'
-          ? existingEnquiry.lead.customFields as Record<string, unknown>
-          : {}),
-        ...customPatch,
-      };
-      if (Object.keys(customPatch).length) leadData.customFields = mergedCustomFields;
-      const validatedPatch = leadUpdateSchema.safeParse(leadData);
-      if (!validatedPatch.success) {
-        fail(validatedPatch.error.issues[0]?.message || 'Invalid Lead values.');
-        continue;
-      }
-      if (!existingEnquiry?.lead) {
-        const missingRequired = definitions
-          .filter((field) => field.required)
-          .filter((field) => !String(row[field.name] ?? '').trim())
-          .map((field) => field.name);
-        if (missingRequired.length > 0) {
-          fail(`Empty required fields for a new Lead: ${missingRequired.join(', ')}`);
-          continue;
-        }
-        const createInput = leadCreateSchema.safeParse({
-          ...validatedPatch.data,
-          source,
-          phone: validatedPatch.data.phone || '',
-          company: validatedPatch.data.company || [validatedPatch.data.firstName, validatedPatch.data.lastName].filter(Boolean).join(' '),
-          customFields: mergedCustomFields,
-        });
-        if (!createInput.success) {
-          fail(createInput.error.issues[0]?.message || 'Required Lead fields are missing.');
-          continue;
-        }
-        const requiredPicklistError = validateLeadPicklists(createInput.data, picklists, { validateRequired: true });
-        if (requiredPicklistError) {
-          fail(requiredPicklistError.message);
-          continue;
-        }
-        const externalId = canonicalId.slice(sourcePrefix.length);
-        try {
-          const created = await processLeadEnquiryBatch([{
-            tenantId: req.tenantId!,
-            userId: req.user!.id,
-            profileName: req.user!.profileName,
-            lead: createInput.data,
-            bookedBucketSource: createInput.data.status === 'BOOKED' ? 'import' : undefined,
-            enquiry: {
-              source,
-              originalSubmissionId: externalId,
-              subSource: String(row.subSource || row.leadSubSource || '') || undefined,
-              campaignId: String(row.campaignId || '') || undefined,
-              campaign: String(row.campaign || '') || undefined,
-              subCampaignId: String(row.subCampaignId || '') || undefined,
-              subCampaign: String(row.subCampaign || '') || undefined,
-              secondaryPhone: String(row.secondaryPhone || '') || undefined,
-              tertiaryPhone: String(row.tertiaryPhone || '') || undefined,
-              secondaryEmail: String(row.secondaryEmail || '') || undefined,
-              tertiaryEmail: String(row.tertiaryEmail || '') || undefined,
-              countryCode: String(row.countryCode || '91'),
-              secondaryCountryCode: String(row.secondaryCountryCode || row.countryCode || '91'),
-              tertiaryCountryCode: String(row.tertiaryCountryCode || row.secondaryCountryCode || row.countryCode || '91'),
-              medium: String(row.medium || '') || undefined,
-              description: String(row.enquiryDescription || row.description || '') || undefined,
-              channelPartner: String(row.channelPartner || '') || undefined,
-              enquiryDate: row.enquiryDate ? new Date(String(row.enquiryDate)) : undefined,
-            },
-          }], { rejectDuplicates: true });
-          createdCount += created.filter((result) => result.action === 'NEW_LEAD').length;
-          updatedCount += created.filter((result) => result.action !== 'NEW_LEAD').length;
-          rowResults.push({ index, status: 'success', id: created[0]?.leadId, action: created[0]?.action });
-        } catch (error: any) {
-          const duplicateFields = Array.isArray(error?.duplicateFields)
-            ? error.duplicateFields.filter((field: unknown) => field === 'phone' || field === 'email')
-            : [];
-          fail(error?.message === 'DUPLICATE_LEAD'
-            ? duplicateLeadMessage(duplicateFields)
-            : error?.validationErrors?.[0]?.message || error?.message || 'This row could not be saved.');
-        }
-        continue;
-      }
-      const duplicateInput = leadDuplicateInputForEnquiry({
-          tenantId: req.tenantId!,
-          userId: req.user!.id,
-          profileName: req.user!.profileName,
-          lead: { ...existingEnquiry.lead, ...validatedPatch.data } as any,
-          enquiry: {
-            source,
-            countryCode: String(row.countryCode || existingEnquiry.countryCode || '91'),
-            secondaryCountryCode: String(row.secondaryCountryCode || existingEnquiry.secondaryCountryCode || ''),
-            tertiaryCountryCode: String(row.tertiaryCountryCode || existingEnquiry.tertiaryCountryCode || ''),
-            secondaryPhone: String(row.secondaryPhone || existingEnquiry.secondaryPhone || ''),
-            tertiaryPhone: String(row.tertiaryPhone || existingEnquiry.tertiaryPhone || ''),
-            secondaryEmail: String(row.secondaryEmail || existingEnquiry.secondaryEmail || ''),
-            tertiaryEmail: String(row.tertiaryEmail || existingEnquiry.tertiaryEmail || ''),
-          } as any,
-        });
-      const duplicates = await findLeadDuplicatesBatch(prisma, req.tenantId!, [duplicateInput]);
-      const otherMatches = (duplicates[0] || []).filter((match) => match.lead.id !== existingEnquiry.lead.id);
-      if (otherMatches.length) {
-        fail(duplicateLeadMessage(duplicateLeadFields(otherMatches)));
-        continue;
-      }
-      try {
-        await prisma.$transaction(async (tx) => {
-          if (Object.keys(validatedPatch.data).length) {
-            await tx.lead.update({ where: { id: existingEnquiry.lead.id }, data: validatedPatch.data });
-          }
-          if (existingEnquiry.lead.status !== 'BOOKED' && validatedPatch.data.status === 'BOOKED') {
-            await moveLeadToBookedBucket(existingEnquiry.lead.id, 'import', tx, req.user!.id);
-          }
-          if (Object.keys(enquiryData).length || source !== existingEnquiry.source) {
-            const nextExternalId = canonicalId;
-            await tx.enquiry.update({
-              where: { id: existingEnquiry.id },
-              data: {
-                ...enquiryData,
-                source,
-                originalSubmissionId: nextExternalId,
-                updatedById: req.user!.id,
-              },
-            });
-          }
-          await tx.auditLog.create({
-            data: {
-              tenantId: req.tenantId!,
-              userId: req.user!.id,
-              leadId: existingEnquiry.lead.id,
-              action: 'LEAD_UPDATED',
-              objectType: 'Lead',
-              objectId: existingEnquiry.lead.id,
-              oldValues: Object.fromEntries(Object.keys(validatedPatch.data).map((field) => [field, (existingEnquiry.lead as any)[field]])),
-              newValues: validatedPatch.data as any,
-            },
-          });
-        });
-        updatedCount += 1;
-        rowResults.push({ index, status: 'success', id: existingEnquiry.lead.id, action: 'UPDATE' });
-      } catch (error) {
-        console.error('Lead data update row transaction failed:', error);
-        fail(error instanceof Error && error.message === 'BOOKED_BUCKET_ADMIN_FALLBACK_NOT_FOUND'
-          ? 'No active company administrator is available for the Booked Bucket fallback.'
-          : 'This row could not be saved.');
-      }
-    }
-    const errors = rowResults.filter((result) => result.status === 'failed').map(({ index, error }) => ({ index, error }));
-    return res.status(updatedCount > 0 ? 200 : 400).json({
-      success: updatedCount + createdCount > 0,
-      ...(updatedCount + createdCount === 0 ? { error: errors[0]?.error || 'No Leads were updated.' } : {}),
-      data: { count: updatedCount + createdCount, created: createdCount, updated: updatedCount, errors, rowResults },
-    });
+    return await updateLeadImportRows(req, res, objectName.trim(), fields, csv);
   } catch (error: any) {
     console.error('Lead data update error:', error);
     return res.status(400).json({ success: false, error: error.message || 'Update failed' });
   }
 });
 
-router.get('/export/:objectName', requirePermission('DATA_EXPORT'), async (req: AuthRequest, res: Response) => {
+router.get('/export/:objectName', requirePermission('DATA_EXPORT'), (req: AuthRequest, res: Response, next) => {
+  if (req.params.objectName.toLowerCase() === 'task') {
+    return authorize('Task', 'read')(req, res, () => authorize('Activity', 'read')(req, res, next));
+  }
+  return next();
+}, async (req: AuthRequest, res: Response) => {
   try {
     const { page = '1', limit = '1000', search, sortBy, sortOrder, fields: fieldsQuery, ...filters } = req.query;
     const fields = typeof fieldsQuery === 'string' ? fieldsQuery.split(',').map((field) => field.trim()).filter(Boolean) : [];
@@ -1806,15 +1956,86 @@ router.get('/export/:objectName', requirePermission('DATA_EXPORT'), async (req: 
     let exportRows: any[];
 
     const standardModel = STANDARD_EXPORT_MODELS[req.params.objectName.toLowerCase()];
-    if (standardModel) {
+    if (standardModel === 'task') {
+      const object = await getObjectDefinition(req.tenantId!, req.params.objectName);
+      if (!object) return res.status(404).json({ success: false, error: 'Object not found' });
+      const definitions = await getAllFieldDefinitions(req.tenantId!, object.id, object.name);
+      const fieldPermissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
+      const allowed = new Set([
+        'id',
+        ...definitions.filter((field: { name: string; isActive?: boolean; visible?: boolean; isSystemField?: boolean }) =>
+          TASK_IMPORT_FIELDS.includes(field.name) && field.isActive !== false && field.visible !== false && !field.isSystemField
+          && !fieldPermissions.some((permission) => permission.fieldName === field.name && !permission.canRead),
+        ).map((field: { name: string }) => field.name),
+      ]);
+      const requestedFields = fields.length ? fields : [...allowed];
+      const denied = requestedFields.filter((field) => !allowed.has(field));
+      if (denied.length) {
+        return res.status(400).json({ success: false, error: `Fields unavailable for Task export: ${denied.join(', ')}` });
+      }
+
+      const taskScope = await getRecordScope(req.user!, 'Task', 'TASK');
+      const ownerIds = taskScope.type === 'ALL' ? null : taskScope.type === 'OWNER' ? [taskScope.userId] : taskScope.userIds;
+      const where = applyScope(
+        { tenantId: req.tenantId!, type: 'TASK', ...(ownerIds ? { assignedToId: { in: ownerIds } } : {}) },
+        await getScopeClause(req.user!, 'activity'),
+      );
+      const records = await prisma.activity.findMany({
+        where,
+        skip: (pageNumber - 1) * pageLimit,
+        take: pageLimit,
+        orderBy: { createdAt: 'desc' },
+      });
+      const links = new Map<string, { projectId: string | null; unitId: string | null }>();
+      if (requestedFields.includes('sf_WhatId') && records.length) {
+        if (await activityTaskLinkTableAvailable()) {
+          const storedLinks = await prisma.activityTaskLink.findMany({
+            where: { tenantId: req.tenantId!, activityId: { in: records.map((record) => record.id) } },
+            select: { activityId: true, projectId: true, unitId: true },
+          });
+          for (const link of storedLinks) links.set(link.activityId, link);
+        }
+      }
+      const validateReferences = customImportReferenceValidator(req);
+      const statusLabels: Record<string, string> = { PLANNED: 'Not Started', IN_PROGRESS: 'In Progress', COMPLETED: 'Completed', CANCELLED: 'Cancelled' };
+      const priorityLabels: Record<string, string> = { LOW: 'Low', MEDIUM: 'Normal', HIGH: 'High' };
+      exportRows = [];
+      for (const record of records) {
+        const link = links.get(record.id);
+        const related = [
+          record.siteVisitId ? { name: 'SiteVisit', id: record.siteVisitId } : null,
+          link?.projectId ? { name: 'Project', id: link.projectId } : null,
+          link?.unitId ? { name: 'Unit', id: link.unitId } : null,
+        ].filter((value): value is { name: string; id: string } => value !== null);
+        if (requestedFields.includes('sf_WhatId') && related.length > 1) {
+          return res.status(409).json({ success: false, error: 'A Task has multiple Related To records and cannot be exported safely.' });
+        }
+        if (requestedFields.includes('sf_WhatId') && related[0]) {
+          const reference = { name: 'relatedTo', label: 'Related To', required: false, fieldType: 'lookup', lookupObject: related[0].name };
+          if (await validateReferences([reference], { relatedTo: related[0].id })) {
+            return res.status(403).json({ success: false, error: 'You do not have access to a Task Related To record.' });
+          }
+        }
+        exportRows.push({
+          id: record.id,
+          sf_Subject: record.subject,
+          sf_Description: record.description,
+          sf_ActivityDate: record.dueDate?.toISOString(),
+          sf_Status: statusLabels[record.status],
+          sf_Priority: priorityLabels[record.priority],
+          sf_OwnerId: record.assignedToId,
+          sf_WhoId: record.leadId,
+          sf_WhatId: related[0]?.id,
+        });
+      }
+      if (!fields.length) fields.push(...requestedFields);
+    } else if (standardModel) {
       const delegate = (prisma as any)[standardModel];
       let where: any = { tenantId: req.tenantId! };
       if (standardModel === 'lead') {
         where = applyScope(where, leadScopeClause(await getLeadRecordScope(req.user!)));
       } else if (standardModel === 'siteVisit') {
         where = applyScope(where, await getScopeClause(req.user!, 'siteVisit'));
-      } else if (standardModel === 'task') {
-        where = applyScope(where, await getScopeClause(req.user!, 'task'));
       } else if (standardModel === 'followUp') {
         where = applyScope(where, await getScopeClause(req.user!, 'followUp'));
       } else if (standardModel === 'activity') {

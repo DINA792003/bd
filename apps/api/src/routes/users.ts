@@ -1,7 +1,9 @@
 import { Router, Response, NextFunction } from 'express';
 import { prisma } from '@dct-crm/db';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
+import { randomBytes } from 'node:crypto';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { authorize } from '../middleware/authorization';
 import { resolveUserPhoneChange } from '../services/userPhone';
@@ -22,16 +24,17 @@ export async function checkCapacityLimits(
   tenantId: string,
   newProfileId?: string | null,
   excludeUserId?: string,
+  db: Prisma.TransactionClient = prisma,
 ): Promise<{ allowed: boolean; error?: string }> {
-  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
+  const tenant = await db.tenant.findUnique({ where: { id: tenantId } });
   if (!tenant) return { allowed: true };
 
-  let activeUserCount = await prisma.user.count({
+  let activeUserCount = await db.user.count({
     where: { tenantId, isActive: true, isSuperAdmin: false },
   });
 
   if (excludeUserId) {
-    const existingUser = await prisma.user.findFirst({
+    const existingUser = await db.user.findFirst({
       where: { id: excludeUserId, tenantId, isActive: true },
       select: { id: true },
     });
@@ -45,9 +48,9 @@ export async function checkCapacityLimits(
   }
 
   if (newProfileId) {
-    const profile = await prisma.profile.findUnique({ where: { id: newProfileId } });
+    const profile = await db.profile.findUnique({ where: { id: newProfileId } });
     if (profile?.isAdmin) {
-      let adminCount = await prisma.user.count({
+      let adminCount = await db.user.count({
         where: {
           tenantId,
           isActive: true,
@@ -57,7 +60,7 @@ export async function checkCapacityLimits(
       });
 
       const isCurrentAdmin = excludeUserId
-        ? await prisma.user.findFirst({
+        ? await db.user.findFirst({
             where: { id: excludeUserId, tenantId, profileId: newProfileId, isActive: true },
             select: { id: true },
           })
@@ -309,93 +312,98 @@ router.post('/:id/impersonate', authorize('User', 'edit'), async (req: AuthReque
   }
 });
 
-router.post('/', authorize('User', 'create'), async (req: AuthRequest, res: Response) => {
-  try {
-    rejectManagedUserFields(req.body);
-    const data = inviteUserSchema.parse(req.body);
+export async function createUserRecord(tenantId: string, actorId: string, input: unknown) {
+    rejectManagedUserFields(input);
+    const data = inviteUserSchema.parse(input);
     const phone = resolveUserPhoneChange({
       mode: 'create',
       incomingPhone: data.phone,
-      country: await tenantCountry(req.tenantId!),
+      country: await tenantCountry(tenantId),
     });
-    if (!phone.ok || !phone.phone) return res.status(400).json({ success: false, error: phone.ok ? 'Phone is required' : phone.error });
+    if (!phone.ok || !phone.phone) return { status: 400 as const, error: phone.ok ? 'Phone is required' : phone.error };
     const email = data.email.trim().toLowerCase();
 
     if (data.profileId) {
       const profile = await prisma.profile.findFirst({
-        where: { id: data.profileId, OR: [{ tenantId: req.tenantId! }, { isGlobal: true }] },
+        where: { id: data.profileId, OR: [{ tenantId }, { isGlobal: true }] },
         select: { id: true },
       });
-      if (!profile) return res.status(400).json({ success: false, error: 'Profile not found in this tenant' });
+      if (!profile) return { status: 400 as const, error: 'Profile not found in this tenant' };
     }
     const roleIds = [...new Set([...(data.roleIds || []), ...(data.roleId ? [data.roleId] : [])])];
     if (roleIds.length > 0) {
-      const roleCount = await prisma.role.count({ where: { id: { in: roleIds }, tenantId: req.tenantId! } });
-      if (roleCount !== roleIds.length) return res.status(400).json({ success: false, error: 'One or more roles were not found in this tenant' });
+      const roleCount = await prisma.role.count({ where: { id: { in: roleIds }, tenantId } });
+      if (roleCount !== roleIds.length) return { status: 400 as const, error: 'One or more roles were not found in this tenant' };
     }
 
     const existingUser = await prisma.user.findFirst({
-      where: { tenantId: req.tenantId!, email: { equals: email, mode: 'insensitive' } },
+      where: { tenantId, email: { equals: email, mode: 'insensitive' } },
     });
 
     if (existingUser) {
-      return res.status(409).json({ success: false, error: 'This email is already being used in this company.' });
+      return { status: 409 as const, error: 'This email is already being used in this company.' };
     }
 
-    const capacityCheck = await checkCapacityLimits(req.tenantId!, data.profileId);
-    if (!capacityCheck.allowed) {
+    const password = data.password || randomBytes(18).toString('base64url');
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    const creation = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Tenant" WHERE "id" = ${tenantId} FOR UPDATE`;
+      const capacityCheck = await checkCapacityLimits(tenantId, data.profileId, undefined, tx);
+      if (!capacityCheck.allowed) return { error: capacityCheck.error || 'User capacity limit reached.' };
+      const user = await tx.user.create({
+        data: {
+          tenantId,
+          email,
+          firstName: data.firstName,
+          lastName: data.lastName,
+          phone: phone.phone,
+          passwordHash,
+          profileId: data.profileId || undefined,
+          roleId: data.roleId || undefined,
+          roles: {
+            create: roleIds.map((roleId) => ({ roleId })),
+          },
+        },
+        select: {
+          id: true,
+          email: true,
+          firstName: true,
+          lastName: true,
+          phone: true,
+          isActive: true,
+          createdAt: true,
+          profileId: true,
+          profile: { select: { id: true, name: true } },
+          roles: {
+            include: {
+              role: { select: { id: true, name: true } },
+            },
+          },
+        },
+      });
+      return { user };
+    });
+
+    if ('error' in creation) {
       await prisma.auditLog.create({
         data: {
-          tenantId: req.tenantId!,
-          userId: req.user!.id,
+          tenantId,
+          userId: actorId,
           action: 'CREATE',
           objectType: 'User',
           objectId: 'blocked',
-          newValues: { email, reason: 'capacity_limit', error: capacityCheck.error },
+          newValues: { email, reason: 'capacity_limit', error: creation.error },
         },
       });
-      return res.status(403).json({ success: false, error: capacityCheck.error });
+      return { status: 403 as const, error: creation.error };
     }
-
-    const password = data.password || Math.random().toString(36).slice(-12);
-    const passwordHash = await bcrypt.hash(password, 12);
-
-    const user = await prisma.user.create({
-      data: {
-        tenantId: req.tenantId!,
-        email,
-        firstName: data.firstName,
-        lastName: data.lastName,
-        phone: phone.phone,
-        passwordHash,
-        profileId: data.profileId || undefined,
-        roleId: data.roleId || undefined,
-        roles: {
-          create: roleIds.map((roleId) => ({ roleId })),
-        },
-      },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        phone: true,
-        isActive: true,
-        createdAt: true,
-        profileId: true,
-        profile: { select: { id: true, name: true } },
-        roles: {
-          include: {
-            role: { select: { id: true, name: true } },
-          },
-        },
-      },
-    });
+    const user = creation.user;
 
     await prisma.auditLog.create({
       data: {
-        tenantId: req.tenantId!,
-        userId: req.user!.id,
+        tenantId,
+        userId: actorId,
         action: 'CREATE',
         objectType: 'User',
         objectId: user.id,
@@ -403,7 +411,14 @@ router.post('/', authorize('User', 'create'), async (req: AuthRequest, res: Resp
       },
     });
 
-    res.status(201).json({ success: true, data: user });
+    return { status: 201 as const, data: user };
+}
+
+router.post('/', authorize('User', 'create'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await createUserRecord(req.tenantId!, req.user!.id, req.body);
+    if (result.status !== 201) return res.status(result.status).json({ success: false, error: result.error });
+    res.status(201).json({ success: true, data: result.data });
   } catch (error: any) {
     if (error.name === 'ZodError' || error.name === 'ManagedUserFieldError') {
       return res.status(400).json({ success: false, error: error.name === 'ZodError' ? error.errors[0].message : error.message });

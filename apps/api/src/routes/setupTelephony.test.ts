@@ -2,6 +2,7 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import telephonySetupRouter from './setup/telephony';
 
 const telephony = vi.hoisted(() => ({
   getSettings: vi.fn(),
@@ -44,7 +45,6 @@ vi.mock('../../services/telephonySettings', () => ({
   },
 }));
 
-import telephonySetupRouter from './setup/telephony';
 
 const servers: Server[] = [];
 

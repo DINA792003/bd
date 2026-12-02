@@ -134,9 +134,14 @@ export function buildMappedImportRows(
   }
 
   const dataRows = hasHeaderRow ? rows.slice(1) : rows;
+  for (const [index, row] of dataRows.entries()) {
+    if (columnMappings.some(({ index: columnIndex }) => columnIndex >= row.length)) {
+      throw new Error(`Row ${index + (hasHeaderRow ? 2 : 1)} is missing a mapped CSV column.`);
+    }
+  }
   return [
     columnMappings.map(({ field }) => field),
-    ...dataRows.map((row) => columnMappings.map(({ index }) => row[index] ?? "")),
+    ...dataRows.map((row) => columnMappings.map(({ index }) => row[index])),
   ];
 }
 

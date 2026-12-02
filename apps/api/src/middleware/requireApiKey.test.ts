@@ -6,6 +6,9 @@ import { connect } from 'net';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EXTERNAL_API_MOUNTS, requireApiKey } from './requireApiKey';
+import type { AuthRequest } from './auth';
+import { generateApiKeySecret, hashApiKey, isValidCustomApiKeyHeaderName, resetApiKeyCache, resetApiKeyRateLimits } from '../services/apiKeys';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'require-api-key-secret';
 
@@ -31,9 +34,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { EXTERNAL_API_MOUNTS, requireApiKey } from './requireApiKey';
-import type { AuthRequest } from './auth';
-import { generateApiKeySecret, hashApiKey, isValidCustomApiKeyHeaderName, resetApiKeyCache, resetApiKeyRateLimits } from '../services/apiKeys';
 
 const servers: Server[] = [];
 const routes = EXTERNAL_API_MOUNTS.map(({ path }) => path);

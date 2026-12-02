@@ -627,6 +627,8 @@ export const bookingApi = {
     api.patch<ApiResponse>(`/api/bookings/${bookingId}/details`, { details }),
   updateStage: (bookingId: string, stage: string) =>
     api.patch<ApiResponse>(`/api/bookings/${bookingId}/stage`, { stage }),
+  register: (bookingId: string, registration: { registrationNumber: string; registrationDate: string; registrationTime: string }) =>
+    api.post<ApiResponse>(`/api/bookings/${bookingId}/registration`, registration),
   listForLead: (leadId: string) =>
     api.get<ApiResponse>(`/api/bookings/lead/${leadId}`),
   completeWelcomeCall: (leadId: string, bookingId: string, notes?: string) =>
@@ -787,7 +789,7 @@ export const callDetailsApi = {
   create: (data: {
     leadId: string;
     caseId?: string;
-    callType: "INBOUND" | "OUTBOUND";
+    callType: string;
     callFrom?: string;
     callTo?: string;
     startAt: string;
@@ -815,7 +817,7 @@ export const objectDefinitionApi = {
     api.put<ApiResponse>(`/api/objects/${name}`, data),
   delete: (name: string) =>
     api.delete<ApiResponse>(`/api/objects/${name}`),
-  fields: (objectName: string, params?: { includeSystem?: boolean; includeInactive?: boolean }) =>
+  fields: (objectName: string, params?: { includeSystem?: boolean; includeInactive?: boolean; importFields?: boolean }) =>
     api.get<ApiResponse>(`/api/fields/${objectName}`, { params }),
 };
 
@@ -1260,6 +1262,26 @@ export const profileSecurityApi = {
 export const companySettingsApi = {
   get: () => api.get<ApiResponse>('/api/setup/company-settings'),
   update: (data: any) => api.put<ApiResponse>('/api/setup/company-settings', data),
+};
+
+export const documentBannerApi = {
+  get: () => api.get<Blob>('/api/setup/company-settings/banner', { responseType: 'blob' }),
+  previewQuotation: (file?: File) => {
+    const formData = new FormData();
+    if (file) formData.append('banner', file);
+    return api.post<Blob>('/api/setup/company-settings/banner/preview', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      responseType: 'blob',
+    });
+  },
+  upload: (file: File) => {
+    const formData = new FormData();
+    formData.append('banner', file);
+    return api.post<ApiResponse>('/api/setup/company-settings/banner', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  remove: () => api.delete<ApiResponse>('/api/setup/company-settings/banner'),
 };
 
 export const paymentPlanApi = {

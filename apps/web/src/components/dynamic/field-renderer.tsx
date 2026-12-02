@@ -344,6 +344,7 @@ export function FieldRenderer({
       case "currency":
         return (
           <CurrencyInput
+            id={field.name}
             step="0.01"
             value={value ?? ""}
             onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}

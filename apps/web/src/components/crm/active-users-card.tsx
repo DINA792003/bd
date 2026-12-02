@@ -1,5 +1,6 @@
 "use client";
 
+import React from "react";
 import Link from "next/link";
 import { useActiveUsers } from "@/components/crm/use-active-users";
 

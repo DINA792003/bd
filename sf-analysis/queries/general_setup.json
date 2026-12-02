@@ -1,0 +1,32 @@
+{
+  "status": 0,
+  "result": {
+    "records": [
+      {
+        "attributes": {
+          "type": "General_Setup__c",
+          "url": "/services/data/v68.0/sobjects/General_Setup__c/a08ez000001RnBTAA0"
+        },
+        "Id": "a08ez000001RnBTAA0",
+        "Name": "Adissia Setup",
+        "Lead_Assignment__c": "Custom RoundRobin",
+        "Recovery_Lead_Assignment__c": "General RoundRobin",
+        "Lost_Leads_Handler__c": "005IS000000VZp9YAG",
+        "PreSale_Lead_ReAssignment__c": false,
+        "GRE_Sub_Campaign__c": "a0Mez0000003MiLEAU",
+        "GRE_Sub_Campaign__r": {
+          "attributes": {
+            "type": "Sub_Campaign__c",
+            "url": "/services/data/v68.0/sobjects/Sub_Campaign__c/a0Mez0000003MiLEAU"
+          },
+          "Name": "test sub campaign",
+          "Campaign__c": "701ez000001zjMCAAY"
+        },
+        "Enable_Cash_Option__c": "No"
+      }
+    ],
+    "totalSize": 1,
+    "done": true
+  },
+  "warnings": []
+}

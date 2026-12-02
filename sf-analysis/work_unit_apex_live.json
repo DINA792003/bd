@@ -1,0 +1,461 @@
+[
+ {
+  "file": "classes/BookingController.cls",
+  "line": 154,
+  "method": "releaseBookingAndUnit",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c()",
+  "conditions": [
+   "try",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 155,
+  "method": "releaseBookingAndUnit",
+  "var": "plot",
+  "field": "Id",
+  "op": "=",
+  "statement": "plot.Id = booking.Plot__c",
+  "conditions": [
+   "try",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 156,
+  "method": "releaseBookingAndUnit",
+  "var": "plot",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plot.Status__c = 'Available'",
+  "conditions": [
+   "try",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 196,
+  "method": "releaseAllExpiredBookings",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c p = new Plot__c()",
+  "conditions": [
+   "for (Booking__c booking : expiredBookings)",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 197,
+  "method": "releaseAllExpiredBookings",
+  "var": "p",
+  "field": "Id",
+  "op": "=",
+  "statement": "p.Id = booking.Plot__c",
+  "conditions": [
+   "for (Booking__c booking : expiredBookings)",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 198,
+  "method": "releaseAllExpiredBookings",
+  "var": "p",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "p.Status__c = 'Available'",
+  "conditions": [
+   "for (Booking__c booking : expiredBookings)",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 448,
+  "method": "changeUnitStatus",
+  "var": "plt",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plt.Status__c = plotIds.get(plt.Id)",
+  "conditions": [
+   "for (Plot__c plt : plotList)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 487,
+  "method": "saveBookingWithValidation",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c()",
+  "conditions": [
+   "try",
+   "if (bookingRecord.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 488,
+  "method": "saveBookingWithValidation",
+  "var": "plot",
+  "field": "Id",
+  "op": "=",
+  "statement": "plot.Id = bookingRecord.Plot__c",
+  "conditions": [
+   "try",
+   "if (bookingRecord.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 489,
+  "method": "saveBookingWithValidation",
+  "var": "plot",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plot.Status__c = 'Blocked'",
+  "conditions": [
+   "try",
+   "if (bookingRecord.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 524,
+  "method": "updatePaymentStatus",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c plot = new Plot__c()",
+  "conditions": [
+   "if (paymentStatus == 'Received')",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 525,
+  "method": "updatePaymentStatus",
+  "var": "plot",
+  "field": "Id",
+  "op": "=",
+  "statement": "plot.Id = booking.Plot__c",
+  "conditions": [
+   "if (paymentStatus == 'Received')",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingController.cls",
+  "line": 526,
+  "method": "updatePaymentStatus",
+  "var": "plot",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "plot.Status__c = 'Booked'",
+  "conditions": [
+   "if (paymentStatus == 'Received')",
+   "if (booking.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/BookingDashboardController.cls",
+  "line": 164,
+  "method": "updateStatus",
+  "var": "ap",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "ap.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 205,
+  "method": "reserveUnit",
+  "var": "unit",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "unit.Status__c = 'Reserved'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 206,
+  "method": "reserveUnit",
+  "var": "unit",
+  "field": "Customer_Name__c",
+  "op": "=",
+  "statement": "unit.Customer_Name__c = customerName",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 207,
+  "method": "reserveUnit",
+  "var": "unit",
+  "field": "Executive__c",
+  "op": "=",
+  "statement": "unit.Executive__c = executiveId",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 214,
+  "method": "unreserveUnit",
+  "var": "unit",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "unit.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 215,
+  "method": "unreserveUnit",
+  "var": "unit",
+  "field": "Customer_Name__c",
+  "op": "=",
+  "statement": "unit.Customer_Name__c = null",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 216,
+  "method": "unreserveUnit",
+  "var": "unit",
+  "field": "Executive__c",
+  "op": "=",
+  "statement": "unit.Executive__c = null",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 299,
+  "method": "updateStatus",
+  "var": "ap",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "ap.Status__c = 'Available'",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 300,
+  "method": "updateStatus",
+  "var": "ap",
+  "field": "Customer_Name__c",
+  "op": "=",
+  "statement": "ap.Customer_Name__c = null",
+  "conditions": []
+ },
+ {
+  "file": "classes/BookingDashboardTabController.cls",
+  "line": 301,
+  "method": "updateStatus",
+  "var": "ap",
+  "field": "Executive__c",
+  "op": "=",
+  "statement": "ap.Executive__c = null",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitPriceChangeController.cls",
+  "line": 58,
+  "method": "updateOwner",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "Plot__c c = new Plot__c()",
+  "conditions": [
+   "for(Plot__c con : contacts)"
+  ]
+ },
+ {
+  "file": "classes/UnitPriceChangeController.cls",
+  "line": 59,
+  "method": "updateOwner",
+  "var": "c",
+  "field": "Id",
+  "op": "=",
+  "statement": "c.Id = con.Id",
+  "conditions": [
+   "for(Plot__c con : contacts)"
+  ]
+ },
+ {
+  "file": "classes/UnitPriceChangeController.cls",
+  "line": 62,
+  "method": "updateOwner",
+  "var": "c",
+  "field": "Basic_Price__c",
+  "op": "=",
+  "statement": "c.Basic_Price__c =price",
+  "conditions": [
+   "for(Plot__c con : contacts)",
+   "if(price != null)"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 212,
+  "method": "swapOneToMany",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = oldUnitId, Status__c = 'Available', Booking__c = null)",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 228,
+  "method": "swapOneToMany",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = firstUnit.Id, Status__c = 'Booked', Booking__c = originalBooking.Id)",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 266,
+  "method": "swapOneToMany",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "unitsToUpdate.add(new Plot__c( Id = newUnits[i].Id, Status__c = 'Booked', Booking__c = newBookings[i-1].Id ))",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 357,
+  "method": "swapManyToOne",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "oldUnitsToFree.add(new Plot__c(Id = b.Plot__c, Status__c = 'Available', Booking__c = null))",
+  "conditions": [
+   "try",
+   "for(Booking__c b : sourceBookings)",
+   "if(b.Plot__c != null)"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 392,
+  "method": "swapManyToOne",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = newUnitId, Status__c = 'Booked', Booking__c = consolidatedBooking.Id)",
+  "conditions": [
+   "try"
+  ]
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 505,
+  "method": "performSameProjectSwap",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = oldUnitId, Status__c = 'Available', Booking__c = null)",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 515,
+  "method": "performSameProjectSwap",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = newUnitId, Status__c = 'Booked', Booking__c = originalBooking.Id)",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 524,
+  "method": "performDifferentProjectSwap",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = oldUnitId, Status__c = 'Available', Booking__c = null)",
+  "conditions": []
+ },
+ {
+  "file": "classes/UnitSwapController.cls",
+  "line": 544,
+  "method": "performDifferentProjectSwap",
+  "var": "new Plot__c",
+  "field": "<constructor>",
+  "op": "new",
+  "statement": "update new Plot__c(Id = newUnitId, Status__c = 'Booked', Booking__c = newBooking.Id)",
+  "conditions": []
+ },
+ {
+  "file": "triggers/UnitReservationTrigger.trigger",
+  "line": 20,
+  "method": "Unit_Reservation__c",
+  "var": "u",
+  "field": "Status__c",
+  "op": "=",
+  "statement": "u.Status__c = 'Available'",
+  "conditions": [
+   "if (!unitIdsToUpdate.isEmpty())",
+   "for (Plot__c u : [SELECT Id, Status__c, Customer_Name__c, Executive__c, Reservation_Comments__c FROM Plot__c WHERE Id IN :unitIdsToUpdate])"
+  ]
+ },
+ {
+  "file": "triggers/UnitReservationTrigger.trigger",
+  "line": 21,
+  "method": "Unit_Reservation__c",
+  "var": "u",
+  "field": "Customer_Name__c",
+  "op": "=",
+  "statement": "u.Customer_Name__c = null",
+  "conditions": [
+   "if (!unitIdsToUpdate.isEmpty())",
+   "for (Plot__c u : [SELECT Id, Status__c, Customer_Name__c, Executive__c, Reservation_Comments__c FROM Plot__c WHERE Id IN :unitIdsToUpdate])"
+  ]
+ },
+ {
+  "file": "triggers/UnitReservationTrigger.trigger",
+  "line": 22,
+  "method": "Unit_Reservation__c",
+  "var": "u",
+  "field": "Executive__c",
+  "op": "=",
+  "statement": "u.Executive__c = null",
+  "conditions": [
+   "if (!unitIdsToUpdate.isEmpty())",
+   "for (Plot__c u : [SELECT Id, Status__c, Customer_Name__c, Executive__c, Reservation_Comments__c FROM Plot__c WHERE Id IN :unitIdsToUpdate])"
+  ]
+ },
+ {
+  "file": "triggers/UnitReservationTrigger.trigger",
+  "line": 23,
+  "method": "Unit_Reservation__c",
+  "var": "u",
+  "field": "Reservation_Comments__c",
+  "op": "=",
+  "statement": "u.Reservation_Comments__c = null",
+  "conditions": [
+   "if (!unitIdsToUpdate.isEmpty())",
+   "for (Plot__c u : [SELECT Id, Status__c, Customer_Name__c, Executive__c, Reservation_Comments__c FROM Plot__c WHERE Id IN :unitIdsToUpdate])"
+  ]
+ }
+]

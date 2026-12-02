@@ -27,7 +27,7 @@ describe('Lead re-open lifecycle', () => {
     expect(getReopenedRoundRobinUserType(profileName)).toBe(expected);
   });
 
-  it('removes old read shares, cancels scheduled children, and recalculates follow-up tags', async () => {
+  it('removes old read shares without cancelling follow-ups when a Lead is reopened', async () => {
     const tx = {
       recordShare: { deleteMany: vi.fn().mockResolvedValue({ count: 2 }) },
       followUp: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
@@ -52,14 +52,7 @@ describe('Lead re-open lifecycle', () => {
         accessLevel: 'READ',
       },
     });
-    expect(tx.followUp.updateMany).toHaveBeenCalledWith({
-      where: { tenantId: 'tenant-1', leadId: 'lead-1', status: 'SCHEDULED' },
-      data: {
-        status: 'CANCELLED',
-        description: 'Cancelled by System Automation as the lead is re-opened',
-        isSystemCancelled: true,
-      },
-    });
+    expect(tx.followUp.updateMany).not.toHaveBeenCalled();
     expect(tx.siteVisit.updateMany).toHaveBeenCalledWith({
       where: { tenantId: 'tenant-1', leadId: 'lead-1', status: 'SCHEDULED' },
       data: {

@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { authenticate, generateToken } from './auth';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'tenant-selector-secret';
 
@@ -49,7 +50,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { authenticate, generateToken } from './auth';
 
 const servers: Server[] = [];
 

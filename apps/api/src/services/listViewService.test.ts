@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { listViewCatalog } from './listViewService';
 
 const mocks = vi.hoisted(() => ({
   savedViews: vi.fn(),
@@ -20,7 +21,6 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-import { listViewCatalog } from './listViewService';
 
 describe('Lead list-view picklist configuration', () => {
   beforeEach(() => {

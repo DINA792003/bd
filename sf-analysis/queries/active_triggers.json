@@ -1,0 +1,490 @@
+{
+  "status": 0,
+  "result": {
+    "records": [
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L577YAC"
+        },
+        "Name": "FollowUpTrigger",
+        "TableEnumOrId": "Follow_up__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": true,
+        "UsageAfterUndelete": true
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L578YAC"
+        },
+        "Name": "SLeadTrigger",
+        "TableEnumOrId": "Lead",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": true,
+        "UsageAfterDelete": true,
+        "UsageAfterUndelete": true
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L579YAC"
+        },
+        "Name": "SiteVisitTrigger",
+        "TableEnumOrId": "Site_Visit__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L57bYAC"
+        },
+        "Name": "CallDetail_Trigger",
+        "TableEnumOrId": "Call_Detail__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L57lYAC"
+        },
+        "Name": "BookingTrigger",
+        "TableEnumOrId": "Booking__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": true,
+        "UsageAfterUndelete": true
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6PrYAK"
+        },
+        "Name": "UnitTrigger",
+        "TableEnumOrId": "Plot__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VHYA0"
+        },
+        "Name": "JBIntCDCEventTrigger",
+        "TableEnumOrId": "et4ae5__JB_CDC_Event__e",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VIYA0"
+        },
+        "Name": "LinkIERActivityLog",
+        "TableEnumOrId": "et4ae5__IndividualEmailResult__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VJYA0"
+        },
+        "Name": "assignETPermission",
+        "TableEnumOrId": "User",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VKYA0"
+        },
+        "Name": "assignSendDefRecordType",
+        "TableEnumOrId": "et4ae5__SendDefinition__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VLYA0"
+        },
+        "Name": "assignSmsDefRecordType",
+        "TableEnumOrId": "et4ae5__SMSDefinition__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VMYA0"
+        },
+        "Name": "cascadeDeleteIERs",
+        "TableEnumOrId": "et4ae5__SendDefinition__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": true,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VNYA0"
+        },
+        "Name": "cascadeDeleteILDs",
+        "TableEnumOrId": "et4ae5__IndividualEmailResult__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": true,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VOYA0"
+        },
+        "Name": "createQueueableJobFromJB_Event",
+        "TableEnumOrId": "et4ae5__JB_Event__e",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VPYA0"
+        },
+        "Name": "createQueueableJobFromJB_Flow_Event",
+        "TableEnumOrId": "et4ae5__JB_Flow_Event__e",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VQYA0"
+        },
+        "Name": "sendDefChange",
+        "TableEnumOrId": "et4ae5__SendDefinition__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VRYA0"
+        },
+        "Name": "smsDefChange",
+        "TableEnumOrId": "et4ae5__SMSDefinition__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VSYA0"
+        },
+        "Name": "trigSendDefChange",
+        "TableEnumOrId": "et4ae5__Automated_Send__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VTYA0"
+        },
+        "Name": "updateBURecord",
+        "TableEnumOrId": "et4ae5__SendDefinition__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000L6VUYA0"
+        },
+        "Name": "updateCampaignMemberStatusForIER",
+        "TableEnumOrId": "et4ae5__IndividualEmailResult__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000LDJiYAO"
+        },
+        "Name": "ContentVersionTrigger",
+        "TableEnumOrId": "ContentVersion",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000LDJjYAO"
+        },
+        "Name": "CustomerMaster",
+        "TableEnumOrId": "Customer_Master__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": true,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000LDJkYAO"
+        },
+        "Name": "NotificationReadTrigger",
+        "TableEnumOrId": "Notification_Read_Customer__c",
+        "Status": "Active",
+        "UsageBeforeInsert": true,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qIS000000LDJlYAO"
+        },
+        "Name": "ReceiptTrigger",
+        "TableEnumOrId": "Receipt__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qez000000aFqAAAU"
+        },
+        "Name": "ContactAfterInsert",
+        "TableEnumOrId": "Contact",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qez000000aGMPAA2"
+        },
+        "Name": "BookingAfterInsertTrigger",
+        "TableEnumOrId": "Booking__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qfu0000022LQbAAM"
+        },
+        "Name": "UnitReservationTrigger",
+        "TableEnumOrId": "Unit_Reservation__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": false,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": true,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qfu00000419gTAAQ"
+        },
+        "Name": "AutoReplyOnWhatsApp",
+        "TableEnumOrId": "NSIQ_WhatsApp__WhatsApp_Chat__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qfu00000419gUAAQ"
+        },
+        "Name": "PlatformeventTriggerBot",
+        "TableEnumOrId": "NSIQ_WhatsApp__WA_Message_Event__e",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      },
+      {
+        "attributes": {
+          "type": "ApexTrigger",
+          "url": "/services/data/v68.0/sobjects/ApexTrigger/01qfu00000419gVAAQ"
+        },
+        "Name": "customNotification",
+        "TableEnumOrId": "NSIQ_WhatsApp__WhatsApp_Chat__c",
+        "Status": "Active",
+        "UsageBeforeInsert": false,
+        "UsageAfterInsert": true,
+        "UsageBeforeUpdate": false,
+        "UsageAfterUpdate": false,
+        "UsageBeforeDelete": false,
+        "UsageAfterDelete": false,
+        "UsageAfterUndelete": false
+      }
+    ],
+    "totalSize": 30,
+    "done": true
+  },
+  "warnings": []
+}

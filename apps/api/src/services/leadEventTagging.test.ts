@@ -352,23 +352,21 @@ describe('Lead event tag mapping', () => {
     expect(executeRaw).toHaveBeenCalledOnce();
   });
 
-  it('tags a scheduled Site Visit and only changes feedback when supplied', () => {
+  it('updates Lead status without deriving other Lead fields from Site Visits', () => {
     const result = buildLeadSiteVisitTagUpdates(
-      { sf_Site_Visit_Feedback__c: 'previous feedback', sf_Custom_Note__c: 'keep' },
-      [
-        { scheduledAt: new Date('2026-10-13T09:00:00.000Z') },
-        { scheduledAt: new Date('2026-10-15T09:00:00.000Z') },
-      ],
       {
-        scheduledAt: new Date('2026-10-15T09:00:00.000Z'),
-        projectName: 'DCT Heights',
-        leadStatus: 'Site Visit Scheduled',
+        sf_Site_Visit_Schedule_Date__c: 'old-date',
+        sf_Next_Site_visit_Date__c: 'next-date',
+        sf_Site_visit_Project__c: 'DCT Heights',
+        sf_Site_Visit_Feedback__c: 'previous feedback',
+        sf_Custom_Note__c: 'keep',
       },
+      { leadStatus: 'Site Visit Scheduled' },
     );
 
     expect(result).toMatchObject({
-      sf_Site_Visit_Schedule_Date__c: '2026-10-15T09:00:00.000Z',
-      sf_Next_Site_visit_Date__c: '2026-10-13T09:00:00.000Z',
+      sf_Site_Visit_Schedule_Date__c: 'old-date',
+      sf_Next_Site_visit_Date__c: 'next-date',
       sf_Site_visit_Project__c: 'DCT Heights',
       sf_Site_Visit_Feedback__c: 'previous feedback',
       sf_Lead_Status__c: 'Site Visit Scheduled',
@@ -376,17 +374,22 @@ describe('Lead event tag mapping', () => {
     });
   });
 
-  it('clears scheduled dates when no scheduled visits remain and saves completion feedback', () => {
+  it('preserves Lead Site Visit fields on completion tagging', () => {
     const result = buildLeadSiteVisitTagUpdates(
-      { sf_Site_visit_Project__c: 'DCT Heights', sf_Custom_Note__c: 'keep' },
-      [],
-      { feedback: '  Visit completed  ', leadStatus: 'Site Visit Completed' },
+      {
+        sf_Site_Visit_Schedule_Date__c: 'scheduled-date',
+        sf_Next_Site_visit_Date__c: 'next-date',
+        sf_Site_visit_Project__c: 'DCT Heights',
+        sf_Site_Visit_Feedback__c: 'previous feedback',
+        sf_Custom_Note__c: 'keep',
+      },
+      { leadStatus: 'Site Visit Completed' },
     );
 
     expect(result).toMatchObject({
-      sf_Site_Visit_Schedule_Date__c: null,
-      sf_Next_Site_visit_Date__c: null,
-      sf_Site_Visit_Feedback__c: 'Visit completed',
+      sf_Site_Visit_Schedule_Date__c: 'scheduled-date',
+      sf_Next_Site_visit_Date__c: 'next-date',
+      sf_Site_Visit_Feedback__c: 'previous feedback',
       sf_Site_visit_Project__c: 'DCT Heights',
       sf_Lead_Status__c: 'Site Visit Completed',
       sf_Custom_Note__c: 'keep',
@@ -396,7 +399,8 @@ describe('Lead event tag mapping', () => {
   it('marks only Salesforce-source-dependent mappings as unresolved instead of guessing', () => {
     expect(FIELD_TAGGING_REGISTRY.find((mapping) => mapping.salesforceField === 'Last_Re_Opened_Date__c')?.status)
       .toBe('implemented');
+    // traced to SLeadTrigger.trigger:82 and implemented in salesforceLeadRules.ts
     expect(FIELD_TAGGING_REGISTRY.find((mapping) => mapping.salesforceField === 'First_Approach_On__c')?.status)
-      .toBe('unresolved');
+      .toBe('implemented');
   });
 });

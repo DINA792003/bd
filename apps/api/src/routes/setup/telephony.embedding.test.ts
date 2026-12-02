@@ -2,6 +2,7 @@ import express from 'express';
 import type { NextFunction, Request, Response as ExpressResponse } from 'express';
 import type { Server } from 'http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import telephonySetupRouter from './telephony';
 
 const routeMocks = vi.hoisted(() => ({
   isAdmin: false,
@@ -54,7 +55,6 @@ vi.mock('../../services/effectivePermissions', () => ({
 vi.mock('../../services/leadDuplicateDetection', () => ({ normalizeLeadPhone: vi.fn() }));
 vi.mock('../../services/telephonyEmbedding', () => ({ checkDialpadEmbedding: routeMocks.checkEmbedding }));
 
-import telephonySetupRouter from './telephony';
 
 const servers: Server[] = [];
 

@@ -1,4 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  crmDayRange,
+  executeSiteVisitMissedJob,
+  markMissedSiteVisits,
+  missedJobDecision,
+  normalizeOverdueSiteVisits,
+} from './siteVisitMissedJob';
+import { normalizeAwaitedSiteVisits } from './salesforceSiteVisitRules';
 
 const database = vi.hoisted(() => ({
   siteVisitFindMany: vi.fn(),
@@ -9,10 +17,6 @@ const database = vi.hoisted(() => ({
   transaction: vi.fn(),
 }));
 
-const tagging = vi.hoisted(() => ({
-  tagLeadSiteVisitEvents: vi.fn(),
-}));
-
 vi.mock('@dct-crm/db', () => ({
   prisma: {
     siteVisit: { findMany: database.siteVisitFindMany },
@@ -21,15 +25,16 @@ vi.mock('@dct-crm/db', () => ({
   },
 }));
 
-vi.mock('./leadEventTagging', () => tagging);
+vi.mock('./salesforceLeadRules', () => ({
+  applySalesforceRuleWrites: vi.fn(async () => 0),
+  siteVisitStatusRuleWrites: vi.fn((status: string) => [{ ruleId: 'LEAD.Is_SV_Completed__c', field: 'Is_SV_Completed__c', value: status === 'COMPLETED' }]),
+}));
+vi.mock('./salesforceSiteVisitRules', () => ({
+  applySalesforceSiteVisitRuleWrites: vi.fn(async () => 0),
+  normalizeAwaitedSiteVisits: vi.fn(async () => 0),
+  siteVisitStatusFieldRuleWrites: vi.fn(() => [{ ruleId: 'SITEVISIT.Is_System_Cancelled__c.status-change', field: 'Is_System_Cancelled__c', value: false }]),
+}));
 
-import {
-  crmDayRange,
-  executeSiteVisitMissedJob,
-  markMissedSiteVisits,
-  missedJobDecision,
-  normalizeOverdueSiteVisits,
-} from './siteVisitMissedJob';
 
 const midnight = new Date('2026-10-16T18:30:00.000Z');
 const beforeMidnight = new Date('2026-10-16T18:29:00.000Z');
@@ -140,7 +145,6 @@ describe('site visit missed job', () => {
       where: expect.objectContaining({ status: 'SCHEDULED' }),
     }));
     expect(database.auditLogCreate).not.toHaveBeenCalled();
-    expect(tagging.tagLeadSiteVisitEvents).not.toHaveBeenCalled();
   });
 
   it('selects overdue visits from any earlier date but not from the current date', async () => {
@@ -203,5 +207,12 @@ describe('site visit missed job', () => {
         scheduledAt: { lt: crmDayRange(nextMorning, 'Asia/Kolkata').start },
       }),
     }));
+  });
+
+  it('runs the Salesforce one-hour scheduled path on every scheduler tick', async () => {
+    await markMissedSiteVisits(midnight);
+    await markMissedSiteVisits(new Date(midnight.getTime() + 5 * 60 * 1000));
+
+    expect(normalizeAwaitedSiteVisits).toHaveBeenCalledTimes(2);
   });
 });
