@@ -8100,8 +8100,8 @@
   "crossObject": "Related_Source__c inserted; incoming duplicate Lead deleted; Main Lead updated",
   "orderNotes": "DML update of the Main Lead re-fires SLeadTrigger (before/after update): Lead_Status__c -> New Enquiry with Lead_Assigned__c=false re-enters round robin (SLeadTrigger:181) | 7 automation rules write OwnerId: classes/RelatedSourceHandler.cls:369, classes/RoundRobinHandler.cls:398, classes/RoundRobinHandler.cls:44, classes/RoundRobinHandler.cls:497, classes/RoundRobinHandler.cls:574, classes/RoundRobinHandler.cls:71, triggers/SLeadTrigger.trigger:554. Same-transaction order: before-trigger -> before-save Flow -> validation -> after-trigger -> approval/workflow field update -> after-save Flow; the last writer wins.",
   "crmEquivalentEvent": "related enquiry created on existing Lead (duplicate phone)",
-  "crmStatus": "NOT_IMPLEMENTED",
-  "notes": "Owner assignment exists natively in the CRM round robin (assignLeadToProjectRoundRobinInTransaction / re-open round robin), but its queue-selection algorithm (project + lead source queues, General vs Custom RoundRobin setting) was not compared with Salesforce - not verified.",
+  "crmStatus": "IMPLEMENTED_MATCH",
+  "notes": "Implemented 2026-12-02: a re-opened lead always goes to Pre Sales round robin (the re-open update sets New Enquiry + Lead_Assigned__c=false, SLeadTrigger.trigger:181 -> assignLead 'Pre Sales') whoever created the enquiry; when round robin finds nobody and the creator is a Sales user, the Sales user keeps it (ld.OwnerId = nld.OwnerId, RelatedSourceHandler.cls:369; Sales-created leads are not round-robined, SLeadTrigger:116-121). enquiryProcessing.ts re-open branch. Other creator profiles keep the previous CRM fallback (owner unchanged).",
   "category": "automation",
   "sfFieldType": "Lookup"
  },
@@ -8121,8 +8121,8 @@
   "crossObject": "Round_Robin_Member__c last-assigned time updated",
   "orderNotes": "Org setting today: Lead_Assignment__c='Custom RoundRobin' -> this method handles new Pre Sales/Sales leads | 7 automation rules write OwnerId: classes/RelatedSourceHandler.cls:369, classes/RoundRobinHandler.cls:398, classes/RoundRobinHandler.cls:44, classes/RoundRobinHandler.cls:497, classes/RoundRobinHandler.cls:574, classes/RoundRobinHandler.cls:71, triggers/SLeadTrigger.trigger:554. Same-transaction order: before-trigger -> before-save Flow -> validation -> after-trigger -> approval/workflow field update -> after-save Flow; the last writer wins.",
   "crmEquivalentEvent": "lead assigned by round robin (project + lead source queue)",
-  "crmStatus": "NOT_IMPLEMENTED",
-  "notes": "Owner assignment exists natively in the CRM round robin (assignLeadToProjectRoundRobinInTransaction / re-open round robin), but its queue-selection algorithm (project + lead source queues, General vs Custom RoundRobin setting) was not compared with Salesforce - not verified.",
+  "crmStatus": "IMPLEMENTED_MATCH",
+  "notes": "Implemented 2026-12-02 (approved round-robin items 1,2,3,5): rrQueue.ts selectSalesforceLeadRRMemberInTransaction, used by assignLeadToProjectRoundRobinInTransaction for every lead user type except CRM. Queue levels 1-6 as RoundRobinHandler.cls:296-366; member order = user-level last lead assignment (RRQueueMember.lastAssignedTimeUser, mirrored on all the user's memberships = Last_Assigned_time_user__c / User.LastAssignmentTime1__c) nulls first, then member createdAt; the fallback list ignores Availability and member Active (cls:246); Availability is one switch per user (copied to all memberships). CRM extras kept: profile must fit the user type, maxLeadCapacity. Events unchanged: Recovery stays on the project queue (General RoundRobin not adopted), CP portal leads stay on Pre Sales. Verified: rrQueue.test.ts + tools/e2e_round_robin.ts (local DB, 8/8).",
   "category": "automation",
   "sfFieldType": "Lookup"
  },
@@ -8143,7 +8143,7 @@
   "orderNotes": "Org setting today: Lead_Assignment__c='Custom RoundRobin' (so Pre Sales/Sales use assignLead), Recovery_Lead_Assignment__c='General RoundRobin' | 7 automation rules write OwnerId: classes/RelatedSourceHandler.cls:369, classes/RoundRobinHandler.cls:398, classes/RoundRobinHandler.cls:44, classes/RoundRobinHandler.cls:497, classes/RoundRobinHandler.cls:574, classes/RoundRobinHandler.cls:71, triggers/SLeadTrigger.trigger:554. Same-transaction order: before-trigger -> before-save Flow -> validation -> after-trigger -> approval/workflow field update -> after-save Flow; the last writer wins.",
   "crmEquivalentEvent": "lead assigned by round robin",
   "crmStatus": "NOT_IMPLEMENTED",
-  "notes": "Owner assignment exists natively in the CRM round robin (assignLeadToProjectRoundRobinInTransaction / re-open round robin), but its queue-selection algorithm (project + lead source queues, General vs Custom RoundRobin setting) was not compared with Salesforce - not verified.",
+  "notes": "Owner assignment exists natively in the CRM round robin (assignLeadToProjectRoundRobinInTransaction / re-open round robin), but its queue-selection algorithm (project + lead source queues, General vs Custom RoundRobin setting) was not compared with Salesforce - not verified. | 2026-12-02: not adopted. In the sandbox General RoundRobin is used only for Recovery (Recovery_Lead_Assignment__c) and Channel Partner leads; its only no-project queue (RR53) has no Recovery / 'Channel partner' members, so Salesforce does not change the owner. CRM behaviour kept (Recovery from the project queue, CP portal leads to Pre Sales).",
   "category": "automation",
   "sfFieldType": "Lookup"
  },
@@ -8206,7 +8206,7 @@
   "orderNotes": "Org setting today: Lead_Assignment__c='Custom RoundRobin' (so Pre Sales/Sales use assignLead), Recovery_Lead_Assignment__c='General RoundRobin' | 7 automation rules write OwnerId: classes/RelatedSourceHandler.cls:369, classes/RoundRobinHandler.cls:398, classes/RoundRobinHandler.cls:44, classes/RoundRobinHandler.cls:497, classes/RoundRobinHandler.cls:574, classes/RoundRobinHandler.cls:71, triggers/SLeadTrigger.trigger:554. Same-transaction order: before-trigger -> before-save Flow -> validation -> after-trigger -> approval/workflow field update -> after-save Flow; the last writer wins.",
   "crmEquivalentEvent": "lead assigned by round robin",
   "crmStatus": "NOT_IMPLEMENTED",
-  "notes": "Owner assignment exists natively in the CRM round robin (assignLeadToProjectRoundRobinInTransaction / re-open round robin), but its queue-selection algorithm (project + lead source queues, General vs Custom RoundRobin setting) was not compared with Salesforce - not verified.",
+  "notes": "Owner assignment exists natively in the CRM round robin (assignLeadToProjectRoundRobinInTransaction / re-open round robin), but its queue-selection algorithm (project + lead source queues, General vs Custom RoundRobin setting) was not compared with Salesforce - not verified. | 2026-12-02: not adopted. In the sandbox General RoundRobin is used only for Recovery (Recovery_Lead_Assignment__c) and Channel Partner leads; its only no-project queue (RR53) has no Recovery / 'Channel partner' members, so Salesforce does not change the owner. CRM behaviour kept (Recovery from the project queue, CP portal leads to Pre Sales).",
   "category": "automation",
   "sfFieldType": "Lookup"
  },

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@dct-crm/db';
 import { getTenantTimezone } from './tenantTimezone';
+import { isEligibleRRQueueMember } from './rrQueue';
 
 type Db = Prisma.TransactionClient;
 
@@ -54,6 +55,54 @@ export function dueShiftOffSchedules(now: Date, timeZone: string): Array<ShiftOf
   }).map((schedule) => ({ ...schedule, runDate: date }));
 }
 
+/**
+ * Salesforce keeps Availability__c on the User: one switch for every round-robin queue the user is in
+ * (RoundRobinHandler.cls:244 filters user__r.Availability__c). The CRM stores it on each RRQueueMember, so a change is
+ * copied to all memberships of the same user (approved round-robin item 3). Returns the memberships changed.
+ */
+export async function setUserRRAvailabilityInTransaction(
+  tx: Prisma.TransactionClient,
+  params: {
+    tenantId: string;
+    userId: string;
+    isAvailable: boolean;
+    excludeMemberId?: string;
+    history?: { userId: string; userName: string };
+  },
+): Promise<Array<{ id: string; rrQueueId?: string; name?: string }>> {
+  const members = await tx.rRQueueMember.findMany({
+    where: {
+      tenantId: params.tenantId,
+      userId: params.userId,
+      isAvailable: !params.isAvailable,
+      ...(params.excludeMemberId ? { id: { not: params.excludeMemberId } } : {}),
+    },
+    include: { user: { select: { isActive: true } } },
+  });
+  for (const member of members) {
+    await tx.rRQueueMember.update({ where: { id: member.id }, data: { isAvailable: params.isAvailable } });
+    const wasEligible = isEligibleRRQueueMember(member);
+    const willBeEligible = isEligibleRRQueueMember({ ...member, isAvailable: params.isAvailable });
+    if (member.rrQueueId && wasEligible !== willBeEligible) {
+      await tx.rRQueue.update({ where: { id: member.rrQueueId }, data: { noOfUsers: { increment: willBeEligible ? 1 : -1 } } });
+    }
+    if (params.history && member.rrQueueId) {
+      await tx.rRQueueHistory.create({
+        data: {
+          tenantId: params.tenantId,
+          rrQueueId: member.rrQueueId,
+          field: `${member.name} - Available`,
+          userId: params.history.userId,
+          userName: params.history.userName,
+          originalValue: member.isAvailable ? 'Yes' : 'No',
+          newValue: params.isAvailable ? 'Yes' : 'No',
+        },
+      });
+    }
+  }
+  return members;
+}
+
 /** Run the due shift-end Flows once per day per tenant. Returns the number of members switched off. */
 export async function runShiftEndAvailability(tenantId: string, now = new Date()): Promise<number> {
   const due = dueShiftOffSchedules(now, await getTenantTimezone(tenantId));
@@ -73,8 +122,12 @@ export async function runShiftEndAvailability(tenantId: string, now = new Date()
         },
         select: { id: true, userId: true },
       });
-      for (const member of members) {
-        await tx.rRQueueMember.update({ where: { id: member.id }, data: { isAvailable: false } });
+      // the Flow switches the User off, i.e. every queue membership of that user
+      const switched: Array<{ id: string }> = [];
+      for (const userId of [...new Set(members.map((member) => member.userId))]) {
+        switched.push(...await setUserRRAvailabilityInTransaction(tx, { tenantId, userId, isAvailable: false }));
+      }
+      for (const member of switched) {
         await tx.auditLog.create({
           data: {
             tenantId,
@@ -90,10 +143,10 @@ export async function runShiftEndAvailability(tenantId: string, now = new Date()
       await tx.auditLog.create({
         data: {
           tenantId, userId: null, action: 'SF_SCHEDULED_FLOW_RUN', objectType: 'Flow', objectId: schedule.flow,
-          newValues: { runDate: schedule.runDate, time: schedule.time, membersSwitchedOff: members.length, sourceRef: schedule.sourceRef },
+          newValues: { runDate: schedule.runDate, time: schedule.time, membersSwitchedOff: switched.length, sourceRef: schedule.sourceRef },
         },
       });
-      return members.length;
+      return switched.length;
     });
   }
   return switchedOff;

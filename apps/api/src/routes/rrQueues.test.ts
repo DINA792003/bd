@@ -201,11 +201,14 @@ describe('RRQueue API validation', () => {
     const updateMember = vi.fn().mockResolvedValue({ ...member, isAvailable: false });
     const updateQueue = vi.fn();
     const history = vi.fn();
+    const otherMembership = { ...member, id: 'member-2', name: 'UID-0002', rrQueueId: 'queue-2' };
+    const findOtherMemberships = vi.fn().mockResolvedValue([otherMembership]);
+    const historyCreate = vi.fn();
     vi.mocked(prisma.$transaction).mockImplementation(((callback: any) => callback({
-      rRQueueMember: { findFirst: vi.fn().mockResolvedValue(member), update: updateMember },
+      rRQueueMember: { findFirst: vi.fn().mockResolvedValue(member), update: updateMember, findMany: findOtherMemberships },
       rRQueue: { update: updateQueue },
       user: { findFirst: vi.fn().mockResolvedValue({ firstName: 'Admin', lastName: 'User' }) },
-      rRQueueHistory: { createMany: history },
+      rRQueueHistory: { createMany: history, create: historyCreate },
     })) as any);
 
     const response = await request('PUT', '/api/rrqueues/queue-1/members/member-1', { isAvailable: false });
@@ -221,6 +224,15 @@ describe('RRQueue API validation', () => {
         originalValue: 'Yes',
         newValue: 'No',
       })],
+    }));
+    // Salesforce User.Availability__c is one switch: the user's other queue memberships follow
+    expect(findOtherMemberships).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId: 'tenant-1', userId: 'user-1', isAvailable: true, id: { not: 'member-1' } },
+    }));
+    expect(updateMember).toHaveBeenCalledWith({ where: { id: 'member-2' }, data: { isAvailable: false } });
+    expect(updateQueue).toHaveBeenCalledWith({ where: { id: 'queue-2' }, data: { noOfUsers: { increment: -1 } } });
+    expect(historyCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ rrQueueId: 'queue-2', field: 'UID-0002 - Available', originalValue: 'Yes', newValue: 'No' }),
     }));
   });
 

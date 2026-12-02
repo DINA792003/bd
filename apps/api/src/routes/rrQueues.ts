@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { prisma } from '@dct-crm/db';
 import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
-import { SHIFT_TIME_VALUES } from '../services/salesforceUserRules';
+import { setUserRRAvailabilityInTransaction, SHIFT_TIME_VALUES } from '../services/salesforceUserRules';
 import {
   assignCompletedSiteVisitToSalesInTransaction,
   calculateQueueMatchScore,
@@ -390,6 +390,12 @@ router.post('/:id/members', async (req: AuthRequest, res: Response) => {
       const existing = await tx.rRQueueMember.findFirst({ where: { rrQueueId: queue.id, userId: user.id, userType } });
       if (existing) throw new Error('DUPLICATE_MEMBER');
       const last = await tx.rRQueueMember.findFirst({ where: { rrQueueId: queue.id }, orderBy: { sequenceId: 'desc' } });
+      // Availability is one switch per user (Salesforce User.Availability__c): a new membership takes the user's
+      // current availability unless one is given, and a given value applies to all of the user's queues
+      const otherMembership = parsed.data.isAvailable === undefined
+        ? await tx.rRQueueMember.findFirst({ where: { tenantId: req.tenantId!, userId: user.id }, select: { isAvailable: true } })
+        : null;
+      const isAvailable = parsed.data.isAvailable ?? otherMembership?.isAvailable ?? true;
       const member = await tx.rRQueueMember.create({
         data: {
           tenantId: req.tenantId!,
@@ -399,7 +405,7 @@ router.post('/:id/members', async (req: AuthRequest, res: Response) => {
           userType,
           sequenceId: (last?.sequenceId || 0) + 1,
           activeMember: parsed.data.activeMember ?? true,
-          isAvailable: parsed.data.isAvailable ?? true,
+          isAvailable,
           isWorking: parsed.data.isWorking ?? true,
           weekOff: parsed.data.weekOff ?? false,
           shiftTime: parsed.data.shiftTime ?? null,
@@ -414,6 +420,15 @@ router.post('/:id/members', async (req: AuthRequest, res: Response) => {
         where: { id: queue.id },
         data: { noOfUsers: { increment: isEligibleRRQueueMember(member) ? 1 : 0 } },
       });
+      if (parsed.data.isAvailable !== undefined) {
+        await setUserRRAvailabilityInTransaction(tx, {
+          tenantId: req.tenantId!,
+          userId: user.id,
+          isAvailable,
+          excludeMemberId: member.id,
+          history: { userId: req.user!.id, userName: await historyActorName(tx, req) },
+        });
+      }
       await tx.rRQueueHistory.createMany({
         data: [{
           tenantId: req.tenantId!,
@@ -499,6 +514,16 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
       const result = Object.keys(data).length
         ? await tx.rRQueueMember.update({ where: { id: member.id }, data })
         : member;
+      // Availability is one switch per user, as Salesforce User.Availability__c: copy it to the user's other queues
+      if (parsed.data.isAvailable !== undefined) {
+        await setUserRRAvailabilityInTransaction(tx, {
+          tenantId: req.tenantId!,
+          userId: result.userId,
+          isAvailable: parsed.data.isAvailable,
+          excludeMemberId: member.id,
+          history: { userId: req.user!.id, userName: await historyActorName(tx, req) },
+        });
+      }
       const prefix = `${member.name} - `;
       const changes: Array<{ field: string; originalValue: string | null; newValue: string | null }> = [];
       if (nextUser && nextUser.id !== member.userId) {

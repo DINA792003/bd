@@ -637,6 +637,160 @@ export async function selectNextProjectRRMemberInTransaction(
   return { queue, member: next.member, assignedAt };
 }
 
+type SalesforceRRMember = {
+  userType: string;
+  activeMember: boolean;
+  isAvailable: boolean;
+  isWorking: boolean;
+  weekOff: boolean;
+  maxLeadCapacity?: number | null;
+  currentLeadCount?: number | null;
+  lastAssignedTimeUser?: number | null;
+  createdAt?: Date | string | null;
+  user?: { isActive?: boolean; profile?: { name?: string | null } | null } | null;
+};
+
+/**
+ * Salesforce RoundRobinHandler.assignLead member lists (RoundRobinHandler.cls:244-246):
+ * - "any": User_Type__c matches, user IsActive, is_working__c, today not in Week_off_days__c
+ *   (no Active__c / Availability__c filter - the fallback list);
+ * - "available": the same plus member Active__c and user Availability__c.
+ * CRM extras kept: the user's profile must fit the user type and maxLeadCapacity is respected.
+ */
+export function salesforceRRMemberLists<M extends SalesforceRRMember>(
+  members: M[],
+  userType: string,
+  profileNames: string[],
+): { available: M[]; any: M[] } {
+  const profiles = profileNames.map((name) => name.trim().toLocaleLowerCase()).filter(Boolean);
+  const any = orderMembersBySalesforceLastAssignment(members.filter((member) => {
+    if (member.userType !== userType) return false;
+    if (!member.user?.isActive || !member.isWorking || member.weekOff) return false;
+    if (!profiles.includes((member.user.profile?.name || '').trim().toLocaleLowerCase())) return false;
+    const maxLeads = Number(member.maxLeadCapacity ?? -1);
+    return !(maxLeads >= 0 && Number(member.currentLeadCount ?? 0) >= maxLeads);
+  }));
+  return { any, available: any.filter((member) => member.activeMember && member.isAvailable) };
+}
+
+/**
+ * Salesforce orders members by Last_Assigned_time_user__c (formula = User.LastAssignmentTime1__c, the user's last
+ * lead assignment across every queue), nulls first, then by member CreatedDate (RoundRobinHandler.cls:244-246).
+ * In the CRM the user-level value is mirrored on every membership of the user in RRQueueMember.lastAssignedTimeUser.
+ */
+export function orderMembersBySalesforceLastAssignment<M extends SalesforceRRMember>(members: M[]): M[] {
+  const time = (value: Date | string | null | undefined) => (value ? new Date(value).getTime() : 0);
+  return [...members].sort((left, right) => {
+    const a = left.lastAssignedTimeUser ?? null;
+    const b = right.lastAssignedTimeUser ?? null;
+    if (a === null && b !== null) return -1;
+    if (b === null && a !== null) return 1;
+    if (a !== null && b !== null && a !== b) return a - b;
+    return time(left.createdAt) - time(right.createdAt);
+  });
+}
+
+/**
+ * Salesforce RoundRobinHandler.assignLead queue priority for one Lead (RoundRobinHandler.cls:296-366):
+ * 1 available queue for the project whose Lead_Source__c contains the lead source; 2 any such queue;
+ * 3 available project-only queue (no Lead_Source__c); 4 any project-only queue;
+ * 5 available queue for the project with any Lead_Source__c; 6 any such queue.
+ * Queues must already be limited to the lead's project and ordered (oldest first).
+ */
+export function pickSalesforceLeadQueue<Q extends Record<string, any>, M>(
+  queues: Array<{ queue: Q; available: M[]; any: M[] }>,
+  leadSource: string | null,
+): { queue: Q; members: M[]; level: number } | null {
+  const sourcesOf = (queue: Q) => normalizeList(queue?.leadSource ?? queue?.sources ?? queue?.source ?? queue?.leadSources);
+  const leadSources = (leadSource || '').split(';').map((value) => value.trim()).filter(Boolean);
+  const sourceQueues = queues.filter(({ queue }) => sourcesOf(queue).length > 0);
+  const projectOnlyQueues = queues.filter(({ queue }) => sourcesOf(queue).length === 0);
+  const matchesSource = ({ queue }: { queue: Q }) => leadSources.some((source) => {
+    const configured = sourcesOf(queue);
+    if (matchesValue(source, configured)) return true;
+    // CRM 'No Source' queues take any source not listed in excludeFromNoSource (CRM-only setting; no Salesforce equivalent)
+    return isNoSourceQueue(queue)
+      && !matchesValue(source, normalizeList(queue?.excludeFromNoSource ?? queue?.excludedSources ?? queue?.excludeFromNoSourceList));
+  });
+  const matchingSourceQueues = leadSources.length ? sourceQueues.filter(matchesSource) : [];
+  const levels: Array<[number, typeof queues, 'available' | 'any']> = [
+    [1, matchingSourceQueues, 'available'],
+    [2, matchingSourceQueues, 'any'],
+    [3, projectOnlyQueues, 'available'],
+    [4, projectOnlyQueues, 'any'],
+    [5, sourceQueues, 'available'],
+    [6, sourceQueues, 'any'],
+  ];
+  for (const [level, candidates, list] of levels) {
+    const found = candidates.find((candidate) => candidate[list].length > 0);
+    if (found) return { queue: found.queue, members: found[list], level };
+  }
+  return null;
+}
+
+/**
+ * Lead round robin as in Salesforce RoundRobinHandler.assignLead (approved: queue levels, user-level last assignment,
+ * fallback to unavailable members). Picks the first member of the matched list and stamps the user's last lead
+ * assignment time on all of the user's memberships (User.LastAssignmentTime1__c, RoundRobinHandler.cls:403-406).
+ */
+export async function selectSalesforceLeadRRMemberInTransaction(
+  tx: Prisma.TransactionClient,
+  params: {
+    tenantId: string;
+    projectId: string | null;
+    userType: RRMemberUserType;
+    source: string | null;
+    projectName?: string | null;
+    profileNames?: string[];
+  },
+) {
+  if (!params.projectId) throw new Error('RR_PROJECT_REQUIRED');
+  // one assignment at a time per tenant and user type, so two leads cannot both see the same "last assigned" order
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${params.tenantId}:RR_LEAD:${params.userType}`}, 0))`;
+  const queues = await tx.rRQueue.findMany({
+    where: { tenantId: params.tenantId, active: true, members: { some: { userType: params.userType } } },
+    include: {
+      members: {
+        include: { user: { select: { id: true, firstName: true, lastName: true, email: true, isActive: true, profile: { select: { name: true } } } } },
+        orderBy: { createdAt: 'asc' },
+      },
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+  let projectName = params.projectName ?? null;
+  if (!projectName && typeof tx.project?.findFirst === 'function') {
+    projectName = (await tx.project.findFirst({
+      where: { id: params.projectId, tenantId: params.tenantId },
+      select: { name: true },
+    }))?.name ?? null;
+  }
+  const profileNames = params.profileNames ?? getRoundRobinProfileNames(params.userType);
+  const projectQueues = queues
+    .filter((queue) => hasConfiguredProjectScope(queue as Record<string, any>))
+    .filter((queue) => projectMatchesLead(queue as Record<string, any>, params.projectId, projectName));
+  if (!projectQueues.length) throw new Error(`RR_QUEUE_NOT_CONFIGURED:${params.userType}`);
+  const picked = pickSalesforceLeadQueue(
+    projectQueues.map((queue) => ({ queue, ...salesforceRRMemberLists(queue.members || [], params.userType, profileNames) })),
+    params.source,
+  );
+  const member = picked?.members[0];
+  if (!picked || !member) throw new Error(`NO_ELIGIBLE_RR_MEMBER:${params.userType}`);
+  const assignedAt = new Date();
+  await tx.rRQueue.update({
+    where: { id: picked.queue.id },
+    data: { previousId: member.sequenceId, leadCount: { increment: 1 } },
+  });
+  await tx.rRQueueMember.update({
+    where: { id: member.id },
+    data: { lastAssignedAt: assignedAt, currentLeadCount: { increment: 1 } },
+  });
+  await tx.rRQueueMember.updateMany({
+    where: { tenantId: params.tenantId, userId: member.userId },
+    data: { lastAssignedTimeUser: assignedAt.getTime() },
+  });
+  return { queue: picked.queue, member, assignedAt, level: picked.level };
+}
+
 export async function assignLeadToProjectRoundRobinInTransaction(
   tx: Prisma.TransactionClient,
   params: {
@@ -663,12 +817,20 @@ export async function assignLeadToProjectRoundRobinInTransaction(
   });
   if (!lead) throw new Error('LEAD_NOT_FOUND');
 
-  const criteria = rrQueueCriteriaForLead(lead);
-  const { queue, member } = await selectNextProjectRRMemberInTransaction(tx, {
-    ...params,
-    criteria,
-    profileNames: params.profileNames,
-  });
+  // Lead round robin follows Salesforce RoundRobinHandler.assignLead; CRM (post-sales) assignment keeps the CRM queue logic.
+  const { queue, member } = params.userType === 'CRM'
+    ? await selectNextProjectRRMemberInTransaction(tx, {
+      ...params,
+      criteria: rrQueueCriteriaForLead(lead),
+      profileNames: params.profileNames,
+    })
+    : await selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: params.tenantId,
+      projectId: params.projectId,
+      userType: params.userType,
+      source: getLeadSourceHierarchy(lead),
+      profileNames: params.profileNames,
+    });
   const ownerName = `${member.user.firstName} ${member.user.lastName}`.trim() || member.user.email;
   const nextStatus = params.leadStatus || lead.status;
   await tx.lead.update({

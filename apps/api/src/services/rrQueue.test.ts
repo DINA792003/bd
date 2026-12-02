@@ -9,7 +9,11 @@ import {
   getLeadSourceHierarchy,
   getTertiarySourceHierarchy,
   hasLeadAssignmentRelevantChanges,
+  orderMembersBySalesforceLastAssignment,
+  pickSalesforceLeadQueue,
   RoundRobinAssignmentService,
+  salesforceRRMemberLists,
+  selectSalesforceLeadRRMemberInTransaction,
   rrQueueCriteriaForLead,
   selectNextProjectRRMemberInTransaction,
   selectNextSequenceMember,
@@ -18,10 +22,11 @@ import {
 function mockTransaction() {
   return {
     $queryRaw: vi.fn().mockResolvedValue([{ id: 'queue-1' }]),
+    $executeRaw: vi.fn().mockResolvedValue(1),
     siteVisit: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     followUp: { updateMany: vi.fn() },
     rRQueue: { findFirst: vi.fn(), findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
-    rRQueueMember: { update: vi.fn() },
+    rRQueueMember: { update: vi.fn(), updateMany: vi.fn() },
     lead: { findFirst: vi.fn(), update: vi.fn() },
     user: { findFirst: vi.fn() },
     auditLog: { create: vi.fn() },
@@ -121,6 +126,120 @@ const svcQueue = () => {
   }];
   return queue;
 };
+
+describe('Salesforce lead round robin (RoundRobinHandler.assignLead)', () => {
+  const rrMember = (id: string, overrides: Record<string, unknown> = {}) => ({
+    id,
+    userId: `user-${id}`,
+    userType: 'Pre Sales',
+    sequenceId: 1,
+    activeMember: true,
+    isAvailable: true,
+    isWorking: true,
+    weekOff: false,
+    maxLeadCapacity: -1,
+    currentLeadCount: 0,
+    lastAssignedTimeUser: null as number | null,
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+    user: { id: `user-${id}`, firstName: id, lastName: '', email: `${id}@x.test`, isActive: true, profile: { name: 'Pre Sales' } },
+    ...overrides,
+  });
+
+  it('orders members by the user-level last assignment time, never-assigned first, then by member creation', () => {
+    const ordered = orderMembersBySalesforceLastAssignment([
+      rrMember('late', { lastAssignedTimeUser: 3000 }),
+      rrMember('early', { lastAssignedTimeUser: 1000 }),
+      rrMember('new-b', { createdAt: new Date('2026-02-01T00:00:00Z') }),
+      rrMember('new-a', { createdAt: new Date('2026-01-15T00:00:00Z') }),
+    ]);
+    expect(ordered.map((member) => member.id)).toEqual(['new-a', 'new-b', 'early', 'late']);
+  });
+
+  it('falls back to unavailable / inactive members of the right type when nobody is available', () => {
+    const lists = salesforceRRMemberLists([
+      rrMember('off', { isAvailable: false }),
+      rrMember('inactive-member', { activeMember: false }),
+      rrMember('week-off', { weekOff: true }),
+      rrMember('not-working', { isWorking: false }),
+      rrMember('inactive-user', { user: { isActive: false, profile: { name: 'Pre Sales' } } }),
+      rrMember('sales', { userType: 'Sales' }),
+    ], 'Pre Sales', ['Pre Sales']);
+    expect(lists.available).toEqual([]);
+    expect(lists.any.map((member) => member.id).sort()).toEqual(['inactive-member', 'off']);
+  });
+
+  it('picks queues in the Salesforce priority order', () => {
+    const queue = (id: string, leadSource: string[]) => ({ id, leadSource });
+    const entry = (id: string, leadSource: string[], available: string[], any: string[]) => ({ queue: queue(id, leadSource), available, any });
+    const pick = (queues: ReturnType<typeof entry>[], source: string | null) => {
+      const picked = pickSalesforceLeadQueue(queues, source);
+      return picked && [picked.queue.id, picked.level];
+    };
+    const matchingAvailable = entry('fb', ['FACEBOOK'], ['a'], ['a']);
+    const matchingAnyOnly = entry('fb', ['FACEBOOK'], [], ['a']);
+    const projectOnlyAvailable = entry('plain', [], ['b'], ['b']);
+    const projectOnlyAnyOnly = entry('plain', [], [], ['b']);
+    const otherSourceAvailable = entry('web', ['WEBSITE'], ['c'], ['c']);
+    const otherSourceAnyOnly = entry('web', ['WEBSITE'], [], ['c']);
+    expect(pick([projectOnlyAvailable, matchingAvailable], 'FACEBOOK')).toEqual(['fb', 1]);
+    expect(pick([projectOnlyAvailable, matchingAnyOnly], 'FACEBOOK')).toEqual(['fb', 2]);
+    expect(pick([otherSourceAvailable, projectOnlyAvailable], 'FACEBOOK')).toEqual(['plain', 3]);
+    expect(pick([otherSourceAvailable, projectOnlyAnyOnly], 'FACEBOOK')).toEqual(['plain', 4]);
+    expect(pick([otherSourceAvailable], 'FACEBOOK')).toEqual(['web', 5]);
+    expect(pick([otherSourceAnyOnly], 'FACEBOOK')).toEqual(['web', 6]);
+    expect(pick([matchingAvailable, projectOnlyAvailable], null)).toEqual(['plain', 3]);
+    expect(pick([entry('empty', [], [], [])], 'FACEBOOK')).toBeNull();
+  });
+
+  it('assigns the least recently assigned user and stamps the time on all of that user\'s memberships', async () => {
+    const tx = mockTransaction();
+    tx.rRQueue.findMany.mockResolvedValue([{
+      id: 'queue-1',
+      projectId: 'project-1',
+      leadSource: [],
+      members: [
+        rrMember('recent', { lastAssignedTimeUser: 5000, sequenceId: 1 }),
+        rrMember('longest-ago', { lastAssignedTimeUser: 1000, sequenceId: 2, isAvailable: false }),
+        rrMember('middle', { lastAssignedTimeUser: 2000, sequenceId: 3 }),
+      ],
+    }]);
+    const selected = await selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: 'tenant-1', projectId: 'project-1', userType: 'Pre Sales', source: 'WEBSITE', projectName: 'Heights',
+    });
+    expect(selected.member.id).toBe('middle');
+    expect(selected.level).toBe(3);
+    expect(tx.$executeRaw).toHaveBeenCalled();
+    expect(tx.rRQueueMember.updateMany).toHaveBeenCalledWith({
+      where: { tenantId: 'tenant-1', userId: 'user-middle' },
+      data: { lastAssignedTimeUser: expect.any(Number) },
+    });
+    expect(tx.rRQueue.update).toHaveBeenCalledWith({ where: { id: 'queue-1' }, data: { previousId: 3, leadCount: { increment: 1 } } });
+  });
+
+  it('uses an unavailable member when no one in the project is available', async () => {
+    const tx = mockTransaction();
+    tx.rRQueue.findMany.mockResolvedValue([{
+      id: 'queue-1', projectId: 'project-1', leadSource: [],
+      members: [rrMember('off', { isAvailable: false })],
+    }]);
+    const selected = await selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: 'tenant-1', projectId: 'project-1', userType: 'Pre Sales', source: null, projectName: 'Heights',
+    });
+    expect(selected.member.id).toBe('off');
+    expect(selected.level).toBe(4);
+  });
+
+  it('requires a project and a project queue', async () => {
+    const tx = mockTransaction();
+    await expect(selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: 'tenant-1', projectId: null, userType: 'Pre Sales', source: null,
+    })).rejects.toThrow('RR_PROJECT_REQUIRED');
+    tx.rRQueue.findMany.mockResolvedValue([{ id: 'other', projectId: 'project-2', leadSource: [], members: [rrMember('x')] }]);
+    await expect(selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: 'tenant-1', projectId: 'project-1', userType: 'Pre Sales', source: null, projectName: 'Heights',
+    })).rejects.toThrow('RR_QUEUE_NOT_CONFIGURED:Pre Sales');
+  });
+});
 
 describe('calculateQueueMatchScore', () => {
   it('favors the queue with the highest weighted match and source hierarchy', () => {

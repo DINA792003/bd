@@ -31,7 +31,7 @@ import {
   tagLeadEnquiryAttribution,
   updateSalesforceCustomFields,
 } from './leadEventTagging';
-import { applyReopenedLeadSideEffects, getReopenedRoundRobinUserType } from './leadReopenLifecycle';
+import { applyReopenedLeadSideEffects, getReopenedRoundRobinUserType, moveScheduledChildrenToLeadOwner } from './leadReopenLifecycle';
 import {
   applySalesforceRuleWrites,
   creatorTakesAdminBranch,
@@ -699,7 +699,10 @@ export async function processLeadEnquiry(
       let assignmentWarning: string | undefined;
       if (enquiryCreated && processReOpened) {
         const projectId = input.lead.projectId || existing.projectId;
-        const userType = getReopenedRoundRobinUserType(input.profileName);
+        // Salesforce: the re-open update sets the Main Lead to 'New Enquiry' with Lead_Assigned__c = false
+        // (RelatedSourceHandler.cls:330-331), which runs Pre Sales round robin whoever created the enquiry
+        // (SLeadTrigger.trigger:181-182, 328-335).
+        const userType = 'Pre Sales' as const;
         try {
           assignment = await assignLeadToProjectRoundRobinInTransaction(tx, {
             tenantId: input.tenantId,
@@ -720,6 +723,24 @@ export async function processLeadEnquiry(
           } else {
             throw error;
           }
+        }
+        if (!assignment && getReopenedRoundRobinUserType(input.profileName) === 'Sales' && existing.ownerId !== input.userId) {
+          // Salesforce: when round robin finds nobody the Main Lead keeps the duplicate lead's owner
+          // (RelatedSourceHandler.cls:369 ld.OwnerId = nld.OwnerId); a Sales user's own lead is not round-robined,
+          // so that owner is the Sales user (SLeadTrigger.trigger:116-121).
+          const reopened = await tx.lead.update({
+            where: { id: existing.id },
+            data: { ownerId: input.userId },
+            select: { status: true, customFields: true },
+          });
+          await moveScheduledChildrenToLeadOwner(tx, {
+            tenantId: input.tenantId,
+            leadId: existing.id,
+            newOwnerId: input.userId,
+            leadStatus: reopened.status,
+            customFields: reopened.customFields,
+          });
+          assignmentWarning = assignmentWarning ? `${assignmentWarning} The lead stays with the Sales user who created the enquiry.` : undefined;
         }
         const assignedLead = await tx.lead.findUnique({
           where: { id: existing.id },
