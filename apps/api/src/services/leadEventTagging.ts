@@ -26,7 +26,7 @@ export function classifyMatchedLeadLifecycle(
 }
 
 export interface LeadTagMapping {
-  object: 'Lead' | 'Enquiry' | 'FollowUp' | 'SiteVisit' | 'CallDetail';
+  object: 'Lead' | 'Enquiry' | 'FollowUp' | 'SiteVisit' | 'CallDetail' | 'User';
   salesforceField: string;
   crmField: string;
   source: string;
@@ -34,7 +34,8 @@ export interface LeadTagMapping {
   condition: string;
   updateBehavior: string;
   page: string;
-  status: 'implemented' | 'unresolved';
+  /** 'mismatch' = the CRM sets the field but differs from Salesforce; logic left unchanged until approved */
+  status: 'implemented' | 'unresolved' | 'mismatch';
   /** Salesforce source the rule was traced from (sf-analysis/field_value_rules.json) */
   sourceRef?: string;
 }
@@ -1121,6 +1122,139 @@ export const FIELD_TAGGING_REGISTRY: LeadTagMapping[] = [
     updateBehavior: 'Persisted MISSED status and missedAt; no notification is emitted.',
     page: 'Site Visit detail / notifications',
     status: 'implemented',
+  },
+  // ---- Tags added 2026-12-02 for fields whose logic was built but had no registry entry (sf-analysis/field_value_rules.json)
+  {
+    object: 'Lead',
+    salesforceField: 'OwnerId',
+    crmField: 'Lead.ownerId',
+    source: 'Round-robin member: queue levels project+source / project-only / any project queue, available members first, else any member; least recently assigned user first',
+    events: ['lead created (Pre Sales round robin)', 'status New Enquiry / incoming', 'pushed to SVC', 'moved to Recovery', 'lead re-opened'],
+    condition: "Lead has a project and is not already assigned; re-opened leads always use Pre Sales round robin. If nobody is found on a re-open created by a Sales user, the Sales user becomes owner (nld.OwnerId).",
+    updateBehavior: 'Overwritten on each round-robin assignment (rrQueue.selectSalesforceLeadRRMemberInTransaction); stamps the user\'s last lead assignment time on all their queue memberships.',
+    page: 'Lead detail / owner',
+    status: 'implemented',
+    sourceRef: 'classes/RoundRobinHandler.cls:203-425 (assignLead); triggers/SLeadTrigger.trigger:96,112,181,334,417,461; classes/RelatedSourceHandler.cls:369',
+  },
+  {
+    object: 'Lead',
+    salesforceField: 'Followup_Scheduled__c',
+    crmField: 'customFields.sf_Followup_Scheduled__c',
+    source: 'true when the Lead has at least one follow-up with status Scheduled, else false',
+    events: ['follow-up created', 'follow-up updated', 'follow-up deleted'],
+    condition: 'Recalculated for the follow-up\'s Lead on every change.',
+    updateBehavior: 'Always overwritten (buildLeadFollowUpTagUpdates).',
+    page: 'Lead detail',
+    status: 'implemented',
+    sourceRef: 'classes/FollowUpTriggerHandler.cls:9,16 (updateFollowupScheduled)',
+  },
+  {
+    object: 'Lead',
+    salesforceField: 'Closed_Lost_Reason__c / Remark_for_Closed_Lost__c / Subject__c / Lead_Transfered__c',
+    crmField: 'customFields.sf_Closed_Lost_Reason__c / sf_Remark_for_Closed_Lost__c / sf_Subject__c / sf_Lead_Transfered__c',
+    source: 'Cleared (null) / Lead_Transfered__c = false',
+    events: ['lead re-opened (related enquiry on a Lost lead)'],
+    condition: "Main Lead status in ('Abandoned','Recovery - Pre Sales','Recovery - Sales','Recovery Followup') / CRM status LOST.",
+    updateBehavior: 'Always cleared on re-open (buildLeadEnquiryAttributionUpdates isReOpened block).',
+    page: 'Lead detail',
+    status: 'implemented',
+    sourceRef: 'classes/RelatedSourceHandler.cls:331,355,358,359 (addRelatedSource)',
+  },
+  {
+    object: 'Lead',
+    salesforceField: 'RNR_Date__c / Status_Change_Date__c / Last_Comment__c',
+    crmField: 'customFields.sf_RNR_Date__c / sf_Status_Change_Date__c / sf_Last_Comment__c',
+    source: 'Cleared (null / empty text) on re-open',
+    events: ['lead re-opened (related enquiry on a Lost lead)'],
+    condition: "Main Lead status in ('Abandoned','Recovery - Pre Sales','Recovery - Sales','Recovery Followup') / CRM status LOST.",
+    updateBehavior: "MISMATCH: the CRM writes the keys sf_RNR_date__c / sf_status_change_date__c / sf_Last_comment__c (wrong case), so the real fields are never cleared. Left unchanged pending approval.",
+    page: 'Lead detail',
+    status: 'mismatch',
+    sourceRef: 'classes/RelatedSourceHandler.cls:349-351 (addRelatedSource)',
+  },
+  {
+    object: 'Lead',
+    salesforceField: 'Assigment_count__c',
+    crmField: 'customFields.sf_Assigment_count__c',
+    source: "Salesforce: picklist text '0'",
+    events: ['lead re-opened (related enquiry on a Lost lead)'],
+    condition: "Main Lead status in ('Abandoned','Recovery - Pre Sales','Recovery - Sales','Recovery Followup') / CRM status LOST.",
+    updateBehavior: "MISMATCH: the CRM writes the number 0 instead of the text '0'. Left unchanged pending approval.",
+    page: 'Lead detail',
+    status: 'mismatch',
+    sourceRef: 'classes/RelatedSourceHandler.cls:334 (addRelatedSource)',
+  },
+  {
+    object: 'Lead',
+    salesforceField: 'Recovery_User__c / Unqualified_Date__c / Unqualified_Lost_By__c / Unqualified_Reason__c (re-open)',
+    crmField: 'customFields.sf_Recovery_User__c / sf_Unqualified_Date__c / sf_Unqualified_Lost_By__c / sf_Unqualified_Reason__c',
+    source: 'Salesforce: not changed on re-open (the reset lines are commented out)',
+    events: ['lead re-opened (related enquiry on a Lost lead)'],
+    condition: 'CRM status LOST.',
+    updateBehavior: 'MISMATCH: the CRM clears these fields on re-open; Salesforce keeps them. Left unchanged pending approval.',
+    page: 'Lead detail',
+    status: 'mismatch',
+    sourceRef: 'classes/RelatedSourceHandler.cls:361,365-367 (commented out)',
+  },
+  {
+    object: 'Lead',
+    salesforceField: 'Unqualified_Date__c / Unqualified_Lost_By__c (move to Recovery)',
+    crmField: 'customFields.sf_Unqualified_Date__c / sf_Unqualified_Lost_By__c',
+    source: 'Salesforce: now() / acting user Id',
+    events: ["Lead_Status__c changes to 'Recovery - Pre Sales'"],
+    condition: "Salesforce: only for 'Recovery - Pre Sales' ('Recovery - Sales' sets Closed_Lost_Date__c / Closed_Lost_By__c instead).",
+    updateBehavior: "MISMATCH: the CRM 'Move to Recovery' sets both for every move to recovery and stores the user's full name, not the user Id. Left unchanged pending approval.",
+    page: 'Lead detail',
+    status: 'mismatch',
+    sourceRef: 'triggers/SLeadTrigger.trigger:424-427',
+  },
+  {
+    object: 'Lead',
+    salesforceField: 'Re_engaged_Count__c',
+    crmField: 'customFields.sf_Re_engaged_Count__c',
+    source: 'CRM: incremented on each re-engagement',
+    events: ['lead re-engaged'],
+    condition: 'Related enquiry on an active (not Lost) lead.',
+    updateBehavior: 'MISMATCH: CRM-only behaviour; no Salesforce automation writes this field (RelatedSourceHandler.cls:409 only logs it). Left unchanged pending approval.',
+    page: 'Lead detail',
+    status: 'mismatch',
+    sourceRef: 'classes/RelatedSourceHandler.cls:409 (debug only)',
+  },
+  {
+    object: 'User',
+    salesforceField: 'Availability__c',
+    crmField: 'RRQueueMember.isAvailable (all memberships of the user)',
+    source: 'false',
+    events: ['scheduled daily 15:00 / 18:00 / 18:30 / 23:45 (Pre Sales by shift)', 'scheduled daily 20:00 (CRM users, any shift)', 'availability changed on any queue membership'],
+    condition: "User active, currently available, profile Pre Sales with the matching Shift_Time__c (RRQueueMember.shiftTime), or profile CRM user for the 20:00 Flow. A manual change on one membership is copied to the user's other memberships.",
+    updateBehavior: 'Switched off once per day per Flow in the tenant timezone (salesforceUserRules.runShiftEndAvailability); one switch per user (setUserRRAvailabilityInTransaction).',
+    page: 'Round Robin queue member',
+    status: 'implemented',
+    sourceRef: 'flows/Availability_off_at_12_PM, Pre_Sales_Availability_Off_at_3_PM, Pre_Sales_Availability_Off_at_6_30_PM, Pre_Sales_Availability_at_11_45_PM, CRM_User_Availability_OFF (Update_*_Users_Availability_Off); classes/RoundRobinHandler.cls:244',
+  },
+  {
+    object: 'User',
+    salesforceField: 'Files_Allotted_to_CRM__c',
+    crmField: 'User.filesAllottedToCrm',
+    source: "Count of the owner's active bookings (stages NEW_BOOKING, WELCOME_CALL, WELCOME_MAIL_RECEIPT_SENT, PARENT_DOCUMENT_SENT, QUERIES; not cancelled)",
+    events: ['booking stage changed', 'booking owner changed', 'booking registered / cancelled / blocked'],
+    condition: 'Owner (new and previous) has the CRM user profile.',
+    updateBehavior: 'Recalculated and overwritten when the count changes (salesforceUserRules.recalculateFilesAllottedToCrm). Read-only.',
+    page: 'User detail',
+    status: 'implemented',
+    sourceRef: "flows/Active_Booking_Count_for_CRM_User (Update_user_Max_file_size, Copy_1_of_ / Copy_2_of_Update_user_Max_file_size)",
+  },
+  {
+    object: 'User',
+    salesforceField: 'LastAssignmentTime1__c',
+    crmField: 'RRQueueMember.lastAssignedTimeUser (all memberships of the user)',
+    source: 'Current time in milliseconds',
+    events: ['lead assigned by round robin'],
+    condition: 'Any lead round-robin assignment (all user types except CRM post-sales).',
+    updateBehavior: "Overwritten on every lead assignment; used to order members (Round_Robin_Member__c.Last_Assigned_time_user__c formula).",
+    page: 'Round Robin queue member',
+    status: 'implemented',
+    sourceRef: 'classes/RoundRobinHandler.cls:403-406; objects/Round_Robin_Member__c/fields/Last_Assigned_time_user__c',
   },
 ];
 
