@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@dct-crm/db';
+import { getApprovalDataSource, getApprovalObjectAccess } from '../services/approvalObjectAccess';
+import type { AuthUserLike } from '../services/recordAccess';
 
 export type ReportFieldType = 'string' | 'number' | 'date' | 'enum';
 
@@ -120,9 +122,10 @@ function toMetadataObject(name: string, object: ReportObject): ReportMetadataObj
 
 export async function getReportMetadataRegistry(
   tenantId: string,
+  user: AuthUserLike,
   objectName?: string,
 ): Promise<ReportMetadataRegistry> {
-  const definedObjects = await prisma.objectDefinition.findMany({
+  const allDefinitions = await prisma.objectDefinition.findMany({
     where: { tenantId, isActive: true },
     include: {
       fields: {
@@ -132,6 +135,18 @@ export async function getReportMetadataRegistry(
     },
     orderBy: { label: 'asc' },
   });
+
+  const approvalAccess = new Map<string, Awaited<ReturnType<typeof getApprovalObjectAccess>>>();
+  await Promise.all(allDefinitions.map(async (object) => {
+    const source = getApprovalDataSource(object.approvalDataSource);
+    if (source) approvalAccess.set(object.id, await getApprovalObjectAccess(user, tenantId, object, source));
+  }));
+  const definedObjects = allDefinitions
+    .filter((object) => !approvalAccess.has(object.id) || approvalAccess.get(object.id))
+    .map((object) => {
+      const access = approvalAccess.get(object.id);
+      return access ? { ...object, fields: object.fields.filter((field) => !access.hiddenFields.has(field.name)) } : object;
+    });
 
   const definitionsByName = new Map(
     definedObjects.map((object) => [object.name.toLowerCase(), object]),
@@ -444,7 +459,7 @@ export const REPORT_OBJECTS: Record<string, ReportObject> = {
       userType: { label: 'User Type', path: 'userType', type: 'string' },
       userIdNumber: { label: 'User ID Number', path: 'userIdNumber', type: 'number' },
       activeMember: { label: 'Active', path: 'activeMember', type: 'enum' },
-      isAvailable: { label: 'Available', path: 'isAvailable', type: 'enum' },
+      isAvailable: { label: 'WorkMode', path: 'isAvailable', type: 'enum' },
       isWorking: { label: 'Working', path: 'isWorking', type: 'enum' },
       weekOff: { label: 'Week Off', path: 'weekOff', type: 'enum' },
       currentLeadCount: { label: 'Leads Assigned', path: 'currentLeadCount', type: 'number' },

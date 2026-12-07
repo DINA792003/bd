@@ -1,10 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { POST } from './route';
+import { GET, POST } from './route';
 
 describe('API proxy', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('forwards Retry-After on rate-limited responses', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response('Too many requests', { status: 429, headers: { 'Retry-After': '60' } }),
+    ));
+    const request = new NextRequest('http://localhost/api/proxy/api/data-administration/import/lead-jobs/job-1');
+    const response = await GET(request, { params: { path: ['api', 'data-administration', 'import', 'lead-jobs', 'job-1'] } });
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('retry-after')).toBe('60');
   });
 
   it('forwards session and GRE authentication headers to the backend', async () => {

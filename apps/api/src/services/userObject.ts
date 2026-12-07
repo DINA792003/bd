@@ -68,6 +68,7 @@ export const USER_FIELDS: UserFieldSeed[] = [
   system({ name: 'profileId', label: 'Profile', fieldType: 'lookup', lookupObject: 'Profile', required: false }),
   standard({ name: 'roleId', label: 'Role', fieldType: 'lookup', lookupObject: 'Role', required: false, editable: true }),
   system({ name: 'isActive', label: 'Status', fieldType: 'boolean', required: true }),
+  system({ name: 'workMode', label: 'WorkMode', fieldType: 'boolean', required: false }),
   standard({ name: 'avatar', label: 'Avatar', fieldType: 'url', required: false, editable: true }),
   system({ name: 'isLoggedIn', label: 'Is Logged In', fieldType: 'boolean', required: false }),
   system({ name: 'lastLoginAt', label: 'Last Login', fieldType: 'dateTime', required: false }),
@@ -81,7 +82,7 @@ export const USER_FIELDS: UserFieldSeed[] = [
 export const USER_LAYOUT_SECTIONS = [
   {
     name: 'User Information',
-    fields: ['firstName', 'lastName', 'email', 'phone', 'profileId', 'roleId', 'isActive'],
+    fields: ['firstName', 'lastName', 'email', 'phone', 'profileId', 'roleId', 'isActive', 'workMode'],
   },
   {
     name: 'System Information',
@@ -202,8 +203,17 @@ export async function ensureUserObject(db: Database, tenantId: string, actorId: 
     const sections = Array.isArray(layout.sections) ? layout.sections as Array<{ name?: string; title?: string; fields?: string[] }> : [];
     const system = sections.find((section) => section.name === 'System Information' || section.title === 'System Information');
     const wanted = USER_LAYOUT_SECTIONS.find((section) => section.name === 'System Information')?.fields || [];
+    const information = sections.find((section) => section.name === 'User Information' || section.title === 'User Information');
+    let changed = false;
+    if (information && !sections.some((section) => (section.fields || []).includes('workMode'))) {
+      information.fields = [...(information.fields || []), 'workMode'];
+      changed = true;
+    }
     if (system && wanted.some((name) => !(system.fields || []).includes(name))) {
       system.fields = [...(system.fields || []), ...wanted.filter((name) => !(system.fields || []).includes(name))];
+      changed = true;
+    }
+    if (changed) {
       await db.pageLayout.update({ where: { id: layout.id }, data: { sections } });
     }
   }

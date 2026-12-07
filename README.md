@@ -116,6 +116,39 @@ cd apps/web
 npm run dev
 ```
 
+Lead imports over 5,000 rows use durable background jobs automatically. The
+worker must be running to process them; `npm run dev:all` from the repository
+root starts the API, web app, and Lead import worker together. If starting
+services individually, also run `npm run dev:lead-import-worker`. Lead job Batch
+size and Threads settings are persisted with each job and apply after a worker
+restart. Deploy the new `LeadImportJob` progress/settings migration before
+restarting the API and worker.
+The import page checks a background job until it finishes while the page remains
+open. Leaving or reloading the page does not stop the job, but the page cannot
+automatically reconnect to a previous job.
+
+The import worker automatically uses indexed duplicate checks when the
+`20261203100000`–`20261203100005` contact-search database objects are present
+and valid. It otherwise uses the existing search. Set
+`LEAD_IMPORT_INDEXED_DUPLICATE_SEARCH=0` to disable the indexed search, or `1`
+to require it at startup. The indexes do not change duplicate matching rules.
+
+MIS and Finance approval access uses effective permissions. In Setup > Security >
+Profiles, grant `MIS_APPROVAL_REVIEW` for MIS receipts and refunds,
+`MIS_CANCELLATION_REVIEW` for booking cancellations, or
+`FINANCE_APPROVAL_REVIEW` for Finance receipts, then assign the profile to users.
+The approval permission migration preserves existing reviewer access; profile
+names alone do not grant these permissions to newly created profiles.
+
+MIS and Finance objects can be linked to live receipt approval data. Linked
+records are read-only and require both object read and the corresponding approval
+review permission; decisions remain in the existing approval workflows.
+Reports for linked approval objects are not yet supported.
+
+For PM2 deployments, build the workspaces and start both managed processes with
+`pm2 start ecosystem.config.cjs`. The configuration enables automatic restarts
+and restarts either process if it exceeds 1 GB of memory.
+
 `db:push` is for an empty local/development database, not for production
 upgrades. `db:seed:standard-metadata` additively fills missing standard Lead,
 Salesforce, and Unit metadata for active tenants. It preserves existing field

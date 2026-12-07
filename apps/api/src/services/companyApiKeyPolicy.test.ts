@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_COMPANY_API_SCOPES, backfillPendingApiKeys, issueDefaultApiKey } from './apiKeys';
+import { DEFAULT_COMPANY_API_SCOPES, backfillPendingApiKeys, issueDefaultApiKey, publicApiKey } from './apiKeys';
 
 const database = vi.hoisted(() => ({
   tenantFindMany: vi.fn(),
@@ -24,6 +24,23 @@ describe('default company API key', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.API_KEY_ENCRYPTION_SECRET = Buffer.alloc(32, 7).toString('base64');
+  });
+
+  it('marks keys without all encrypted material as needing regeneration without exposing it', () => {
+    const record = {
+      id: 'key-1', name: 'Default', keyPrefix: 'pending_example', scopes: [],
+      status: 'pending_reveal', rateLimitPerMinute: 120, ipAllowlist: [],
+      lastUsedAt: null, expiresAt: null, revokedAt: null, createdAt: new Date(),
+      needsRegenerate: false, encryptedKey: null, keyIv: null, keyTag: null,
+    };
+    const pending = publicApiKey(record);
+    expect(pending.status).toBe('pending_reveal');
+    expect(pending.needsRegenerate).toBe(true);
+    expect(pending).not.toHaveProperty('encryptedKey');
+    expect(pending).not.toHaveProperty('keyIv');
+    expect(pending).not.toHaveProperty('keyTag');
+    expect(publicApiKey({ ...record, status: 'active', encryptedKey: 'cipher', keyIv: 'iv', keyTag: 'tag' }).needsRegenerate).toBe(false);
+    expect(publicApiKey({ ...record, status: 'active', encryptedKey: 'cipher', keyIv: 'iv' }).needsRegenerate).toBe(true);
   });
 
   it('creates the key inside the company transaction and rolls the company back if the key fails', async () => {

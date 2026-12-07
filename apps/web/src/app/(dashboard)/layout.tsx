@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AuthProvider } from "@/contexts/auth-context";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Header } from "@/components/layout/header";
+import { HomeHeaderActionsProvider } from "@/components/layout/home-header-actions";
 import { Breadcrumb, BreadcrumbLabels } from "@/components/layout/breadcrumb";
 import { Chatbot } from "@/components/ai/chatbot";
 import { Toaster } from "@/components/ui/toaster";
@@ -17,14 +18,27 @@ import { BizcallDialpadDock } from "@/components/crm/bizcall-dialpad-dock";
 
 function UserImpersonationBanner() {
   const { user, stopImpersonating } = useAuth();
+  const [error, setError] = React.useState("");
   if (!user?.impersonatedBy || impersonationMeta()) return null;
+  const handleStopImpersonating = async () => {
+    setError("");
+    try {
+      await stopImpersonating();
+    } catch (reason) {
+      console.error("Unable to end user impersonation:", reason);
+      setError("Unable to return to the administrator session. Try again.");
+    }
+  };
 
   return (
     <div className="mb-3 flex items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-950">
-      <span>You are logged in as <strong>{user.firstName} {user.lastName}</strong>.</span>
-      <Button size="sm" variant="outline" onClick={() => void stopImpersonating()}>
-        <LogOut className="mr-2 h-4 w-4" />
-        Return to admin
+      <div>
+        <span>You are logged in as <strong>{user.firstName} {user.lastName}</strong>.</span>
+        {error && <p role="alert" className="mt-1 text-destructive">{error}</p>}
+      </div>
+      <Button size="sm" variant="outline" onClick={() => void handleStopImpersonating()}>
+          <LogOut className="mr-2 h-4 w-4" />
+          Return to admin
       </Button>
     </div>
   );
@@ -37,6 +51,7 @@ function DashboardAccessGuard({ children }: { children: React.ReactNode }) {
 
   const requiredPermission =
     pathname === "/reports/new" ? "REPORT_CREATE" :
+    pathname.startsWith("/finance-approvals") ? "FINANCE_APPROVAL_REVIEW" :
     pathname === "/leads/new" ? "LEAD_CREATE" :
     pathname === "/tasks/new" ? "FOLLOW_UP_CREATE" :
     pathname.startsWith("/leads") ? "LEAD_READ" :
@@ -50,6 +65,10 @@ function DashboardAccessGuard({ children }: { children: React.ReactNode }) {
   const isCustomizeHomeRoute =
     pathname === "/admin/customize-home" ||
     pathname.startsWith("/admin/customize-home/");
+  const noMisApprovalAccess = pathname.startsWith("/mis-approvals")
+    && !isSuperAdmin && !hasFullAccess
+    && !hasEffectivePermission("MIS_APPROVAL_REVIEW")
+    && !hasEffectivePermission("MIS_CANCELLATION_REVIEW");
   const isPlatformReportingRoute =
     pathname === "/platform-reporting" ||
     pathname.startsWith("/platform-reporting/");
@@ -72,6 +91,8 @@ function DashboardAccessGuard({ children }: { children: React.ReactNode }) {
       router.replace("/login");
     } else if (!isLoading && requiredPermission && !(isSuperAdmin || hasFullAccess || hasEffectivePermission(requiredPermission))) {
       router.replace("/home");
+    } else if (!isLoading && noMisApprovalAccess) {
+      router.replace("/home");
     } else if (!isLoading && pathname.startsWith("/setup") && !isAdmin && !isSuperAdmin) {
       router.replace("/home");
     } else if (!isLoading && isCustomizeHomeRoute && !isAdmin && !isSuperAdmin) {
@@ -81,10 +102,11 @@ function DashboardAccessGuard({ children }: { children: React.ReactNode }) {
     } else if (!isLoading && isRestrictedAdminRoute) {
       router.replace("/home");
     }
-  }, [hasEffectivePermission, hasFullAccess, isAdmin, isLoading, isAuthenticated, isSuperAdmin, isCustomizeHomeRoute, isPlatformReportingRoute, isRestrictedAdminRoute, pathname, requiredPermission, router]);
+  }, [hasEffectivePermission, hasFullAccess, isAdmin, isLoading, isAuthenticated, isSuperAdmin, isCustomizeHomeRoute, isPlatformReportingRoute, isRestrictedAdminRoute, noMisApprovalAccess, pathname, requiredPermission, router]);
 
   if (isLoading || !isAuthenticated) return null;
   if (requiredPermission && !(isSuperAdmin || hasFullAccess || hasEffectivePermission(requiredPermission))) return null;
+  if (noMisApprovalAccess) return null;
   if (pathname.startsWith("/setup") && !isAdmin && !isSuperAdmin) return null;
   if (isCustomizeHomeRoute && !isAdmin && !isSuperAdmin) return null;
   if (isPlatformReportingRoute && !isSuperAdmin) return null;
@@ -130,10 +152,11 @@ function DashboardShell({
 
   return (
     <AuthProvider>
+      <HomeHeaderActionsProvider>
       <BreadcrumbLabels>
       <div className={`dashboard-shell ${companiesApiConsole ? "min-h-screen lg:h-dvh lg:overflow-hidden" : "min-h-screen"} min-w-0 max-w-full bg-background`}>
         <Sidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
-        <div className={`dashboard-main ${companiesApiConsole ? "lg:flex lg:h-full lg:min-h-0 lg:flex-col" : ""} min-w-0 max-w-full overflow-x-clip lg:pl-14`}>
+        <div className={`dashboard-main ${companiesApiConsole ? "lg:flex lg:h-full lg:min-h-0 lg:flex-col" : ""} min-w-0 max-w-full overflow-x-clip lg:pl-[72px]`}>
           <React.Suspense fallback={<div className="h-14" aria-hidden="true" />}>
             <Header onMenuClick={() => setSidebarOpen(true)} />
           </React.Suspense>
@@ -155,6 +178,7 @@ function DashboardShell({
         <Toaster />
       </div>
       </BreadcrumbLabels>
+      </HomeHeaderActionsProvider>
     </AuthProvider>
   );
 }

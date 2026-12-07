@@ -8,6 +8,7 @@ import { applySalesforceRuleWrites, tagLeadBookingRegistration } from '../servic
 
 const database = vi.hoisted(() => ({
   profileName: 'CRM',
+  canReviewCancellation: true,
   leadFindFirst: vi.fn(),
   quotationFindFirst: vi.fn(),
   bookingFindMany: vi.fn(),
@@ -89,7 +90,12 @@ vi.mock('../middleware/auth', () => ({
 
 vi.mock('../middleware/authorization', () => ({
   authorize: () => (_req: Request, _res: ExpressResponse, next: NextFunction) => next(),
-  authorizeEffectivePermission: () => (_req: Request, _res: ExpressResponse, next: NextFunction) => next(),
+  authorizeEffectivePermission: (permission: string) => (_req: Request, res: ExpressResponse, next: NextFunction) => {
+    if (permission === 'MIS_CANCELLATION_REVIEW' && !database.canReviewCancellation) {
+      return res.status(403).json({ success: false, error: 'Insufficient permissions' });
+    }
+    return next();
+  },
 }));
 
 vi.mock('../middleware/audit', () => ({ auditLog: database.auditLogWrite }));
@@ -888,6 +894,18 @@ describe('POST /api/bookings/:bookingId/cancel-request', () => {
 });
 
 describe('POST /api/bookings/:bookingId/cancellation-review', () => {
+  it('rejects a user without the cancellation-review permission', async () => {
+    database.profileName = 'MIS';
+    database.canReviewCancellation = false;
+    try {
+      const response = await reviewBookingCancellation();
+      expect(response.status).toBe(403);
+      expect(database.unitUpdate).not.toHaveBeenCalled();
+    } finally {
+      database.canReviewCancellation = true;
+    }
+  });
+
   it('marks a Pending Unit cancellation as Approved on approval', async () => {
     database.profileName = 'MIS';
     database.bookingFindFirst.mockResolvedValueOnce({

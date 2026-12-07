@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { RECEIPT_APPROVAL_REVIEWER_USER_IDS } from '@dct-crm/shared';
 import { getNavigationByProfile } from './sidebar';
 
 describe('getNavigationByProfile', () => {
@@ -7,7 +6,7 @@ describe('getNavigationByProfile', () => {
     const nav = getNavigationByProfile('Sales Executive', [], () => false, false, true);
 
     expect(nav.some((item) => item.href === '/setup')).toBe(true);
-    expect(nav.some((item) => item.href === '/mis-approvals')).toBe(true);
+    expect(nav.some((item) => item.href === '/mis-approvals')).toBe(false);
     expect(nav.some((item) => item.href === '/leads')).toBe(false);
     expect(nav.some((item) => item.href === '/bookings')).toBe(true);
     expect(nav.some((item) => item.href === '/reports')).toBe(false);
@@ -21,9 +20,9 @@ describe('getNavigationByProfile', () => {
     expect(nav.some((item) => item.href === '/opportunities')).toBe(false);
   });
 
-  it('shows MIS approval to MIS Quotation Reviewer profiles and the assigned reviewer', () => {
-    const misNav = getNavigationByProfile('MIS', [], () => false, false, false, undefined, [], RECEIPT_APPROVAL_REVIEWER_USER_IDS.mis);
-    const misReviewerNav = getNavigationByProfile('MIS Quotation Reviewer', [], () => false, false, false, ['home']);
+  it('shows MIS approval based on effective permission, not profile name', () => {
+    const misNav = getNavigationByProfile('MIS', [], (permission) => permission === 'MIS_CANCELLATION_REVIEW', false, false);
+    const misReviewerNav = getNavigationByProfile('Any profile', [], (permission) => permission === 'MIS_APPROVAL_REVIEW', false, false, ['home']);
     const salesNav = getNavigationByProfile('Sales', [], () => false, false, false);
     const otherMisNav = getNavigationByProfile('MIS', [], () => false, false, false);
     expect(misNav.some((item) => item.href === '/mis-approvals')).toBe(true);
@@ -67,6 +66,42 @@ describe('getNavigationByProfile', () => {
 
     expect(adminNav.some((item) => item.href === '/setup')).toBe(false);
     expect(superAdminNav.some((item) => item.href === '/admin/companies')).toBe(true);
+  });
+
+  it('uses the existing approval links for MIS and Finance objects without duplicate sidebar entries', () => {
+    const nav = getNavigationByProfile(undefined, [], () => false, true, true, ['home'], [
+      { name: 'Finance', pluralLabel: 'Finance Records', isAvailableInNavigation: true, approvalDataSource: 'FINANCE' },
+      { name: 'MIS', pluralLabel: 'MIS Records', isAvailableInNavigation: true, approvalDataSource: 'MIS' },
+      { name: 'Warranty', pluralLabel: 'Warranties', isAvailableInNavigation: true },
+    ]);
+    expect(nav.filter((item) => item.href === '/finance-approvals')).toHaveLength(1);
+    expect(nav.filter((item) => item.href === '/mis-approvals')).toHaveLength(1);
+    expect(nav.some((item) => item.href === '/objects/Finance' || item.href === '/objects/MIS')).toBe(false);
+    expect(nav.some((item) => item.href === '/objects/Warranty')).toBe(true);
+  });
+
+  it('does not expose approval pages to users with object read access alone', () => {
+    const objects = [
+      { name: 'Finance', pluralLabel: 'Finance Records', isAvailableInNavigation: true, approvalDataSource: 'FINANCE' },
+      { name: 'MIS', pluralLabel: 'MIS Records', isAvailableInNavigation: true, approvalDataSource: 'MIS' },
+    ];
+    const nav = getNavigationByProfile('Records', [], (permission) => (
+      permission === 'FINANCE_READ' || permission === 'MIS_READ'
+    ), false, false, ['home', 'object:Finance', 'object:MIS'], objects);
+
+    expect(nav.map((item) => item.href)).toEqual(['/home']);
+    const hidden = getNavigationByProfile('Records', [], (permission) => permission === 'FINANCE_READ',
+      false, false, ['home'], objects);
+    expect(hidden.some((item) => item.href === '/finance-approvals')).toBe(false);
+  });
+
+  it('does not hide unrelated unlinked objects with the same names', () => {
+    const nav = getNavigationByProfile(undefined, [], () => false, true, true, ['home'], [
+      { name: 'Finance', pluralLabel: 'Finance Records', isAvailableInNavigation: true },
+      { name: 'MIS', pluralLabel: 'MIS Records', isAvailableInNavigation: true },
+    ]);
+    expect(nav.some((item) => item.href === '/objects/Finance')).toBe(true);
+    expect(nav.some((item) => item.href === '/objects/MIS')).toBe(true);
   });
 
 });
@@ -114,7 +149,7 @@ describe('role-based sidebar matrix', () => {
   });
 
   it('Admin does not show Pre Sales, Sales, or SVC in the sidebar', () => {
-    const nav = getNavigationByProfile('Admin', [], withPerms(...allPerms), false, true);
+    const nav = getNavigationByProfile('Admin', [], withPerms(...allPerms, 'MIS_APPROVAL_REVIEW', 'FINANCE_APPROVAL_REVIEW'), false, true);
     expect(nav.map((item) => item.title)).toEqual([
       'Home', 'Leads', 'Booking Details', 'Site Visits', 'MIS Approval', 'Finance Approval', 'Projects', 'Units', 'Reports', 'Follow-ups', 'Setup',
     ]);
@@ -123,9 +158,9 @@ describe('role-based sidebar matrix', () => {
     expect(nav.some((item) => item.href === '/profiles/svc')).toBe(false);
   });
 
-  it('shows Finance Approval to all Finance profiles, even when sidebar access is configured', () => {
-    const financeTeamNav = getNavigationByProfile('Finance Team', [], withPerms(...allPerms), false, false, ['home']);
-    const financeNav = getNavigationByProfile('Finance', [], withPerms(...allPerms), false, false);
+  it('shows Finance Approval when permission is granted, even when sidebar access is configured', () => {
+    const financeTeamNav = getNavigationByProfile('Any profile', [], withPerms(...allPerms, 'FINANCE_APPROVAL_REVIEW'), false, false, ['home']);
+    const financeNav = getNavigationByProfile('Finance', [], withPerms(...allPerms, 'FINANCE_APPROVAL_REVIEW'), false, false);
     const salesNav = getNavigationByProfile('Sales', [], withPerms(...allPerms), false, false);
     expect(financeTeamNav.some((item) => item.title === 'Finance Approval' && item.href === '/finance-approvals')).toBe(true);
     expect(financeNav.some((item) => item.href === '/finance-approvals')).toBe(true);

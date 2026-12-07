@@ -108,4 +108,132 @@ describe("LayoutDrivenForm inline lead editing", () => {
 
     expect(screen.getByText("DCT Valley")).toBeInTheDocument();
   });
+
+  it("renders all configured Lead fields at their saved layout positions", () => {
+    const leadFields = Array.from({ length: 20 }, (_, index) => ({
+      name: index === 0 ? "record_number" : `lead_field_${index}`,
+      label: index === 0 ? "Lead Number" : `Lead Field ${index}`,
+      fieldType: "text",
+      required: false,
+      editable: false,
+      visible: true,
+      isSystemField: false,
+      isStandardField: index === 0,
+    }));
+    const { container } = render(
+      <LayoutDrivenForm
+        objectName="Lead"
+        mode="detail"
+        data={Object.fromEntries(leadFields.map((field, index) => [
+          field.name,
+          index === 0 ? "LD-001" : `Value ${index}`,
+        ]))}
+        layout={{
+          name: "Lead Layout",
+          sections: {
+            version: 2,
+            apiName: "lead-layout",
+            description: "",
+            isActive: true,
+            sections: [{
+              id: "lead-details",
+              title: "Lead Details",
+              columns: 2,
+              order: 0,
+              showOnEdit: true,
+              showOnDetail: true,
+              collapsed: false,
+              tabOrder: "left-right",
+              items: [
+                { id: "record-number-blank-1", type: "blank", column: 2, row: 0 },
+                { id: "record-number-blank-2", type: "blank", column: 2, row: 1 },
+                ...leadFields.map((field, index) => ({
+                  id: `item-${index}`,
+                  type: "field",
+                  fieldApiName: field.name,
+                  column: index === 0 ? 2 : 1,
+                  row: index === 0 ? 2 : index - 1,
+                  readOnly: true,
+                  required: false,
+                })),
+              ],
+            }],
+            buttons: { standard: [], custom: [] },
+            quickActions: [],
+            relatedLists: [],
+          },
+        }}
+        fields={leadFields}
+      />,
+    );
+
+    expect(screen.getByText("LD-001")).toBeInTheDocument();
+    expect(container.querySelectorAll("[data-layout-field]")).toHaveLength(20);
+    expect(container.querySelector('[data-layout-field="record_number"]')).toHaveStyle({
+      gridColumnStart: "2",
+      gridRowStart: "3",
+    });
+  });
+
+  it("compacts sparse saved row indexes for the Lead detail grid", () => {
+    const sparseFields = [
+      { name: "firstName", label: "First Name", fieldType: "text", required: false, editable: false, visible: true },
+      { name: "lastName", label: "Last Name", fieldType: "text", required: false, editable: false, visible: true },
+      { name: "phone", label: "Phone", fieldType: "phone", required: false, editable: false, visible: true },
+      { name: "company", label: "Company", fieldType: "text", required: false, editable: false, visible: true },
+    ];
+    const { container } = render(
+      <LayoutDrivenForm
+        objectName="Lead"
+        mode="detail"
+        data={{ firstName: "Ada", lastName: "Lovelace", phone: "123", company: "Analytical Engines" }}
+        layout={{
+          name: "Lead Layout",
+          sections: {
+            version: 2,
+            apiName: "lead-layout",
+            description: "",
+            isActive: true,
+            sections: [{
+              id: "lead-details",
+              title: "Lead Details",
+              columns: 2,
+              order: 0,
+              showOnEdit: true,
+              showOnDetail: true,
+              collapsed: false,
+              tabOrder: "left-right",
+              items: [
+                { id: "first-name", type: "field", fieldApiName: "firstName", column: 1, row: 4 },
+                { id: "last-name", type: "field", fieldApiName: "lastName", column: 1, row: 20 },
+                { id: "phone", type: "field", fieldApiName: "phone", column: 2, row: 29 },
+                { id: "company", type: "field", fieldApiName: "company", column: 2, row: 51 },
+              ],
+            }],
+            buttons: { standard: [], custom: [] },
+            quickActions: [],
+            relatedLists: [],
+          },
+        }}
+        fields={sparseFields}
+      />,
+    );
+
+    expect(container.querySelector('[data-layout-field="firstName"]')).toHaveStyle({
+      gridColumnStart: "1",
+      gridRowStart: "1",
+    });
+    expect(container.querySelector('[data-layout-field="lastName"]')).toHaveStyle({
+      gridColumnStart: "1",
+      gridRowStart: "2",
+    });
+    expect(container.querySelector('[data-layout-field="phone"]')).toHaveStyle({
+      gridColumnStart: "2",
+      gridRowStart: "1",
+    });
+    expect(container.querySelector('[data-layout-field="company"]')).toHaveStyle({
+      gridColumnStart: "2",
+      gridRowStart: "2",
+    });
+  });
 });

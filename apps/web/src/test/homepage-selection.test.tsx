@@ -48,6 +48,10 @@ const mocks = vi.hoisted(() => {
   const dashboardApi = {
     list: vi.fn().mockResolvedValue({ data: { data: [] } }),
   };
+  const userApi = {
+    getOwnWorkMode: vi.fn().mockResolvedValue({ data: { data: { workMode: true } } }),
+    setWorkMode: vi.fn(),
+  };
   const homepageApi = {
     list: vi.fn().mockResolvedValue({ data: { data: [] } }),
     create: vi.fn().mockResolvedValue({
@@ -77,6 +81,7 @@ const mocks = vi.hoisted(() => {
     profileApi,
     reportApi,
     dashboardApi,
+    userApi,
     homepageApi,
   };
 });
@@ -110,6 +115,7 @@ vi.mock('@/lib/api', () => ({
   reportApi: mocks.reportApi,
   dashboardApi: mocks.dashboardApi,
   homepageApi: mocks.homepageApi,
+  userApi: mocks.userApi,
 }));
 
 vi.mock('react-rnd', () => ({
@@ -155,6 +161,7 @@ vi.mock('react-rnd', () => ({
 import HomePage from '../app/(dashboard)/home/page';
 import ProfileLandingPage from '../app/(dashboard)/profiles/[profileName]/page';
 import CustomizeProfileHomePage from '../app/(dashboard)/admin/customize-home/[profileName]/page';
+import { HomeHeaderActionsProvider, HomeHeaderActionsSlot } from '../components/layout/home-header-actions';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -256,6 +263,23 @@ describe('HomePage homepage selection', () => {
     expect(getContainer().textContent).toContain('Untitled Homepage23');
   });
 
+  it('keeps the super admin Add Component action and New Lead in the header without the welcome banner', async () => {
+    mocks.auth.isSuperAdmin = true;
+    await act(async () => {
+      root!.render(
+        <HomeHeaderActionsProvider>
+          <header><HomeHeaderActionsSlot /></header>
+          <main><HomePage /></main>
+        </HomeHeaderActionsProvider>,
+      );
+      await Promise.resolve();
+    });
+    const header = getContainer().querySelector('header')!;
+    expect(header.querySelector('a[aria-label="New Lead"]')).toHaveAttribute('href', '/leads/new');
+    expect(header.querySelector('a[href="/admin/customize-home/create"]')).toHaveTextContent('Add Component');
+    expect(getContainer().querySelector('main')?.textContent).not.toContain('Welcome');
+  });
+
   it('redirects non-admin users from an unassigned homepage to their own dashboard', async () => {
     mocks.auth.profile = { id: '', name: 'System Administrator' };
     mocks.auth.roles = ['System Administrator'];
@@ -321,7 +345,7 @@ describe('HomePage homepage selection', () => {
 
     expect(mocks.homepageApi.assigned).toHaveBeenCalled();
     expect(mocks.homepageApi.list).not.toHaveBeenCalled();
-    expect(getContainer().textContent).toContain('Welcome Admin User');
+    expect(getContainer().textContent).not.toContain('Welcome Admin User');
     const leadsWidget = getContainer().querySelector<HTMLElement>(
       '[data-testid="profile-homepage-layout"] [data-widget-id="total-leads"]',
     );
@@ -358,7 +382,7 @@ describe('HomePage homepage selection', () => {
     });
 
     expect(mocks.homepageApi.assigned).toHaveBeenCalled();
-    expect(getContainer().textContent).toContain('Welcome Admin User');
+    expect(getContainer().textContent).not.toContain('Welcome Admin User');
     expect(getContainer().textContent).toContain('Tasks by Users');
     expect(getContainer().textContent).toContain('Report report-1');
     expect(getContainer().querySelector<HTMLElement>(
@@ -391,10 +415,32 @@ describe('HomePage homepage selection', () => {
     });
 
     expect(getContainer().querySelector('[data-testid="profile-homepage-layout"]')).toBeNull();
-    expect(getContainer().textContent).toContain('Welcome Admin User');
+    expect(getContainer().textContent).not.toContain('Welcome Admin User');
     expect(getContainer().textContent).toContain('Total Leads');
     expect(getContainer().textContent).toContain('Upcoming Follow-ups');
     expect(getContainer().textContent).toContain('Recent Activity');
+  });
+
+  it.each(['home', 'profile'])('uses the full scheduled follow-up count on %s', async (page) => {
+    mocks.auth.isAdmin = false;
+    mocks.auth.roles = [];
+    mocks.auth.profile = { id: page === 'profile' ? 'profile-test' : '', name: 'Sales' };
+    mocks.routeState.profileName = 'sales';
+    mocks.searchParamState.value = page === 'profile' ? 'profileId=profile-test&profileLabel=Sales' : 'homepage=exec-1';
+    mocks.homepageApi.assigned.mockResolvedValue({ data: { data: { id: 'home', name: 'Home', layout: [] } } });
+    mocks.taskApi.list.mockResolvedValue({
+      data: { data: [{ id: 'task-1', title: 'Follow up' }], pagination: { total: 42, totalPages: 14 } },
+    });
+
+    await act(async () => {
+      root!.render(page === 'profile' ? <ProfileLandingPage /> : <HomePage />);
+      await Promise.resolve();
+    });
+
+    const heading = Array.from(getContainer().querySelectorAll('h2'))
+      .find((element) => element.textContent === 'Scheduled Follow-ups');
+    expect(heading?.closest('section')?.textContent).toContain('42');
+    expect(getContainer().textContent).toContain('Follow up');
   });
 
   it('scales saved homepage widget widths across the available content area', async () => {
@@ -473,8 +519,7 @@ describe('HomePage homepage selection', () => {
       await Promise.resolve();
     });
 
-    const editLink = Array.from(getContainer().querySelectorAll('a'))
-      .find((link) => link.textContent?.trim() === 'Edit');
+    const editLink = getContainer().querySelector('a[aria-label="Edit"]');
     expect(editLink?.getAttribute('href')).toBe(
       `/admin/customize-home/create?profile=${encodeURIComponent(profileName).replace(/%20/g, '+')}&profileId=${profileId}&homepageId=${homepageId}`,
     );
@@ -493,11 +538,66 @@ describe('HomePage homepage selection', () => {
       await Promise.resolve();
     });
 
-    const editLink = Array.from(getContainer().querySelectorAll('a'))
-      .find((link) => link.textContent?.trim() === 'Edit');
+    const editLink = getContainer().querySelector('a[aria-label="Edit"]');
     expect(editLink?.getAttribute('href'))
       .toBe('/admin/customize-home/create?profile=Pre+Sales&profileId=profile-pre-sales');
   });
+
+  it('places icon-only home actions in the header with their existing destinations', async () => {
+      mocks.auth.user.id = 'user-1';
+      mocks.routeState.profileName = 'pre-sales';
+      mocks.searchParamState.value = 'profileId=profile-pre-sales&profileLabel=Pre%20Sales';
+      mocks.homepageApi.list.mockResolvedValue({
+        data: { data: [{ id: 'home-1', sharedProfiles: [{ profile: { id: 'profile-pre-sales' } }] }] },
+      });
+
+      await act(async () => {
+        root!.render(
+          <HomeHeaderActionsProvider>
+            <header><HomeHeaderActionsSlot /></header>
+            <main><ProfileLandingPage /></main>
+          </HomeHeaderActionsProvider>,
+        );
+        await Promise.resolve();
+      });
+      const header = getContainer().querySelector('header')!;
+      const edit = header.querySelector('a[aria-label="Edit"]');
+      const lead = header.querySelector('a[aria-label="New Lead"]');
+      expect(edit?.getAttribute('href')).toBe('/admin/customize-home/create?profile=Pre+Sales&profileId=profile-pre-sales&homepageId=home-1');
+      expect(edit?.getAttribute('title')).toBe('Edit');
+      expect(lead?.getAttribute('href')).toBe('/leads/new');
+      expect(lead?.getAttribute('title')).toBe('New Lead');
+      expect(edit?.textContent).toBe('');
+      expect(lead?.textContent).toBe('');
+      expect(header.querySelector('[role="switch"][aria-label="WorkMode"]')).toBeNull();
+      const workMode = getContainer().querySelector('main [role="switch"][aria-label="WorkMode"]');
+      const homeLink = getContainer().querySelector('main a[href="/home"]');
+      expect(workMode).not.toBeNull();
+      expect(homeLink?.parentElement?.parentElement?.contains(workMode!)).toBe(true);
+      expect(getContainer().querySelector('main')?.textContent).not.toContain('Welcome Admin User');
+
+      await act(async () => {
+        root!.render(<HomeHeaderActionsProvider><header><HomeHeaderActionsSlot /></header><main>Other page</main></HomeHeaderActionsProvider>);
+      });
+      expect(getContainer().querySelector('header')?.querySelectorAll('a')).toHaveLength(0);
+    });
+
+    it('does not expose home actions without their existing permissions', async () => {
+      mocks.auth.isAdmin = false;
+      mocks.auth.isSuperAdmin = false;
+      mocks.auth.hasPermission.mockReturnValue(false);
+      await act(async () => {
+        root!.render(
+          <HomeHeaderActionsProvider>
+            <header><HomeHeaderActionsSlot /></header>
+            <ProfileLandingPage />
+          </HomeHeaderActionsProvider>,
+        );
+        await Promise.resolve();
+      });
+      expect(getContainer().querySelector('header a[aria-label="Edit"]')).toBeNull();
+      expect(getContainer().querySelector('header a[aria-label="New Lead"]')).toBeNull();
+    });
 
   it('shows the admin edit action on the Standard dashboard page', async () => {
     mocks.routeState.profileName = 'standard-user';
@@ -511,8 +611,7 @@ describe('HomePage homepage selection', () => {
       await Promise.resolve();
     });
 
-    const editLink = Array.from(getContainer().querySelectorAll('a'))
-      .find((link) => link.textContent?.trim() === 'Edit');
+    const editLink = getContainer().querySelector('a[aria-label="Edit"]');
     expect(editLink?.getAttribute('href'))
       .toBe('/admin/customize-home/create?profile=Standard+User&profileId=profile-standard');
   });
@@ -529,8 +628,7 @@ describe('HomePage homepage selection', () => {
       await Promise.resolve();
     });
 
-    const editLinks = Array.from(getContainer().querySelectorAll('a'))
-      .filter((link) => link.textContent?.trim() === 'Edit');
+    const editLinks = getContainer().querySelectorAll('a[aria-label="Edit"]');
     expect(editLinks).toHaveLength(1);
     expect(editLinks[0].getAttribute('href'))
       .toBe('/admin/customize-home/create?profile=New+Profile&profileId=profile-new');
@@ -549,10 +647,8 @@ describe('HomePage homepage selection', () => {
       await Promise.resolve();
     });
 
-    expect(getContainer().textContent).toContain('Welcome Admin User');
-    expect(Array.from(getContainer().querySelectorAll('a'))
-      .find((link) => link.textContent?.trim() === 'Edit')
-      ?.getAttribute('href'))
+    expect(getContainer().textContent).not.toContain('Welcome Admin User');
+    expect(getContainer().querySelector('a[aria-label="Edit"]')?.getAttribute('href'))
       .toBe('/admin/customize-home/create?profile=New+Profile&profileId=profile-new');
     expect(mocks.profileApi.list).not.toHaveBeenCalled();
 
@@ -573,8 +669,7 @@ describe('HomePage homepage selection', () => {
       root!.render(<ProfileLandingPage />);
       await Promise.resolve();
     });
-    const editLink = Array.from(getContainer().querySelectorAll('a'))
-      .find((link) => link.textContent?.trim() === 'Edit');
+    const editLink = getContainer().querySelector('a[aria-label="Edit"]');
     expect(editLink?.getAttribute('href'))
       .toBe('/admin/customize-home/create?profile=New+Profile&profileId=profile-new');
     expect(getContainer().querySelector('input[aria-label="Profile home title"]')).toBeNull();
@@ -612,8 +707,7 @@ describe('HomePage homepage selection', () => {
       await Promise.resolve();
     });
 
-    const editLink = Array.from(getContainer().querySelectorAll('a'))
-      .find((link) => link.textContent?.trim() === 'Edit');
+    const editLink = getContainer().querySelector('a[aria-label="Edit"]');
     expect(editLink?.getAttribute('href'))
       .toBe('/admin/customize-home/create?profile=New+Profile&profileId=profile-new&homepageId=homepage-new');
     expect(getContainer().querySelector('input[aria-label="Profile home title"]')).toBeNull();

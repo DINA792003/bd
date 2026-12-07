@@ -122,6 +122,23 @@ describe("Create Lead duplicate handling", () => {
     });
   });
 
+  it("shows the assignment warning when a lead is saved without an eligible round-robin member", async () => {
+    testState.createLead.mockResolvedValue({
+      data: { success: true, action: "NEW_LEAD", warning: "No eligible user is available; assignment is pending." },
+    });
+    render(<NewLeadPage />);
+    await fillRequiredLeadFields();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(testState.toast).toHaveBeenCalledWith(expect.objectContaining({
+        title: "Assignment pending",
+        description: "No eligible user is available; assignment is pending.",
+      }));
+      expect(testState.push).toHaveBeenCalledWith("/leads");
+    });
+  });
+
   it("shows a tenant-safe duplicate response without linking to another lead", async () => {
     testState.createLead.mockRejectedValue({
       response: {

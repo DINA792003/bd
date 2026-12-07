@@ -271,11 +271,7 @@ const bookingNoteSchema = z.object({
   note: z.string().trim().min(1).max(5000),
 });
 
-const requireMisReviewer = (req: AuthRequest, res: Response, next: () => void) => {
-  const isMis = /^mis(?:\s|$)/i.test(req.user?.profileName?.trim() || '');
-  if (req.user?.isSuperAdmin || req.user?.isAdmin || isMis) return next();
-  return res.status(403).json({ success: false, error: 'MIS profile access is required' });
-};
+const requireMisReviewer = authorizeEffectivePermission('MIS_CANCELLATION_REVIEW', { allowApiKey: false });
 
 router.get(
   '/cancellation-requests',

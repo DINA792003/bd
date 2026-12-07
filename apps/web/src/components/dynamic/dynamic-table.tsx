@@ -37,6 +37,7 @@ interface DynamicTableProps {
   canUpdate?: boolean;
   canDelete?: boolean;
   basePath?: string;
+  visibleFieldNames?: string[];
 }
 
 function formatCellValue(value: any, field: FieldDefinition): React.ReactNode {
@@ -189,14 +190,18 @@ export function DynamicTable({
   canUpdate = true,
   canDelete = true,
   basePath,
+  visibleFieldNames,
 }: DynamicTableProps) {
   const router = useRouter();
-  const displayFields = fields.filter(
-    (f) => f.visible && !["id", "is_active", "created_by", "updated_at"].includes(f.name)
-  );
+  const displayFields = visibleFieldNames
+    ? visibleFieldNames.flatMap((name) => {
+        const field = fields.find((candidate) => candidate.name === name && candidate.visible);
+        return field ? [field] : [];
+      })
+    : fields.filter((f) => f.visible && !["id", "is_active", "created_by", "updated_at"].includes(f.name)).slice(0, 8);
 
   const columns: ColumnDef<any>[] = [
-    ...displayFields.slice(0, 8).map((field) => ({
+    ...displayFields.map((field) => ({
       accessorKey: `data.${field.name}`,
       header: field.label,
       cell: ({ row }: { row: any }) => {

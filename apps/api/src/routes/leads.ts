@@ -34,6 +34,7 @@ import {
   leadScopeClause,
 } from '../services/recordAccess';
 import { followUpOwnerClause } from '../services/followUpAccess';
+import { omitFollowUpAuditCustomFields } from '../services/followUpLayoutWrite';
 import { getNextSiteVisitNumber, normalizeOverdueFollowUps, normalizeOverdueSiteVisits } from '../services/leadWorkflowExtras';
 import { validateObjectCustomFields } from '../services/customFieldValidation';
 import { layoutWriteError } from '../services/layoutAccess';
@@ -107,6 +108,12 @@ function leadIdScope(req: AuthRequest): { tenantId?: string } {
   return req.user!.isSuperAdmin && typeof req.query.tenantId !== 'string'
     ? {}
     : { tenantId: req.tenantId! };
+}
+
+async function leadListScope(req: AuthRequest, showMe: unknown) {
+  if (showMe === 'mine') return { type: 'OWNER' as const, userId: req.user!.id };
+  if (showMe === 'team') return getHierarchyRecordScope(req.user!);
+  return getLeadRecordScope(req.user!);
 }
 
 async function getAccessibleDuplicateLeadIds(req: AuthRequest, leadIds: string[]): Promise<string[]> {
@@ -342,6 +349,33 @@ function computeLeadDiff(
   return { oldValues, newValues, updateData };
 }
 
+router.get('/filter-owners', authorize('Lead', 'read'), async (req: AuthRequest, res: Response) => {
+  try {
+    const showMe = req.query.showMe;
+    if (showMe !== 'mine' && showMe !== 'team' && showMe !== 'all') {
+      return res.status(400).json({ success: false, error: 'Invalid record visibility filter' });
+    }
+    const scope = await leadListScope(req, showMe);
+    if (showMe === 'all' && scope.type !== 'ALL') {
+      return res.status(403).json({ success: false, error: 'All-lead access is required' });
+    }
+    const leadScope = leadScopeClause(scope);
+    const tenantScope = leadIdScope(req);
+    const owners = await prisma.user.findMany({
+      where: {
+        ...tenantScope,
+        assignedLeads: { some: { ...tenantScope, ...(leadScope || {}) } },
+      },
+      select: { id: true, firstName: true, lastName: true },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
+    });
+    return res.json({ success: true, data: owners });
+  } catch (error) {
+    console.error('Failed to load Lead filter owners:', error);
+    return res.status(500).json({ success: false, error: 'Unable to load Lead owners. Please retry.' });
+  }
+});
+
 router.get('/', authorize('Lead', 'read'), async (req: AuthRequest, res: Response) => {
   try {
     const { page = 1, limit = 20, status, source, ownerId, search, sortBy = 'createdAt', sortOrder = 'desc', from, to } = req.query;
@@ -377,11 +411,7 @@ router.get('/', authorize('Lead', 'read'), async (req: AuthRequest, res: Respons
       }
       bookedBucketOwnerIds = isAdministrator ? memberIds : [req.user!.id];
     }
-    const scope = showMe === 'mine'
-      ? { type: 'OWNER' as const, userId: req.user!.id }
-      : showMe === 'team'
-        ? await getHierarchyRecordScope(req.user!)
-        : await getLeadRecordScope(req.user!);
+    const scope = await leadListScope(req, showMe);
     if (showMe === 'all' && scope.type !== 'ALL') {
       return res.status(403).json({ success: false, error: 'All-lead access is required' });
     }
@@ -855,6 +885,7 @@ router.get('/:id', authorize('Lead', 'read'), async (req: AuthRequest, res: Resp
         project: resolvedProject ? { id: resolvedProject.id, name: resolvedProject.name } : null,
         projectId: lead.projectId || resolvedProject?.id || null,
         rrQueue: lead.rrQueue ? { id: lead.rrQueue.id, name: lead.rrQueue.name } : null,
+        followUps: lead.followUps.map(({ customFields: _customFields, ...followUp }) => followUp),
         siteVisits: lead.siteVisits.map((siteVisit) =>
           (siteVisit.status === 'SCHEDULED' && rescheduledVisitIds.has(siteVisit.id)) ||
           (siteVisit.status === 'CANCELLED' && siteVisit.cancellationReason?.startsWith('Rescheduled to '))
@@ -2618,9 +2649,10 @@ router.get('/:id/activity-history', authorize('Lead', 'read'), async (req: AuthR
         candidate.objectId === siteVisitId,
       );
     });
+    const enrichedWorkflowRecords = await enrichAuditLogs(uniqueWorkflowRecords);
     const combined = [
       ...activityRecords.map((activity) => ({ ...activity, feedType: activity.type })),
-      ...followUpRecords.map((followUp) => ({
+      ...followUpRecords.map(({ customFields: _customFields, ...followUp }) => ({
         ...followUp,
         type: 'FOLLOW_UP',
         subject: followUp.title,
@@ -2638,14 +2670,14 @@ router.get('/:id/activity-history', authorize('Lead', 'read'), async (req: AuthR
         user: callDetail.createdBy,
         feedType: 'CALL_DETAIL',
       })),
-      ...uniqueWorkflowRecords.map((record) => ({
+      ...enrichedWorkflowRecords.map((record) => ({
         id: record.id,
         type: 'WORKFLOW',
         action: record.action,
         objectType: record.objectType,
         objectId: record.objectId,
-        oldValues: record.oldValues,
-        newValues: record.newValues,
+        oldValues: record.objectType === 'FollowUp' ? omitFollowUpAuditCustomFields(record.oldValues) : record.oldValues,
+        newValues: record.objectType === 'FollowUp' ? omitFollowUpAuditCustomFields(record.newValues) : record.newValues,
         subject: workflowSummaries[record.action]?.subject || 'Lead Updated',
         description:
           record.action === 'NOTE_CREATED' &&

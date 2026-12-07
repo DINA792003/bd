@@ -10,6 +10,10 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
+  bootstrapSession: vi.fn(async () => true),
+  broadcastAuthSessionEvent: vi.fn(),
+  redirectToLoginAfterLogout: vi.fn(),
+  subscribeToAuthSessionEvents: () => () => undefined,
   SESSION_IDLE_TIMEOUT_MS: 120_000,
   SESSION_ACTIVITY_STORAGE_PREFIX: "crm-session-last-activity:",
   authApi: {

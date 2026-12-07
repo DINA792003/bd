@@ -198,7 +198,9 @@ export interface Quotation {
   paymentPlan: PaymentPlan;
   terms?: string | null;
   confirmedAt: string;
-  createdBy?: { firstName: string; lastName: string };
+  createdBy?: { id: string; firstName: string; lastName: string };
+  lead?: { id: string; leadNumber?: string | null; firstName?: string; lastName?: string };
+  siteVisit?: { id: string; siteVisitNumber: string };
   booking?: { id: string; bookingNumber: string; status: string; profession?: { organizationType?: string | null } | null } | null;
   unit?: { id: string; number: string; type?: string | null; block?: string | null; floor?: number | null; area?: number | null } | null;
   project?: { id: string; name: string; address?: string | null; city?: string | null; state?: string | null } | null;

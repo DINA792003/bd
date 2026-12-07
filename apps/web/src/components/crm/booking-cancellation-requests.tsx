@@ -19,17 +19,23 @@ interface CancellationRequest {
   quotation: { customerName: string };
 }
 
-export function BookingCancellationRequests() {
+export function BookingCancellationRequests({ showEmpty = false }: { showEmpty?: boolean }) {
   const { toast } = useToast();
   const [items, setItems] = React.useState<CancellationRequest[]>([]);
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [loadError, setLoadError] = React.useState("");
+  const [loading, setLoading] = React.useState(true);
 
   const load = React.useCallback(async () => {
     try {
       const response = await bookingApi.listCancellationRequests();
       setItems((response.data.data || []) as CancellationRequest[]);
-    } catch {
-      setItems([]);
+      setLoadError("");
+    } catch (error) {
+      console.error("Failed to load cancellation requests:", error);
+      setLoadError("Cancellation requests could not be loaded.");
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -50,7 +56,9 @@ export function BookingCancellationRequests() {
     }
   };
 
-  if (items.length === 0) return null;
+  if (loadError) return <p role="alert" className="text-sm text-red-700">{loadError}</p>;
+  if (loading) return showEmpty ? <p>Loading cancellation requests...</p> : null;
+  if (items.length === 0) return showEmpty ? <p>No booking cancellation requests are pending.</p> : null;
 
   return (
     <Card className="border-red-200">

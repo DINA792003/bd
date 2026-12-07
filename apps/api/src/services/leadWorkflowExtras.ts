@@ -1,7 +1,8 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { prisma } from '@dct-crm/db';
 import { canTransitionStatus } from './workflow';
-import { markAwaitedFollowUps } from './salesforceFollowUpRules';
+import { AWAITED_DELAY_MS, logFollowUpStatusChangeRules, markAwaitedFollowUps } from './salesforceFollowUpRules';
+import { tagLeadFollowUpEvents } from './leadEventTagging';
 import { runShiftEndAvailability } from './salesforceUserRules';
 
 type Db = Prisma.TransactionClient | PrismaClient;
@@ -76,13 +77,54 @@ export async function getNextSiteVisitNumberDefault(tenantId: string): Promise<s
 export { AUTO_MISSED_REASON, normalizeOverdueSiteVisits } from './siteVisitMissedJob';
 
 /**
- * Overdue follow-ups, as in Salesforce (approved FollowUp Phase 3 item 2): follow-ups are no longer marked
- * MISSED automatically (Salesforce's Batch_MissedFollowUps is not scheduled in the org). Instead the
- * Follow_Up_Notification1 Flow behaviour applies: 10 minutes after the due time a still-Scheduled follow-up
- * is marked Awaited. Runs every minute from index.ts and when follow-up / lead lists load.
+ * Apply the Awaited flow and the CRM's missed-follow-up rule after the 10-minute grace period.
+ * Runs every minute and when follow-up or lead details load.
  */
 export async function normalizeOverdueFollowUps(tenantId: string): Promise<void> {
-  await prisma.$transaction((tx) => markAwaitedFollowUps(tx, tenantId));
+  await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    await markAwaitedFollowUps(tx, tenantId, now);
+    await markOverdueFollowUpsMissed(tx, tenantId, now);
+  });
+}
+
+export async function markOverdueFollowUpsMissed(tx: Db, tenantId: string, now = new Date()): Promise<number> {
+  const cutoff = new Date(now.getTime() - AWAITED_DELAY_MS);
+  const due = await tx.followUp.findMany({
+    where: { tenantId, status: 'SCHEDULED', isCompleted: false, dueDate: { lte: cutoff } },
+    select: { id: true, leadId: true, isMissed: true, missedAt: true, isSystemCancelled: true },
+  });
+  const affectedLeadIds: string[] = [];
+  let marked = 0;
+  for (const followUp of due) {
+    const updated = await tx.followUp.updateMany({
+      where: { id: followUp.id, tenantId, status: 'SCHEDULED', isCompleted: false, dueDate: { lte: cutoff } },
+      data: { status: 'MISSED', isMissed: true, missedAt: now, isSystemCancelled: false },
+    });
+    if (updated.count === 0) continue;
+    marked += 1;
+    if (followUp.leadId) affectedLeadIds.push(followUp.leadId);
+    await logFollowUpStatusChangeRules(tx, {
+      tenantId,
+      leadId: followUp.leadId,
+      followUpId: followUp.id,
+      previous: followUp,
+      data: { isSystemCancelled: false },
+    });
+    await tx.auditLog.create({
+      data: {
+        tenantId,
+        leadId: followUp.leadId || undefined,
+        action: 'FOLLOW_UP_MISSED',
+        objectType: 'FollowUp',
+        objectId: followUp.id,
+        oldValues: { status: 'SCHEDULED', isMissed: followUp.isMissed, missedAt: followUp.missedAt?.toISOString() ?? null },
+        newValues: { status: 'MISSED', isMissed: true, missedAt: now.toISOString(), reason: '10 minutes after scheduled time' },
+      },
+    });
+  }
+  if (affectedLeadIds.length > 0) await tagLeadFollowUpEvents(tx, tenantId, affectedLeadIds);
+  return marked;
 }
 
 export async function normalizeOverdueScheduledItems(): Promise<void> {

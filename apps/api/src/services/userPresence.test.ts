@@ -30,11 +30,14 @@ type SessionRow = {
   endedAt: Date | null;
   endReason: string | null;
   isImpersonation: boolean;
+  impersonationId?: string | null;
+  impersonatedById?: string | null;
 };
 
 const mem = vi.hoisted(() => ({
   users: new Map<string, { id: string; isLoggedIn: boolean; lastLoginAt: Date | null; lastSeenAt: Date | null; lastLogoutAt: Date | null }>(),
   sessions: [] as SessionRow[],
+  presenceSettings: new Map<string, { tenantId: string; idleTimeoutSeconds: number; heartbeatIntervalSeconds: number; updatedById?: string | null }>(),
   locks: new Map<string, Promise<void>>(),
   lookups: 0,
 }));
@@ -108,7 +111,19 @@ vi.mock('@dct-crm/db', () => {
     prisma: {
       userSession,
       user,
-      presenceSetting: { findUnique: async () => null, findMany: async () => [], upsert: async ({ create }: { create: { idleTimeoutSeconds: number } }) => create },
+      presenceSetting: {
+        findUnique: async ({ where }: { where: { tenantId: string } }) => mem.presenceSettings.get(where.tenantId) || null,
+        findMany: async () => [...mem.presenceSettings.values()],
+        upsert: async ({ where, create, update }: {
+          where: { tenantId: string };
+          create: { tenantId: string; idleTimeoutSeconds: number; heartbeatIntervalSeconds: number; updatedById: string };
+          update: { idleTimeoutSeconds: number; heartbeatIntervalSeconds: number; updatedById: string };
+        }) => {
+          const saved = { ...(mem.presenceSettings.get(where.tenantId) || create), ...update };
+          mem.presenceSettings.set(where.tenantId, saved);
+          return saved;
+        },
+      },
       auditLog: { create: async () => ({ id: 'audit' }) },
       $transaction: async (fn: (client: typeof tx) => Promise<unknown>) => {
         const run = chain.then(() => fn(tx));
@@ -148,6 +163,7 @@ describe('user presence', () => {
   beforeEach(() => {
     mem.users.clear();
     mem.sessions.splice(0, mem.sessions.length);
+    mem.presenceSettings.clear();
     mem.lookups = 0;
     resetPresenceGuards();
   });
@@ -191,7 +207,7 @@ describe('user presence', () => {
   });
 
   it('marks a closed browser offline after the idle window and keeps a fresh heartbeat online', async () => {
-    const stale = new Date(Date.now() - 130_000);
+    const stale = new Date(Date.now() - 31 * 60_000);
     mem.sessions.push({
       id: 'stale',
       tenantId: 't1',
@@ -216,6 +232,46 @@ describe('user presence', () => {
     await touchUserSession({ userId: 'u2', tenantId: 't1', sessionSecret: 'live', req, isImpersonation: false });
     await sweepIdleSessions();
     expect(mem.users.get('u2')?.isLoggedIn).toBe(true);
+  });
+
+  it('uses each tenant configured timeout and the 30-minute default independently', async () => {
+    const now = Date.now();
+    mem.presenceSettings.set('custom-tenant', {
+      tenantId: 'custom-tenant',
+      idleTimeoutSeconds: 300,
+      heartbeatIntervalSeconds: 30,
+    });
+    const addSession = (id: string, tenantId: string, idleMs: number) => {
+      const lastSeenAt = new Date(now - idleMs);
+      mem.sessions.push({
+        id,
+        tenantId,
+        userId: id,
+        sessionTokenHash: hashSessionSecret(id),
+        browser: null,
+        os: null,
+        deviceType: null,
+        ipAddress: null,
+        createdAt: lastSeenAt,
+        lastSeenAt,
+        endedAt: null,
+        endReason: null,
+        isImpersonation: false,
+      });
+    };
+    addSession('custom-expired', 'custom-tenant', 301_000);
+    addSession('custom-active', 'custom-tenant', 299_000);
+    addSession('default-active', 'default-tenant', 29 * 60_000);
+    addSession('default-expired', 'default-tenant', 31 * 60_000);
+
+    await sweepIdleSessions();
+
+    expect(mem.sessions.map((row) => row.endReason)).toEqual([
+      'IDLE_TIMEOUT',
+      null,
+      null,
+      'IDLE_TIMEOUT',
+    ]);
   });
 
   it('does not count an impersonation session', () => {
@@ -258,24 +314,25 @@ describe('user presence', () => {
     expect(deriveLoggedIn([quiet], now, 120_000)).toBe(false);
   });
 
-  it('rejects an ended session on the next check and caches a live one for 5 seconds', async () => {
+  it('checks session revocation on every request and fails closed for missing sessions', async () => {
     await openUserSession({ userId: 'u1', tenantId: 't1', sessionSecret: 'one', req, isImpersonation: false });
-    expect(await sessionIsAccepted('one', 1_000)).toBe(true);
+    expect(await sessionIsAccepted('one')).toBe(true);
     const lookupsAfterFirst = mem.lookups;
-    expect(await sessionIsAccepted('one', 2_000)).toBe(true);
-    expect(mem.lookups).toBe(lookupsAfterFirst);
+    expect(await sessionIsAccepted('one')).toBe(true);
+    expect(mem.lookups).toBe(lookupsAfterFirst + 1);
     mem.sessions[0].endedAt = new Date();
     mem.sessions[0].endReason = 'ADMIN_FORCED';
-    expect(await sessionIsAccepted('one', 3_000)).toBe(true);
-    expect(await sessionIsAccepted('one', 8_000)).toBe(false);
+    expect(await sessionIsAccepted('one')).toBe(false);
 
     resetPresenceGuards();
     mem.sessions[0].endReason = 'IDLE_TIMEOUT';
-    expect(await sessionIsAccepted('one', 9_000)).toBe(true);
+    expect(await sessionIsAccepted('one')).toBe(true);
     mem.sessions[0].endedAt = null;
     mem.sessions[0].endReason = null;
     await endSessionBySecret('one', 'LOGOUT');
-    expect(await sessionIsAccepted('one', 9_100)).toBe(false);
+    expect(await sessionIsAccepted('one')).toBe(false);
+    mem.sessions.splice(0, 1);
+    expect(await sessionIsAccepted('one')).toBe(false);
   });
 
   it('rate limits heartbeats and pauses a hidden tab by not sending', () => {

@@ -171,7 +171,9 @@ router.get('/:profileId/security', requirePermission('PROFILE_READ'), async (req
         orderBy: { label: 'asc' },
       }),
       prisma.profileObjectPermission.findMany({ where: { profileId: req.params.profileId, tenantId: profile.tenantId } }),
-      prisma.profileFieldPermission.findMany({ where: { profileId: req.params.profileId, tenantId: profile.tenantId } }),
+      prisma.profileFieldPermission.findMany({
+        where: { profileId: req.params.profileId, tenantId: profile.tenantId, field: { tenantId: profile.tenantId, isActive: true } },
+      }),
       prisma.userProfilePermission.findMany({ where: { profileId: req.params.profileId, permission: { isActive: true } }, include: { permission: true } }),
       prisma.newPermissionSet.findMany({
         where: { tenantId: profile.tenantId, isActive: true },
@@ -325,7 +327,9 @@ router.put('/:profileId/security', requirePermission('PROFILE_PERMISSION_MANAGE'
         if (normalizedObjectPermissions.length) await tx.profileObjectPermission.createMany({ data: normalizedObjectPermissions.map((item) => ({ ...item, profileId: profile.id, tenantId })) });
       }
       if (data.fieldPermissions) {
-        await tx.profileFieldPermission.deleteMany({ where: { profileId: profile.id } });
+        await tx.profileFieldPermission.deleteMany({
+          where: { profileId: profile.id, tenantId, field: { tenantId, isActive: true } },
+        });
         if (data.fieldPermissions.length) await tx.profileFieldPermission.createMany({ data: data.fieldPermissions.map((item) => ({ ...item, profileId: profile.id, tenantId })) });
       }
       if (data.permissionIds) {

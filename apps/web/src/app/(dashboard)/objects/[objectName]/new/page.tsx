@@ -92,6 +92,7 @@ export default function ObjectCreatePage() {
         <CardContent>
           <DynamicForm
             fields={metadata.fields}
+            relatedRecordLookups={["finance", "mis"].includes(objectName.toLowerCase())}
             layout={metadata.assignedLayout}
             onSubmit={handleSubmit}
             onCancel={() => router.push(`/objects/${objectName}`)}

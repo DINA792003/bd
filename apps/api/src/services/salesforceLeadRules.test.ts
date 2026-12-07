@@ -11,6 +11,7 @@ import {
   SALESFORCE_LEAD_RULES,
   salesforceSourceAlias,
   siteVisitCreatedRuleWrites,
+  siteVisitPushRuleWrites,
   siteVisitStatusRuleWrites,
   tagLeadBookingRegistration,
   type RuleWrite,
@@ -84,6 +85,86 @@ describe('Salesforce Lead create rules (SLeadTrigger before insert)', () => {
   it('sets Is_dubai_lead__c only for NRI leads (Dubai_Lead_Update flow)', () => {
     expect(asMap(leadCreateRuleWrites({ ...base, customFields: { sf_Is_NRI_Lead__c: true } })).Is_dubai_lead__c).toBe(true);
     expect(asMap(leadCreateRuleWrites({ ...base, customFields: { sf_Is_NRI_Lead__c: false } }))).not.toHaveProperty('Is_dubai_lead__c');
+  });
+});
+
+describe('push to Sales on site visit scheduled (SLeadTrigger:185-193, 349-418)', () => {
+  const base = { previousOwnerId: 'old-owner', hasScheduledFollowUps: false, actorId: 'actor', now };
+
+  it('stamps Pre_sales_user__c for a Presales-owned lead (Pre Sales record type)', () => {
+    expect(asMap(siteVisitPushRuleWrites({ ...base, previousOwnerProfile: 'Pre Sales' }))).toEqual({
+      Pre_sales_user__c: 'old-owner', Lead_Assigned__c: false, Pushed_On__c: iso, Pushed_By__c: 'actor', IsPushed__c: true,
+    });
+  });
+
+  describe('Lead pull request Level 2 Approved (SLeadTrigger:504-555)', () => {
+    const snapshot = (customFields: Record<string, unknown>, ownerId = 'owner-old') => ({
+      customFields: customFields as Prisma.JsonValue,
+      ownerId,
+    });
+
+    it('moves a pull request to Site Visit Scheduled and returns it to the requester', () => {
+      const writes = leadUpdateRuleWrites(
+        snapshot({
+          sf_Lead_Pull_Request_Status__c: 'Submitted for approval',
+          sf_Lead_Pull_Requested_By__c: 'sales-requester',
+          sf_Lead_Status__c: 'Post Allocation Follow-Up',
+        }, 'presales-owner'),
+        snapshot({
+          sf_Lead_Pull_Request_Status__c: 'Level 2 Approved',
+          sf_Lead_Pull_Requested_By__c: 'sales-requester',
+          sf_Lead_Status__c: 'Post Allocation Follow-Up',
+        }, 'presales-owner'),
+        { actorId: 'approver', now },
+      );
+
+      expect(asMap(writes)).toMatchObject({
+        Pre_sales_user__c: 'presales-owner',
+        Lead_Assigned__c: true,
+        Pushed_By__c: 'presales-owner',
+        Lead_Transfer_Note__c: 'Lead has been pulled by Sales User',
+        IsPushed__c: true,
+        Reassigned_By__c: 'presales-owner',
+        Lead_Status__c: 'Site Visit Scheduled',
+        OwnerId: 'sales-requester',
+      });
+    });
+
+    it('uses Recovery_User__c for Recovery statuses and ignores approval without a requester', () => {
+      const writes = leadUpdateRuleWrites(
+        snapshot({
+          sf_Lead_Pull_Request_Status__c: 'Submitted for approval',
+          sf_Lead_Pull_Requested_By__c: 'sales-requester',
+          sf_Lead_Status__c: 'Recovery - Sales',
+        }, 'recovery-owner'),
+        snapshot({
+          sf_Lead_Pull_Request_Status__c: 'Level 2 Approved',
+          sf_Lead_Pull_Requested_By__c: 'sales-requester',
+          sf_Lead_Status__c: 'Recovery - Sales',
+        }, 'recovery-owner'),
+        { actorId: 'approver', now },
+      );
+      expect(asMap(writes).Recovery_User__c).toBe('recovery-owner');
+      expect(asMap(writes)).not.toHaveProperty('Pre_sales_user__c');
+
+      expect(leadUpdateRuleWrites(
+        snapshot({ sf_Lead_Pull_Request_Status__c: 'Submitted for approval', sf_Lead_Pull_Requested_By__c: null }),
+        snapshot({ sf_Lead_Pull_Request_Status__c: 'Level 2 Approved', sf_Lead_Pull_Requested_By__c: null }),
+        { actorId: 'approver', now },
+      )).toEqual([]);
+    });
+  });
+
+  it('stamps Recovery_User__c for a Recovery-owned lead (Recovery record type)', () => {
+    const writes = asMap(siteVisitPushRuleWrites({ ...base, previousOwnerProfile: 'Recovery' }));
+    expect(writes.Recovery_User__c).toBe('old-owner');
+    expect(writes).not.toHaveProperty('Pre_sales_user__c');
+  });
+
+  it('does nothing for other owners or when a Scheduled follow-up exists', () => {
+    expect(siteVisitPushRuleWrites({ ...base, previousOwnerProfile: 'Sales' })).toEqual([]);
+    expect(siteVisitPushRuleWrites({ ...base, previousOwnerProfile: 'SVC' })).toEqual([]);
+    expect(siteVisitPushRuleWrites({ ...base, previousOwnerProfile: 'Presales', hasScheduledFollowUps: true })).toEqual([]);
   });
 });
 

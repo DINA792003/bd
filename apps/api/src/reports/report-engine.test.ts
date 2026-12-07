@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createCondition,
   validateFilterTree,
@@ -45,6 +45,24 @@ describe('createCondition', () => {
       gte: new Date('2026-07-01T04:00:00.000Z'),
       lt: new Date('2026-07-02T04:00:00.000Z'),
     });
+  });
+
+  it('limits today to one calendar day in the tenant timezone', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-07-01T12:00:00.000Z'));
+      expect(createCondition(
+        { type: 'date', label: 'Date', path: 'date' },
+        'today',
+        null,
+        'Asia/Kolkata',
+      )).toEqual({
+        gte: new Date('2026-06-30T18:30:00.000Z'),
+        lt: new Date('2026-07-01T18:30:00.000Z'),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

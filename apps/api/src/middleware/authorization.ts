@@ -83,7 +83,10 @@ export const authorizeAny = (checks: Array<[string, keyof Permission]>) => {
   };
 };
 
-export const authorizeEffectivePermission = (permissionName: string) => {
+export const authorizeEffectivePermission = (
+  permissionName: string,
+  options: { allowApiKey?: boolean } = {},
+) => {
   return async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       if (!req.user) {
@@ -93,7 +96,7 @@ export const authorizeEffectivePermission = (permissionName: string) => {
           message: 'Authentication required',
         });
       }
-      if (req.user.isSuperAdmin || req.apiKey) return next();
+      if (req.user.isSuperAdmin || (req.apiKey && options.allowApiKey !== false)) return next();
 
       const permissions = await EffectivePermissionService.getEffectivePermissionsCached(req.user, req.user.id);
       if (!EffectivePermissionService.hasPermissionIn(permissions, permissionName)) {

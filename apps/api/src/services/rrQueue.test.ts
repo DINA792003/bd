@@ -4,6 +4,7 @@ import {
   assignCompletedSiteVisitToSalesInTransaction,
   assignSiteVisitToSVCInTransaction,
   calculateQueueMatchScore,
+  createSalesforceLeadRRBatchContext,
   findApplicableRRQueue,
   findProjectRRQueue,
   getLeadSourceHierarchy,
@@ -11,6 +12,8 @@ import {
   hasLeadAssignmentRelevantChanges,
   orderMembersBySalesforceLastAssignment,
   pickSalesforceLeadQueue,
+  persistSalesforceLeadRRBatchContext,
+  rollbackSalesforceLeadRRBatchAssignments,
   RoundRobinAssignmentService,
   salesforceRRMemberLists,
   selectSalesforceLeadRRMemberInTransaction,
@@ -155,7 +158,7 @@ describe('Salesforce lead round robin (RoundRobinHandler.assignLead)', () => {
     expect(ordered.map((member) => member.id)).toEqual(['new-a', 'new-b', 'early', 'late']);
   });
 
-  it('falls back to unavailable / inactive members of the right type when nobody is available', () => {
+  it('never falls back to unavailable members, while preserving the inactive-member fallback', () => {
     const lists = salesforceRRMemberLists([
       rrMember('off', { isAvailable: false }),
       rrMember('inactive-member', { activeMember: false }),
@@ -165,7 +168,7 @@ describe('Salesforce lead round robin (RoundRobinHandler.assignLead)', () => {
       rrMember('sales', { userType: 'Sales' }),
     ], 'Pre Sales', ['Pre Sales']);
     expect(lists.available).toEqual([]);
-    expect(lists.any.map((member) => member.id).sort()).toEqual(['inactive-member', 'off']);
+    expect(lists.any.map((member) => member.id)).toEqual(['inactive-member']);
   });
 
   it('picks queues in the Salesforce priority order', () => {
@@ -216,17 +219,146 @@ describe('Salesforce lead round robin (RoundRobinHandler.assignLead)', () => {
     expect(tx.rRQueue.update).toHaveBeenCalledWith({ where: { id: 'queue-1' }, data: { previousId: 3, leadCount: { increment: 1 } } });
   });
 
-  it('uses an unavailable member when no one in the project is available', async () => {
+  it('rotates 500 batch assignments fairly and persists RR counters once per member and queue', async () => {
+    const tx = mockTransaction();
+    const members = [
+      rrMember('member-a', { userId: 'user-a', sequenceId: 1 }),
+      rrMember('member-b', { userId: 'user-b', sequenceId: 2 }),
+      rrMember('member-c', { userId: 'user-c', sequenceId: 3 }),
+    ];
+    tx.rRQueue.findMany.mockResolvedValue([{
+      id: 'queue-1',
+      projectId: 'project-1',
+      previousId: 0,
+      leadCount: 0,
+      leadSource: [],
+      members,
+    }]);
+    const context = await createSalesforceLeadRRBatchContext(tx, 'tenant-1', ['Pre Sales']);
+    if (!context) throw new Error('Expected a batch RR context');
+    const assignedUsers: string[] = [];
+
+    for (let index = 0; index < 500; index += 1) {
+      const selected = await selectSalesforceLeadRRMemberInTransaction(tx, {
+        tenantId: 'tenant-1',
+        projectId: 'project-1',
+        userType: 'Pre Sales',
+        source: null,
+        projectName: 'Heights',
+        batchContext: context,
+      });
+      assignedUsers.push(selected.member.userId);
+    }
+
+    const counts = new Map<string, number>();
+    assignedUsers.forEach((userId) => counts.set(userId, (counts.get(userId) || 0) + 1));
+    expect(assignedUsers.slice(0, 6)).toEqual(['user-a', 'user-b', 'user-c', 'user-a', 'user-b', 'user-c']);
+    expect([...counts.values()].sort()).toEqual([166, 167, 167]);
+    expect(tx.rRQueue.findMany).toHaveBeenCalledOnce();
+    expect(tx.rRQueue.update).not.toHaveBeenCalled();
+    expect(tx.rRQueueMember.update).not.toHaveBeenCalled();
+    expect(tx.rRQueueMember.updateMany).not.toHaveBeenCalled();
+
+    await persistSalesforceLeadRRBatchContext(tx, context);
+
+    expect(tx.rRQueue.update).toHaveBeenCalledOnce();
+    expect(tx.rRQueue.update).toHaveBeenCalledWith({
+      where: { id: 'queue-1' },
+      data: { previousId: 2, leadCount: { increment: 500 } },
+    });
+    expect(tx.rRQueueMember.update).toHaveBeenCalledTimes(3);
+    expect(tx.rRQueueMember.updateMany).toHaveBeenCalledTimes(3);
+  });
+
+  it('rolls back in-memory RR rotation for a row that fails before commit', async () => {
+    const tx = mockTransaction();
+    tx.rRQueue.findMany.mockResolvedValue([{
+      id: 'queue-1',
+      projectId: 'project-1',
+      previousId: 0,
+      leadCount: 0,
+      leadSource: [],
+      members: [
+        rrMember('member-a', { userId: 'user-a', sequenceId: 1 }),
+        rrMember('member-b', { userId: 'user-b', sequenceId: 2 }),
+      ],
+    }]);
+    const context = await createSalesforceLeadRRBatchContext(tx, 'tenant-1', ['Pre Sales']);
+    if (!context) throw new Error('Expected a batch RR context');
+    const selected = await selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: 'tenant-1', projectId: 'project-1', userType: 'Pre Sales', source: null, projectName: 'Heights', batchContext: context,
+    });
+    expect(selected.member.userId).toBe('user-a');
+    rollbackSalesforceLeadRRBatchAssignments(context, 0);
+
+    const retried = await selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: 'tenant-1', projectId: 'project-1', userType: 'Pre Sales', source: null, projectName: 'Heights', batchContext: context,
+    });
+    expect(retried.member.userId).toBe('user-a');
+  });
+
+  it('reports no eligible member when everyone is unavailable', async () => {
     const tx = mockTransaction();
     tx.rRQueue.findMany.mockResolvedValue([{
       id: 'queue-1', projectId: 'project-1', leadSource: [],
       members: [rrMember('off', { isAvailable: false })],
     }]);
-    const selected = await selectSalesforceLeadRRMemberInTransaction(tx, {
+    await expect(selectSalesforceLeadRRMemberInTransaction(tx, {
       tenantId: 'tenant-1', projectId: 'project-1', userType: 'Pre Sales', source: null, projectName: 'Heights',
+    })).rejects.toThrow('NO_ELIGIBLE_RR_MEMBER:Pre Sales');
+    expect(tx.rRQueue.update).not.toHaveBeenCalled();
+    expect(tx.rRQueueMember.update).not.toHaveBeenCalled();
+  });
+
+  it('uses another project queue when the source-matched queue has only unavailable members', async () => {
+    const tx = mockTransaction();
+    tx.rRQueue.findMany.mockResolvedValue([
+      { id: 'source', projectId: 'project-1', leadSource: ['FACEBOOK'], members: [rrMember('off', { isAvailable: false })] },
+      { id: 'project', projectId: 'project-1', leadSource: [], members: [rrMember('on')] },
+    ]);
+    const selected = await selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: 'tenant-1', projectId: 'project-1', userType: 'Pre Sales', source: 'FACEBOOK', projectName: 'Heights',
     });
-    expect(selected.member.id).toBe('off');
-    expect(selected.level).toBe(4);
+    expect(selected.member.id).toBe('on');
+    expect(selected.queue.id).toBe('project');
+  });
+
+  it('rechecks cached batch members under a row lock before selecting them', async () => {
+    const tx = mockTransaction();
+    tx.rRQueue.findMany.mockResolvedValue([{
+      id: 'queue-1', projectId: 'project-1', previousId: 0, leadCount: 0, leadSource: [],
+      members: [rrMember('off'), rrMember('on')],
+    }]);
+    const context = await createSalesforceLeadRRBatchContext(tx, 'tenant-1', ['Pre Sales']);
+    if (!context) throw new Error('Expected a batch RR context');
+    tx.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'on' }]);
+    const selected = await selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: 'tenant-1', projectId: 'project-1', userType: 'Pre Sales', source: null,
+      projectName: 'Heights', batchContext: context,
+    });
+    expect(selected.member.id).toBe('on');
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+    const lockQuery = tx.$queryRaw.mock.calls[0][0];
+    expect(lockQuery.sql).toContain('"isAvailable" = TRUE');
+    expect(lockQuery.sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(context.assignmentEvents).toHaveLength(1);
+  });
+
+  it('leaves the assignment pending if every cached member becomes unavailable', async () => {
+    const tx = mockTransaction();
+    tx.rRQueue.findMany.mockResolvedValue([{
+      id: 'queue-1', projectId: 'project-1', previousId: 0, leadCount: 0, leadSource: [],
+      members: [rrMember('off')],
+    }]);
+    const context = await createSalesforceLeadRRBatchContext(tx, 'tenant-1', ['Pre Sales']);
+    if (!context) throw new Error('Expected a batch RR context');
+    tx.$queryRaw.mockResolvedValue([]);
+    await expect(selectSalesforceLeadRRMemberInTransaction(tx, {
+      tenantId: 'tenant-1', projectId: 'project-1', userType: 'Pre Sales', source: null,
+      projectName: 'Heights', batchContext: context,
+    })).rejects.toThrow('NO_ELIGIBLE_RR_MEMBER:Pre Sales');
+    expect(context.assignmentEvents).toHaveLength(0);
+    expect(context.queueCounters.size).toBe(0);
   });
 
   it('requires a project and a project queue', async () => {
@@ -526,6 +658,18 @@ describe('selectNextSequenceMember', () => {
     expect(svc.member?.userId).toBe('svc-user');
   });
 
+  it('skips a member whose availability changed after the queue was read', async () => {
+    const tx = mockTransaction();
+    tx.rRQueue.findFirst.mockResolvedValue(salesQueue());
+    tx.$queryRaw.mockResolvedValue([]);
+
+    const selected = await RoundRobinAssignmentService.getNextEligibleMember(
+      'sales-queue', 'tenant-1', tx, 'Sales', undefined, true,
+    );
+    expect(selected.member).toBeNull();
+    expect(selected.skipped).toContain('UID-0001: availability changed or is being updated');
+  });
+
   it('matches tenant-configured profile names without case sensitivity', async () => {
     const queue = salesQueue();
     queue.members[0].user.profile.name = 'Custom Sales';
@@ -773,6 +917,50 @@ describe('selectNextSequenceMember', () => {
       expect(tx.rRQueue.findMany).toHaveBeenCalledWith(expect.objectContaining({
         where: { tenantId: 'tenant-1', active: true, members: { some: { userType: 'SVC' } } },
       }));
+    });
+
+    it('stamps the Salesforce push-to-Sales values when a Pre Sales lead with no scheduled follow-up moves to SVC', async () => {
+      const tx = mockTransaction();
+      tx.followUp.count = vi.fn().mockResolvedValue(0);
+      tx.auditLog.create.mockResolvedValue({});
+      tx.siteVisit.findFirst.mockResolvedValue({
+        ...completedVisit({ status: 'SCHEDULED', completedAt: null, completedById: null }),
+        lead: { id: 'lead-1', ownerId: 'presales-user', status: 'INCOMING', owner: { profile: { name: 'Presales' } } },
+      });
+      tx.rRQueue.findMany.mockResolvedValue([svcQueue()]);
+      tx.rRQueue.findFirst.mockResolvedValue(svcQueue());
+      tx.user.findFirst.mockResolvedValue({ profile: { name: 'Presales' } });
+      tx.lead.findFirst.mockResolvedValue({ id: 'lead-1', customFields: {}, rating: null });
+
+      await assignSiteVisitToSVCInTransaction(tx, { siteVisitId: 'visit-1', tenantId: 'tenant-1', actorId: 'gre-user' });
+
+      expect(tx.followUp.count).toHaveBeenCalledWith({
+        where: { tenantId: 'tenant-1', leadId: 'lead-1', status: 'SCHEDULED', isCompleted: false },
+      });
+      const stamped = tx.lead.update.mock.calls.map((call: any[]) => call[0].data.customFields).find(Boolean);
+      expect(stamped).toMatchObject({
+        sf_Pre_sales_user__c: 'presales-user',
+        sf_IsPushed__c: true,
+        sf_Pushed_By__c: 'gre-user',
+        sf_Lead_Assigned__c: true, // the SVC round robin assignment follows the push (last write wins)
+        sf_Reassigned_By__c: 'gre-user',
+      });
+    });
+
+    it('does not stamp the push when the lead still has a Scheduled follow-up', async () => {
+      const tx = mockTransaction();
+      tx.followUp.count = vi.fn().mockResolvedValue(1);
+      tx.siteVisit.findFirst.mockResolvedValue({
+        ...completedVisit({ status: 'SCHEDULED', completedAt: null, completedById: null }),
+        lead: { id: 'lead-1', ownerId: 'presales-user', status: 'INCOMING', owner: { profile: { name: 'Presales' } } },
+      });
+      tx.rRQueue.findMany.mockResolvedValue([svcQueue()]);
+      tx.rRQueue.findFirst.mockResolvedValue(svcQueue());
+      tx.user.findFirst.mockResolvedValue({ profile: { name: 'Presales' } });
+
+      await assignSiteVisitToSVCInTransaction(tx, { siteVisitId: 'visit-1', tenantId: 'tenant-1', actorId: 'gre-user' });
+
+      expect(tx.lead.update.mock.calls.some((call: any[]) => call[0].data.customFields)).toBe(false);
     });
 
     it('does not fall back to the actor when a project has no SVC queue', async () => {

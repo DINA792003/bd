@@ -55,7 +55,6 @@ router.get('/:name', async (req: AuthRequest, res: Response) => {
         req.tenantId!,
         req.user?.profileId,
         object.name,
-        req.user?.profileName,
       ),
       getUserFieldPermissions(req.tenantId!, req.user!.id, object.id),
     ]);
@@ -139,7 +138,7 @@ router.post('/', requirePermission('PROFILE_PERMISSION_MANAGE'), async (req: Aut
           name: 'Default Layout',
           isDefault: true,
           sections: JSON.stringify([
-            { name: `${label} Information`, fields: ['record_number', 'owner'] },
+            { name: `${label} Information`, fields: systemFields.map((field) => field.name) },
             { name: 'Details', fields: [] },
           ]),
           createdBy: req.user!.id,

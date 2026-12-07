@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { crmDateToUtcStart } from "@dct-crm/shared";
 import { dateKey, formatDate, getTenantTimezone } from "@/lib/date-format";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 interface Installment {
   milestone: string;
@@ -18,6 +19,7 @@ interface Installment {
   dueMonths?: number;
   dueDays?: number | null;
   dueText?: string | null;
+  description?: string | null;
   raiseDemandEnabled?: boolean;
   amount?: number;
   stageDue?: number;
@@ -33,6 +35,7 @@ interface InstallmentBooking {
   createdAt: string;
   firstApplicant?: { name?: string };
   quotation: {
+    id: string;
     quotationNumber: string;
     totalPrice: number;
     gstPercent?: number;
@@ -49,11 +52,21 @@ interface InstallmentBooking {
 }
 
 interface InstallmentReceipt {
+  id: string;
+  receiptNumber: string;
+  receiptDate: string;
+  receivedFrom: string;
   amount: number;
+  paymentMode: string;
+  transactionId?: string | null;
+  createdById?: string;
+  createdAt?: string;
+  createdBy?: { id: string; firstName: string; lastName: string } | null;
   kind: "MIS_SUBMISSION" | "CRM_PAYMENT";
   purpose?: "GENERAL" | "BOOKING_ADVANCE";
   installmentIndex?: number | null;
   approvalStatus: "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "ISSUED";
+  approvalStage?: "MIS" | "FINANCE" | "COMPLETED";
   receivedDate: string;
   booking: { id: string };
 }
@@ -90,6 +103,7 @@ export function LeadInstallments({
   const [receipts, setReceipts] = React.useState<InstallmentReceipt[]>([]);
   const [refunds, setRefunds] = React.useState<InstallmentRefund[]>([]);
   const [bookingId, setBookingId] = React.useState(fixedBookingId || "");
+  const [expandedInstallmentKey, setExpandedInstallmentKey] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState("");
 
@@ -278,36 +292,106 @@ export function LeadInstallments({
                           {schedule.map((item, position) => {
                             const balance = Math.max(0, item.amount - item.paid);
                             const isPaid = balance <= 0.005;
+                            const paymentStatus = isPaid
+                              ? "PAID"
+                              : item.paid > 0
+                                ? "PARTIALLY_PAID"
+                                : item.dueDate && dateKey(item.dueDate) < today()
+                                  ? "OVERDUE"
+                                  : "PENDING";
+                            const installmentKey = `${booking.id}:${item.index}`;
+                            const latestReceipt = receipts.find((receipt) =>
+                              receipt.booking.id === booking.id
+                              && receipt.installmentIndex === item.index
+                              && (receipt.approvalStatus === "APPROVED" || receipt.approvalStatus === "ISSUED"),
+                            );
+                            const installmentRecord = {
+                              bookingId: booking.id,
+                              quotationId: booking.quotation.id,
+                              leadId,
+                              lead: { id: leadId },
+                              installmentIndex: item.index,
+                              milestone: item.milestone,
+                              kind: item.kind || "STANDARD",
+                              percentage: item.percentage,
+                              amount: item.amount,
+                              amountBeforeGst: item.amountBeforeGst,
+                              gstAmount: item.gstAmount,
+                              stageDue: item.stageDue,
+                              dueDays: item.dueDays,
+                              dueMonths: item.dueMonths,
+                              dueText: item.dueText,
+                              description: item.description,
+                              dueDate: item.dueDate?.toISOString() ?? null,
+                              raiseDemandEnabled: Boolean(item.raiseDemandEnabled),
+                              paidAmount: item.paid,
+                              balanceAmount: balance,
+                              paymentStatus,
+                              receiptNumber: latestReceipt?.receiptNumber,
+                              receiptDate: latestReceipt?.receiptDate,
+                              receivedFrom: latestReceipt?.receivedFrom,
+                              receivedAmount: latestReceipt?.amount,
+                              paymentMode: latestReceipt?.paymentMode,
+                              transactionId: latestReceipt?.transactionId,
+                              receivedDate: latestReceipt?.receivedDate,
+                              approvalStatus: latestReceipt?.approvalStatus,
+                              approvalStage: latestReceipt?.approvalStage,
+                              createdById: latestReceipt?.createdById,
+                              createdAt: latestReceipt?.createdAt,
+                              createdBy: latestReceipt?.createdBy,
+                              booking,
+                              quotation: booking.quotation,
+                            };
                             // Sequence follows the payment plan order, not due dates.
                             const previousPaid = schedule.slice(0, position).every((previous) => previous.amount - previous.paid <= 0.005);
                             return (
-                              <tr key={item.index}>
-                                <td className="px-4 py-3"><span className="font-medium text-slate-900">{item.milestone}</span><span className="block text-xs text-slate-500">{item.kind === "CORPUS_FUND" ? "Fixed additional charge" : `${item.percentage}% of ${villaCostSchedule ? "Villa cost before GST" : "remaining balance"}`}</span>{villaCostSchedule && <span className="block text-xs text-slate-500">Amount: {currency(item.amountBeforeGst ?? 0)} · GST: {currency(item.gstAmount ?? 0)}</span>}</td>
-                                <td className="px-4 py-3 text-slate-600">{item.dueDate ? displayDate(item.dueDate) : item.dueText?.trim() || "No due date"}</td>
-                                <td className="px-4 py-3">{currency(item.amount)}</td>
-                                <td className="px-4 py-3">{currency(item.paid)}</td>
-                                <td className="px-4 py-3 font-medium">{currency(balance)}</td>
-                                <td className="px-4 py-3"><Badge variant={isPaid ? "default" : "secondary"}>{isPaid ? "Paid" : item.paid > 0 ? "Partially paid" : item.dueDate && dateKey(item.dueDate) < today() ? "Overdue" : "Pending"}</Badge></td>
-                                <td className="px-4 py-3">
-                                  {isPaid
-                                    ? <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                                    : item.raiseDemandEnabled && (
-                                      // Placeholder: demand generation and email are not implemented yet.
-                                      <span title={previousPaid ? undefined : "Complete the previous milestone payments to raise this demand."} className="inline-block">
-                                        <Button
-                                          type="button"
-                                          variant="outline"
-                                          size="sm"
-                                          disabled={!previousPaid}
-                                          aria-label={`Demand Raise for ${item.milestone}`}
-                                          onClick={() => toast({ title: "Demand Raise", description: "This feature is coming soon." })}
-                                        >
-                                          Demand Raise
-                                        </Button>
-                                      </span>
-                                    )}
-                                </td>
-                              </tr>
+                              <React.Fragment key={installmentKey}>
+                                <tr>
+                                  <td className="px-4 py-3"><span className="font-medium text-slate-900">{item.milestone}</span><span className="block text-xs text-slate-500">{item.kind === "CORPUS_FUND" ? "Fixed additional charge" : `${item.percentage}% of ${villaCostSchedule ? "Villa cost before GST" : "remaining balance"}`}</span>{villaCostSchedule && <span className="block text-xs text-slate-500">Amount: {currency(item.amountBeforeGst ?? 0)} · GST: {currency(item.gstAmount ?? 0)}</span>}</td>
+                                  <td className="px-4 py-3 text-slate-600">{item.dueDate ? displayDate(item.dueDate) : item.dueText?.trim() || "No due date"}</td>
+                                  <td className="px-4 py-3">{currency(item.amount)}</td>
+                                  <td className="px-4 py-3">{currency(item.paid)}</td>
+                                  <td className="px-4 py-3 font-medium">{currency(balance)}</td>
+                                  <td className="px-4 py-3"><Badge variant={isPaid ? "default" : "secondary"}>{isPaid ? "Paid" : item.paid > 0 ? "Partially paid" : item.dueDate && dateKey(item.dueDate) < today() ? "Overdue" : "Pending"}</Badge></td>
+                                  <td className="px-4 py-3">
+                                    <div className="flex items-center gap-2">
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        aria-expanded={expandedInstallmentKey === installmentKey}
+                                        onClick={() => setExpandedInstallmentKey((current) => current === installmentKey ? null : installmentKey)}
+                                      >
+                                        {expandedInstallmentKey === installmentKey ? "Hide details" : "Details"}
+                                      </Button>
+                                      {isPaid
+                                        ? <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                                        : item.raiseDemandEnabled && (
+                                          // Placeholder: demand generation and email are not implemented yet.
+                                          <span title={previousPaid ? undefined : "Complete the previous milestone payments to raise this demand."} className="inline-block">
+                                            <Button
+                                              type="button"
+                                              variant="outline"
+                                              size="sm"
+                                              disabled={!previousPaid}
+                                              aria-label={`Demand Raise for ${item.milestone}`}
+                                              onClick={() => toast({ title: "Demand Raise", description: "This feature is coming soon." })}
+                                            >
+                                              Demand Raise
+                                            </Button>
+                                          </span>
+                                        )}
+                                    </div>
+                                  </td>
+                                </tr>
+                                {expandedInstallmentKey === installmentKey && (
+                                  <tr>
+                                    <td colSpan={7} className="bg-slate-50/50 px-4 py-4">
+                                      <AssignedLayoutDetail objectName="PaymentInstallment" data={installmentRecord} />
+                                    </td>
+                                  </tr>
+                                )}
+                              </React.Fragment>
                             );
                           })}
                         </tbody>

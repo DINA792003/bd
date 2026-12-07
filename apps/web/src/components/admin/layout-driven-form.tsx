@@ -9,7 +9,7 @@ import {
   type DropResult,
 } from "@hello-pangea/dnd";
 import api, { objectManagerApi } from "@/lib/api";
-import { layoutSectionsForForm } from "@dct-crm/shared";
+import { layoutSectionsForForm, type LayoutFormItem } from "@dct-crm/shared";
 import { useAuth } from "@/contexts/auth-context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -38,6 +38,7 @@ interface LayoutSection {
   showOnDetail?: boolean;
   readOnly?: Record<string, boolean>;
   required?: Record<string, boolean>;
+  items?: LayoutFormItem[];
 }
 
 interface LayoutField {
@@ -57,6 +58,8 @@ interface LayoutField {
   maxLength?: number;
   minValue?: number;
   maxValue?: number;
+  layoutColumn?: 1 | 2;
+  layoutRow?: number;
 }
 
 interface LayoutDrivenFormProps {
@@ -154,36 +157,9 @@ export default function LayoutDrivenForm({
         showOnDetail: section.showOnDetail,
         readOnly: section.readOnly,
         required: section.required,
+        items: section.items,
       }));
-    if (objectName !== "Lead") {
-      return configuredSections;
-    }
-    const leadInformationIndex = configuredSections.findIndex(
-      (section) => section.name === "Lead Information" || section.name === "Lead Details",
-    );
-    if (leadInformationIndex < 0) {
-      return [
-        ...configuredSections.map((section) => ({
-          ...section,
-          fields: section.fields.filter((field) =>
-            field !== "projectId" && field !== "record_number",
-          ),
-        })),
-        { name: "Lead Information", fields: ["projectId"], columns: 2 },
-      ];
-    }
-    return configuredSections.flatMap((section, index) => {
-      const fields = section.fields.filter((field) =>
-        field !== "projectId" && field !== "record_number",
-      );
-      if (index !== leadInformationIndex) {
-        return [{ ...section, fields }];
-      }
-      return [{
-        name: "Lead Information",
-        fields: ["projectId", ...fields],
-      }];
-    });
+    return configuredSections;
   }, [layout, objectName]);
 
   const formFields = React.useMemo(() => {
@@ -540,6 +516,11 @@ export default function LayoutDrivenForm({
   const formContent = (
     <div className="space-y-6">
       {displayedSections.map((section, sectionIdx) => {
+        const itemByField = new Map(
+          (section.items || [])
+            .filter((item) => item.type === "field" && item.fieldApiName)
+            .map((item) => [item.fieldApiName as string, item]),
+        );
         const visibleFields = section.fields
           .map((fieldName) => getFieldDef(fieldName))
           .filter((f): f is LayoutField => !!f && f.visible !== false)
@@ -547,6 +528,8 @@ export default function LayoutDrivenForm({
             ...field,
             required: section.required?.[field.name] || field.required,
             editable: section.readOnly?.[field.name] ? false : field.editable,
+            layoutColumn: itemByField.get(field.name)?.column,
+            layoutRow: itemByField.get(field.name)?.row,
           }));
 
         if (visibleFields.length === 0) return null;
@@ -617,8 +600,15 @@ export default function LayoutDrivenForm({
                   <div
                     ref={dragProvided.innerRef}
                     {...dragProvided.draggableProps}
+                    data-layout-field={field.name}
+                    style={!isEditingLayout && field.layoutRow !== undefined
+                      ? {
+                          gridColumnStart: section.columns === 1 ? 1 : field.layoutColumn || 1,
+                          gridRowStart: field.layoutRow + 1,
+                        }
+                      : undefined}
                     className={`${
-                      field.fieldType === "longText" || field.fieldType === "richText"
+                      mode !== "detail" && (field.fieldType === "longText" || field.fieldType === "richText")
                         ? "md:col-span-2"
                         : ""
                     } ${dragSnapshot.isDragging ? "z-10 rounded-md bg-white shadow-lg ring-2 ring-blue-200" : ""}`}

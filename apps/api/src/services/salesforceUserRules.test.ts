@@ -5,6 +5,7 @@ const db = vi.hoisted(() => ({
   auditCreate: vi.fn(),
   memberFindMany: vi.fn(),
   memberUpdate: vi.fn(),
+  userUpdate: vi.fn(),
 }));
 
 vi.mock('@dct-crm/db', () => ({
@@ -12,6 +13,7 @@ vi.mock('@dct-crm/db', () => ({
     $transaction: (callback: (tx: unknown) => Promise<unknown>) => callback({
       auditLog: { findFirst: db.auditFindFirst, create: db.auditCreate },
       rRQueueMember: { findMany: db.memberFindMany, update: db.memberUpdate },
+      user: { update: db.userUpdate },
     }),
   },
 }));
@@ -52,6 +54,7 @@ describe('shift-end availability (scheduled Flows)', () => {
       select: { id: true, userId: true },
     });
     expect(db.memberUpdate).toHaveBeenCalledWith({ where: { id: 'member-1' }, data: { isAvailable: false } });
+    expect(db.userUpdate).toHaveBeenCalledWith({ where: { id: 'user-1', tenantId: 'tenant-1' }, data: { workMode: false } });
     expect(db.auditCreate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'SF_TRIGGER_RULE', objectType: 'RRQueueMember' }) }));
     expect(db.auditCreate).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ action: 'SF_SCHEDULED_FLOW_RUN', objectId: 'Availability_off_at_12_PM', newValues: expect.objectContaining({ runDate: '2026-12-02' }) }),

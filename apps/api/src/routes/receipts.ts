@@ -1,4 +1,4 @@
-import { Router, Response, NextFunction } from 'express';
+import { Router, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { Prisma } from '@prisma/client';
@@ -13,11 +13,8 @@ import { canAccessLead } from '../services/recordAccess';
 import { assignLeadToProjectRoundRobinInTransaction } from '../services/rrQueue';
 import { moveLeadToBookedBucket } from '../services/bookedBucket';
 import {
-  isFinanceApprovalProfile,
-  isMISApprovalProfile,
   quotationScheduleAmounts,
   quotationPaymentPlanTotal,
-  RECEIPT_APPROVAL_REVIEWER_USER_IDS,
 } from '@dct-crm/shared';
 import { getPicklistFieldConfiguration } from '../services/metadata';
 import { recalculateFilesAllottedForBooking } from '../services/salesforceUserRules';
@@ -25,13 +22,37 @@ import { createApprovedQuotationUnitFields } from '../services/approvedQuotation
 
 const router = Router();
 
+// Serializable transactions can be cancelled by PostgreSQL when another request
+// (for example a lead import updating the same round-robin queue) commits first:
+// 40001 "could not serialize access" or 40P01 deadlock. The whole transaction is
+// rolled back in that case, so running it again from the start is safe.
+const SERIALIZATION_RETRY_LIMIT = 5;
+
+const isSerializationFailure = (error: unknown) => {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (error.code === 'P2034') return true;
+  const databaseCode = (error.meta as { code?: unknown } | undefined)?.code;
+  return error.code === 'P2010' && (databaseCode === '40001' || databaseCode === '40P01');
+};
+
+async function serializableTransaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (!isSerializationFailure(error) || attempt >= SERIALIZATION_RETRY_LIMIT) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** (attempt - 1) + Math.floor(Math.random() * 100)));
+    }
+  }
+}
+
 const receiptInputSchema = z.object({
   bookingId: z.string().min(1),
   receiptDate: z.string().date(),
   receivedFrom: z.string().trim().min(1, 'Received from is required').max(200),
   amount: z.number().finite().positive('Amount must be greater than zero'),
   paymentMode: z.string().trim().min(1).max(100),
-  transactionId: z.string().trim().min(1, 'Transaction ID is required').max(120),
+  transactionId: z.string().trim().max(120).nullish().transform((value) => value || null),
   receivedDate: z.string().date(),
 });
 const receiptPurposeSchema = z.enum(['GENERAL', 'BOOKING_ADVANCE']).default('GENERAL');
@@ -153,16 +174,8 @@ const getInstallmentPaidAmounts = (
   return paid;
 };
 
-const requireMISReviewer = (req: AuthRequest, res: Response, next: NextFunction) => {
-  const isMISReviewer = req.user?.id === RECEIPT_APPROVAL_REVIEWER_USER_IDS.mis;
-  if (req.user?.isSuperAdmin || req.user?.isAdmin || isMISReviewer || isMISApprovalProfile(req.user?.profileName)) return next();
-  return res.status(403).json({ success: false, error: 'MIS profile access is required' });
-};
-
-const requireFinanceReviewer = (req: AuthRequest, res: Response, next: NextFunction) => {
-  if (req.user?.isSuperAdmin || req.user?.isAdmin || isFinanceApprovalProfile(req.user?.profileName)) return next();
-  return res.status(403).json({ success: false, error: 'Finance profile access is required' });
-};
+const requireMISReviewer = authorizeEffectivePermission('MIS_APPROVAL_REVIEW', { allowApiKey: false });
+const requireFinanceReviewer = authorizeEffectivePermission('FINANCE_APPROVAL_REVIEW', { allowApiKey: false });
 
 
 
@@ -269,7 +282,7 @@ router.post(
     try {
       const input = reviewSchema.parse(req.body);
       const { tenantId, id: reviewerId } = req.user!;
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await serializableTransaction(async (tx) => {
         const receipt = await tx.receipt.findFirst({
           where: { id: req.params.receiptId, tenantId },
           include: {
@@ -319,6 +332,11 @@ router.post(
             data: { status: 'BOOKED', ownerId: assignment.assignedUserId },
           });
           if (booked.count !== 1) throw new Error('BOOKING_NOT_RESERVED');
+          const bookedUnit = await tx.unit.updateMany({
+            where: { id: receipt.booking.unitId, tenantId, status: 'RESERVED' },
+            data: { status: 'BOOKED' },
+          });
+          if (bookedUnit.count !== 1) throw new Error('UNIT_NOT_RESERVED');
           // Flow Active_Booking_Count_for_CRM_User: owner changed -> recalculate files allotted for new and previous owner
           await recalculateFilesAllottedForBooking(tx, {
             tenantId, bookingId: receipt.booking.id, previousOwnerId: receipt.booking.ownerId, event: 'booking owner changed (MIS approval)',
@@ -345,7 +363,7 @@ router.post(
           }
         }
         return { status: 'REJECTED' as const, approvalStage: 'COMPLETED' as const, assignment: null, bucketAssignment: null };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      });
 
       await auditLog(tenantId, reviewerId, 'UPDATE', 'Receipt', req.params.receiptId, undefined, {
         approvalStatus: result.status,
@@ -372,10 +390,13 @@ router.post(
       if (error instanceof Error && error.message === 'BOOKING_NOT_RESERVED') {
         return res.status(409).json({ success: false, error: 'This booking is no longer active and cannot be approved' });
       }
+      if (error instanceof Error && error.message === 'UNIT_NOT_RESERVED') {
+        return res.status(409).json({ success: false, error: 'The associated unit is no longer reserved and cannot be marked booked' });
+      }
       if (error instanceof Error && (error.message.startsWith('RR_') || error.message.startsWith('NO_ELIGIBLE_RR_MEMBER:'))) {
         return res.status(409).json({ success: false, error: 'The CRM round-robin queue is not ready. Configure an active CRM queue before approving this packet.' });
       }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      if (isSerializationFailure(error)) {
         return res.status(409).json({ success: false, error: 'This packet changed while it was being reviewed. Refresh and try again.' });
       }
       console.error('Failed to review MIS approval packet:', error);
@@ -442,7 +463,7 @@ router.post(
     try {
       const input = reviewSchema.parse(req.body);
       const { tenantId, id: reviewerId } = req.user!;
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await serializableTransaction(async (tx) => {
         const receipt = await tx.receipt.findFirst({
           where: { id: req.params.receiptId, tenantId },
           select: {
@@ -582,7 +603,7 @@ router.post(
           unitPricingTagged = true;
         }
         return { status: approvalStatus, approvalStage: 'COMPLETED' as const, unitPricingTagged };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      });
 
       await auditLog(tenantId, reviewerId, 'UPDATE', 'Receipt', req.params.receiptId, undefined, {
         approvalStatus: result.status,
@@ -614,7 +635,7 @@ router.post(
       if (error instanceof Error && error.message === 'RECEIPT_ALREADY_REVIEWED') {
         return res.status(409).json({ success: false, error: 'This receipt has already been reviewed' });
       }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      if (isSerializationFailure(error)) {
         return res.status(409).json({ success: false, error: 'The quotation payment balance changed during review. Refresh and try again.' });
       }
       console.error('Failed to review Finance receipt:', error);
@@ -642,6 +663,7 @@ router.get(
       const receipts = await prisma.receipt.findMany({
         where: { tenantId, leadId: lead.id },
         include: {
+          lead: { select: { id: true, leadNumber: true, firstName: true, lastName: true } },
           booking: {
             select: {
               id: true,
@@ -653,6 +675,7 @@ router.get(
             },
           },
           createdBy: { select: { id: true, firstName: true, lastName: true } },
+          reviewedBy: { select: { id: true, firstName: true, lastName: true } },
           misReviewedBy: { select: { id: true, firstName: true, lastName: true } },
           financeReviewedBy: { select: { id: true, firstName: true, lastName: true } },
         },
@@ -685,8 +708,8 @@ router.post(
         return res.status(403).json({ success: false, error: 'You do not have access to this lead' });
       }
 
-      const receipt = await prisma.$transaction(async (tx) => {
-        await assertUniqueTransactionId(tx, tenantId, input.transactionId);
+      const receipt = await serializableTransaction(async (tx) => {
+        if (input.transactionId) await assertUniqueTransactionId(tx, tenantId, input.transactionId);
         const previousLeadReceipt = await tx.receipt.findFirst({
           where: { tenantId, leadId: lead.id },
           select: { id: true },
@@ -773,7 +796,7 @@ router.post(
             createdBy: { select: { id: true, firstName: true, lastName: true } },
           },
         });
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      });
 
       await auditLog(tenantId, userId, 'CREATE', 'Receipt', receipt.id, undefined, {
         receiptNumber: receipt.receiptNumber,
@@ -811,7 +834,7 @@ router.post(
       ) {
         return res.status(409).json({ success: false, field: 'transactionId', error: 'This transaction ID has already been used in this tenant' });
       }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      if (isSerializationFailure(error)) {
         return res.status(409).json({ success: false, error: 'The payment balance changed. Refresh the receipt and try again.' });
       }
       console.error('Failed to create receipt:', error);
@@ -843,8 +866,8 @@ router.post(
         return res.status(403).json({ success: false, error: 'You do not have access to this lead' });
       }
 
-      const receipt = await prisma.$transaction(async (tx) => {
-        await assertUniqueTransactionId(tx, tenantId, input.transactionId);
+      const receipt = await serializableTransaction(async (tx) => {
+        if (input.transactionId) await assertUniqueTransactionId(tx, tenantId, input.transactionId);
         const booking = await tx.booking.findFirst({
           where: { id: req.params.bookingId, tenantId, leadId: lead.id, status: { in: ['RESERVED', 'BOOKED'] } },
           include: { quotation: { select: { totalPrice: true, paymentPlan: true } } },
@@ -944,7 +967,7 @@ router.post(
             createdBy: { select: { id: true, firstName: true, lastName: true } },
           },
         });
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      });
 
       await auditLog(tenantId, userId, 'CREATE', 'Receipt', receipt.id, undefined, {
         receiptNumber: receipt.receiptNumber,
@@ -995,7 +1018,7 @@ router.post(
       ) {
         return res.status(409).json({ success: false, field: 'transactionId', error: 'This transaction ID has already been used in this tenant' });
       }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      if (isSerializationFailure(error)) {
         return res.status(409).json({ success: false, error: 'The payment balance changed. Refresh and try again.' });
       }
       console.error('Failed to create CRM customer receipt:', error);
@@ -1049,7 +1072,7 @@ router.post(
         return res.status(403).json({ success: false, error: 'You do not have access to this lead' });
       }
 
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await serializableTransaction(async (tx) => {
         const existingKey = await tx.refundRequest.findFirst({
           where: { tenantId, requestKey: input.requestKey },
           include: getRefundDetails,
@@ -1111,7 +1134,7 @@ router.post(
           include: getRefundDetails,
         });
         return { refund, created: true };
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      });
 
       if (result.created) {
         await auditLog(tenantId, userId, 'CREATE', 'RefundRequest', result.refund.id, undefined, {
@@ -1142,7 +1165,7 @@ router.post(
       if (error instanceof Error && error.message === 'IDEMPOTENCY_KEY_REUSED') {
         return res.status(409).json({ success: false, field: 'requestKey', error: 'This request key was already used for different refund details' });
       }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      if (isSerializationFailure(error)) {
         return res.status(409).json({ success: false, error: 'The payment balance changed. Refresh and try again.' });
       }
       console.error('Failed to create refund request:', error);
@@ -1179,7 +1202,7 @@ router.post(
     try {
       const input = refundReviewSchema.parse(req.body);
       const { tenantId, id: reviewerId } = req.user!;
-      const refund = await prisma.$transaction(async (tx) => {
+      const refund = await serializableTransaction(async (tx) => {
         const request = await tx.refundRequest.findFirst({
           where: { id: req.params.refundId, tenantId },
         });
@@ -1218,7 +1241,7 @@ router.post(
           where: { id: request.id, tenantId },
           include: getRefundDetails,
         });
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      });
       if (!refund) throw new Error('REFUND_NOT_FOUND');
 
       await auditLog(tenantId, reviewerId, 'UPDATE', 'RefundRequest', refund.id, undefined, {
@@ -1241,7 +1264,7 @@ router.post(
       if (error instanceof Error && error.message === 'REFUND_EXCEEDS_PAID_BALANCE') {
         return res.status(409).json({ success: false, error: 'Approved refunds would exceed the confirmed paid balance' });
       }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      if (isSerializationFailure(error)) {
         return res.status(409).json({ success: false, error: 'The refund balance changed. Refresh and try again.' });
       }
       console.error('Failed to review refund request:', error);

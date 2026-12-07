@@ -8,6 +8,7 @@ const database = vi.hoisted(() => ({
   assignmentFindFirst: vi.fn(),
   layoutFindFirst: vi.fn(),
   layoutFindMany: vi.fn(),
+  layoutUpsert: vi.fn(),
 }));
 
 const metadata = vi.hoisted(() => ({
@@ -21,6 +22,7 @@ vi.mock('@dct-crm/db', () => ({
     pageLayout: {
       findFirst: database.layoutFindFirst,
       findMany: database.layoutFindMany,
+      upsert: database.layoutUpsert,
     },
   },
 }));
@@ -28,9 +30,9 @@ vi.mock('@dct-crm/db', () => ({
 vi.mock('./metadata', () => metadata);
 
 
-const object = { id: 'lead-object', name: 'Lead' };
+const object = { id: 'lead-object', name: 'Lead', label: 'Lead', createdBy: 'creator-1' };
 const assignedLayout = { id: 'assigned-layout', name: 'Custom Lead' };
-const profileLayout = { id: 'profile-layout', name: 'Sales' };
+const profileNamedLayout = { id: 'profile-layout', name: 'Sales' };
 const defaultLayout = { id: 'default-layout', name: 'Default', isDefault: true };
 
 describe('resolveAssignedLayout', () => {
@@ -40,13 +42,17 @@ describe('resolveAssignedLayout', () => {
     database.assignmentFindFirst.mockResolvedValue(null);
     database.layoutFindFirst.mockResolvedValue(null);
     database.layoutFindMany.mockResolvedValue([]);
+    database.layoutUpsert.mockImplementation(({ create }: { create: Record<string, unknown> }) => ({
+      id: 'generated-default-layout',
+      ...create,
+    }));
   });
 
   it('prefers an explicit profile assignment', async () => {
     database.assignmentFindFirst.mockResolvedValue({ layoutId: assignedLayout.id });
     database.layoutFindFirst.mockResolvedValue(assignedLayout);
 
-    await expect(resolveAssignedLayout('tenant-1', 'profile-1', 'Lead', 'Sales'))
+    await expect(resolveAssignedLayout('tenant-1', 'profile-1', 'Lead'))
       .resolves.toBe(assignedLayout);
     expect(database.layoutFindFirst).toHaveBeenCalledWith({
       where: { id: assignedLayout.id, tenantId: 'tenant-1', objectId: object.id },
@@ -113,39 +119,61 @@ describe('resolveAssignedLayout', () => {
     });
   });
 
-  it('uses a layout named for the profile when no explicit assignment exists', async () => {
-    database.layoutFindFirst.mockResolvedValueOnce(profileLayout);
+  it('uses only the default layout when a profile has no explicit assignment', async () => {
+    database.layoutFindMany.mockResolvedValueOnce([defaultLayout, profileNamedLayout]);
 
-    await expect(resolveAssignedLayout('tenant-1', 'profile-1', 'Lead', ' Sales '))
-      .resolves.toBe(profileLayout);
-    expect(database.layoutFindFirst).toHaveBeenCalledWith({
-      where: {
-        tenantId: 'tenant-1',
-        objectId: object.id,
-        name: { equals: 'Sales', mode: 'insensitive' },
-      },
-    });
-  });
-
-  it('falls back to the default layout when no profile layout matches', async () => {
-    database.layoutFindFirst.mockResolvedValueOnce(null);
-    database.layoutFindMany.mockResolvedValueOnce([defaultLayout]);
-
-    await expect(resolveAssignedLayout('tenant-1', 'profile-1', 'Lead', 'Sales'))
+    await expect(resolveAssignedLayout('tenant-1', 'profile-1', 'Lead'))
       .resolves.toBe(defaultLayout);
     expect(database.layoutFindMany).toHaveBeenCalledWith({
       where: { tenantId: 'tenant-1', objectId: object.id },
       orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
     });
+    expect(database.layoutFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('creates a default layout with active visible fields when an object has none', async () => {
+    metadata.getAllFieldDefinitions.mockResolvedValue([
+      { name: 'firstName', label: 'First Name', isActive: true, visible: true, editable: true },
+      { name: 'hiddenField', label: 'Hidden', isActive: true, visible: false, editable: true },
+      { name: 'inactiveField', label: 'Inactive', isActive: false, visible: true, editable: true },
+    ]);
+
+    const layout = await resolveAssignedLayout('tenant-1', undefined, 'Lead');
+
+    expect(layout).toMatchObject({
+      id: 'generated-default-layout',
+      name: 'Default Layout',
+      isDefault: true,
+    });
+    const sections = JSON.parse((layout as { sections: string }).sections);
+    expect(sections.sections.flatMap((section: { items: Array<{ fieldApiName: string }> }) =>
+      section.items.map((item) => item.fieldApiName),
+    )).toEqual(['firstName']);
+    expect(database.layoutUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { objectId_name: { objectId: object.id, name: 'Default Layout' } },
+      create: expect.objectContaining({
+        tenantId: 'tenant-1',
+        objectId: object.id,
+        name: 'Default Layout',
+        isDefault: true,
+        createdBy: object.createdBy,
+      }),
+    }));
   });
 
   it.each([
     'Lead',
+    'Contact',
+    'Account',
+    'Opportunity',
     'Enquiry',
     'SiteVisit',
     'Project',
     'Unit',
     'Booking',
+    'Payment',
+    'Quotation',
+    'Receipt',
     'FollowUp',
     'CallDetail',
     'Activity',
@@ -156,7 +184,12 @@ describe('resolveAssignedLayout', () => {
     'User',
     'CustomProperty',
   ])('keeps %s assignments scoped to that object', async (objectName) => {
-    const scopedObject = { id: `${objectName.toLowerCase()}-object`, name: objectName };
+    const scopedObject = {
+      id: `${objectName.toLowerCase()}-object`,
+      name: objectName,
+      label: objectName,
+      createdBy: 'creator-1',
+    };
     const scopedLayout = { id: `${objectName.toLowerCase()}-layout`, name: `${objectName} Layout`, sections: [] };
     database.objectFindFirst.mockResolvedValue(scopedObject);
     database.assignmentFindFirst.mockResolvedValue({ layoutId: scopedLayout.id });

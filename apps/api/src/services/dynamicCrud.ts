@@ -162,6 +162,7 @@ export async function createRecord(
 ) {
   const object = await getObjectDefinition(tenantId, objectName);
   if (!object) throw new Error('Object not found');
+  if (object.approvalDataSource) throw new Error('Linked approval records are read-only');
 
   const fields = await getFieldDefinitions(tenantId, object.id);
 
@@ -219,6 +220,7 @@ export async function updateRecord(
 ) {
   const object = await getObjectDefinition(tenantId, objectName);
   if (!object) throw new Error('Object not found');
+  if (object.approvalDataSource) throw new Error('Linked approval records are read-only');
 
   let existing = await prisma.customRecord.findFirst({
     where: { id: recordId, tenantId, objectId: object.id },
@@ -284,6 +286,7 @@ export async function deleteRecord(
 ) {
   const object = await getObjectDefinition(tenantId, objectName);
   if (!object) throw new Error('Object not found');
+  if (object.approvalDataSource) throw new Error('Linked approval records are read-only');
 
   let existing = await prisma.customRecord.findFirst({
     where: { id: recordId, tenantId, objectId: object.id },
@@ -343,6 +346,7 @@ export async function bulkImportRecords(
 ) {
   const object = await getObjectDefinition(tenantId, objectName);
   if (!object) throw new Error('Object not found');
+  if (object.approvalDataSource) throw new Error('Linked approval records are read-only');
   const fields = await getFieldDefinitions(tenantId, object.id);
   const prepared: Array<{ index: number; data: Record<string, any>; ownerId: string }> = [];
   const errors: { index: number; error: string }[] = [];
@@ -395,26 +399,12 @@ export async function bulkImportRecords(
       newValues: data,
     }));
 
-    try {
-      await prisma.$transaction(async (transaction) => {
-        await transaction.customRecord.createMany({ data: customRecords });
-        await transaction.auditLog.createMany({ data: auditLogs });
-      });
-      created += batch.length;
-      batch.forEach(({ index }, offset) => rowResults.push({ index, status: 'success', id: customRecords[offset].id, action: 'CREATE' }));
-    } catch (batchError) {
-      console.error('Batched custom-record import failed; retrying the affected rows individually:', batchError);
-      for (const { index, data } of batch) {
-        try {
-          const record = await createRecord(tenantId, objectName, data, userId);
-          created += 1;
-          rowResults.push({ index, status: 'success', id: record.id, action: 'CREATE' });
-        } catch (error: any) {
-          errors.push({ index, error: error.message || 'Invalid row' });
-          rowResults.push({ index, status: 'failed', error: error.message || 'Invalid row' });
-        }
-      }
-    }
+    await prisma.$transaction(async (transaction) => {
+      await transaction.customRecord.createMany({ data: customRecords });
+      await transaction.auditLog.createMany({ data: auditLogs });
+    });
+    created += batch.length;
+    batch.forEach(({ index }, offset) => rowResults.push({ index, status: 'success', id: customRecords[offset].id, action: 'CREATE' }));
   }
 
   if (created > 0) invalidateCache(tenantId, objectName);

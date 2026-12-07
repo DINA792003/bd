@@ -14,7 +14,6 @@ router.get('/resolve', async (req: AuthRequest, res: Response) => {
       req.tenantId!,
       req.user?.profileId,
       objectName,
-      req.user?.profileName,
     );
     if (!layout) return res.status(404).json({ success: false, error: 'No layout found' });
     res.set('Cache-Control', 'no-store');

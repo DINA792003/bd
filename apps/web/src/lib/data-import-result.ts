@@ -6,7 +6,7 @@ export type ImportFeedback = {
 
 export type ImportRowOutcome = {
   index: number;
-  status: "success" | "failed";
+  status: "success" | "skipped" | "failed" | "cancelled";
   error?: string;
   warning?: string;
   id?: string;
@@ -19,6 +19,35 @@ export type ImportRowOutcome = {
   assignmentGroup?: string;
 };
 
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null ? value as Record<string, unknown> : null;
+}
+
+export function getImportErrorMessage(error: unknown): string {
+  const root = objectValue(error);
+  const response = objectValue(root?.response);
+  const body = objectValue(response?.data);
+  const details = objectValue(body?.details);
+  const statusCode = Number(response?.status || body?.statusCode);
+  const serverDetails = statusCode >= 500 ? details?.message : undefined;
+  const candidates = [
+    serverDetails,
+    body?.error,
+    body?.message,
+    details?.message,
+    details?.reason,
+    typeof body?.details === "string" ? body.details : undefined,
+    root?.message,
+  ];
+  const message = candidates.find((candidate): candidate is string =>
+    typeof candidate === "string" && candidate.trim().length > 0,
+  );
+  if (!message) return "The import request failed.";
+  return Number.isInteger(statusCode) && statusCode >= 400
+    ? `HTTP ${statusCode}: ${message}`
+    : message;
+}
+
 type ImportResult = {
   success?: boolean;
   error?: string;
@@ -29,6 +58,13 @@ type ImportResult = {
     created?: number;
     updated?: number;
     linkedEnquiries?: number;
+    summary?: {
+      total: number;
+      imported: number;
+      skipped: number;
+      cancelled?: number;
+      failed: Array<{ row: number; error: string }>;
+    } | null;
     errors?: Array<{ index?: number; error?: string }>;
     rowResults?: ImportRowOutcome[];
   };
@@ -43,7 +79,11 @@ export function buildImportRowOutcomes(rowCount: number, result: ImportResult): 
   const importedCount = result.data?.updated !== undefined
     ? result.data.count ?? ((result.data.created ?? 0) + result.data.updated)
     : (result.data?.created ?? result.data?.count ?? 0) + (result.data?.linkedEnquiries ?? 0);
-  const importConfirmed = result.success === true && importedCount > 0 && importedCount === rowCount - errors.size;
+  const skippedCount = [...serverOutcomes.values()].filter((outcome) => outcome.status === "skipped").length;
+  const cancelledCount = [...serverOutcomes.values()].filter((outcome) => outcome.status === "cancelled").length;
+  const importConfirmed = result.success === true
+    && importedCount > 0
+    && importedCount === rowCount - errors.size - skippedCount - cancelledCount;
 
   return Array.from({ length: rowCount }, (_, index) => {
     const outcome = serverOutcomes.get(index);
@@ -76,6 +116,36 @@ export function summarizeImportResult(
   const processed = operation === "update" ? result.data?.count ?? created + updated : created + linked;
   const errors = result.data?.errors ?? [];
   const firstError = errors.find((entry) => !entry.error?.startsWith("Not imported because")) || errors[0];
+  const leadSummary = objectName.trim().toLowerCase() === "lead" && operation === "import"
+    ? result.data?.summary
+    : null;
+
+  if (leadSummary) {
+    const failedCount = leadSummary.failed.length;
+    const cancelledCount = leadSummary.cancelled ?? 0;
+    const description = `Lead import finished: ${leadSummary.imported.toLocaleString()} of ${leadSummary.total.toLocaleString()} rows imported, ${leadSummary.skipped.toLocaleString()} duplicate${leadSummary.skipped === 1 ? "" : "s"} skipped, ${failedCount.toLocaleString()} failed.`;
+    const cancellation = cancelledCount ? ` ${cancelledCount.toLocaleString()} queued row${cancelledCount === 1 ? "" : "s"} cancelled.` : "";
+    if (failedCount) {
+      const firstFailed = leadSummary.failed[0];
+      return {
+        kind: leadSummary.imported ? "partial" : "error",
+        title: cancelledCount ? "Import cancelled" : leadSummary.imported ? "Import partially complete" : "Import failed",
+        description: `${description}${cancellation} First failure (row ${firstFailed.row}): ${firstFailed.error}`,
+      };
+    }
+    if (cancelledCount) {
+      return {
+        kind: "partial",
+        title: "Import cancelled",
+        description: `${description}${cancellation}`,
+      };
+    }
+    return {
+      kind: "success",
+      title: "Data uploaded successfully",
+      description,
+    };
+  }
 
   if (result.success === false || processed === 0) {
     return {

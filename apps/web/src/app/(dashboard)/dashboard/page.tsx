@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { HomePresenceCards, HomeSummaryKpi } from "@/components/crm/home-summary-cards";
 import { KPICard } from "@/components/crm/dashboard-widgets";
 import {
   Users,
@@ -19,7 +20,8 @@ import { analyticsApi, followUpApi, activityApi, homepageApi } from "@/lib/api";
 import { useAuth } from "@/contexts/auth-context";
 import { formatDate } from "@/lib/date-format";
 import { rememberHomeProfile, userHomePath } from "@/lib/user-home-path";
-import { ActiveUsersCard } from "@/components/crm/active-users-card";
+import { HomeHeaderActions } from "@/components/layout/home-header-actions";
+import { HomeWorkMode } from "@/components/layout/home-work-mode";
 
 interface HomepageWidgetLayout {
   id: string;
@@ -67,7 +69,6 @@ export default function HomePage() {
   const router = useRouter();
   const canReadTasks = hasPermission("FollowUp", "read") || hasEffectivePermission("FOLLOW_UP_READ") || hasEffectivePermission("TASK_READ");
   const searchParams = useSearchParams();
-  const userName = user ? `${user.firstName || ""} ${user.lastName || ""}`.trim() || "User" : "User";
   const [kpis, setKpis] = React.useState<any[]>([]);
   const [upcomingTasks, setUpcomingTasks] = React.useState<any[]>([]);
   const [recentActivities, setRecentActivities] = React.useState<any[]>([]);
@@ -103,13 +104,12 @@ export default function HomePage() {
       setKpis([
         {
           title: "Total Leads",
-          value: leadsData?.total ?? 0,
-          icon: Users,
+          value: leadsData?.total ?? null,
         },
         {
           title: "Scheduled Follow-ups",
-          value: Array.isArray(tasksData) ? tasksData.length : 0,
-          icon: FileText,
+          value: tasksRes.status === "fulfilled" && "pagination" in tasksRes.value.data
+            ? tasksRes.value.data.pagination?.total ?? null : null,
         },
       ]);
 
@@ -208,8 +208,6 @@ export default function HomePage() {
     return `${diffDays}d ago`;
   };
 
-  const hasSelectedHomepage = Boolean(requestedHomepageId && homepageName && homepageName !== "Standard");
-  const pageTitle = hasSelectedHomepage ? homepageName : `Welcome ${userName}`;
   const hasCustomLayout = Boolean(homepageLayouts?.length);
   const showsWidget = (widgetId: string) =>
     (canReadTasks || !["active-tasks", "upcoming-tasks"].includes(widgetId)) &&
@@ -239,48 +237,39 @@ export default function HomePage() {
 
   return (
     <div className="space-y-6">
-      <div className="relative isolate flex min-h-[120px] flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl border border-blue-200 bg-gradient-to-r from-[#2145b8] via-[#2865e7] to-[#35b9e8] px-6 py-5 text-white shadow-md">
-        <div aria-hidden="true" className="pointer-events-none absolute -bottom-24 left-[42%] h-56 w-56 rounded-full border-[18px] border-white/10" />
-        <div className="relative z-10 flex min-w-0 items-center gap-4">
-          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border-2 border-white/60 bg-white/90 text-xl font-bold text-blue-700 shadow-sm">
-            {userName.split(" ").map((part) => part[0] || "").join("").slice(0, 2).toUpperCase() || "U"}
-          </div>
-          <div className="min-w-0">
-            <h1 className="break-words text-2xl font-bold tracking-tight text-white">{pageTitle}</h1>
-            <p className="mt-1 text-sm text-white/85">Profile overview and operational summary.</p>
-            <div className="mt-3 h-1 w-9 rounded-full bg-cyan-200" />
-          </div>
-        </div>
-        <div className="relative z-10 flex flex-wrap justify-end gap-2">
+      <HomeHeaderActions>
           {isSuperAdmin && (
-            <Button variant="outline" className="border-white/50 bg-white/10 text-white hover:bg-white/20 hover:text-white" asChild>
+            <Button variant="outline" size="sm" asChild>
               <Link href="/admin/customize-home/create">
                 Add Component
               </Link>
             </Button>
           )}
           {hasPermission("Lead", "create") && (
-            <Button className="bg-blue-600 text-white shadow-md hover:bg-blue-700" asChild>
-              <Link href="/leads/new">
-                <Plus className="mr-2 h-4 w-4" />
-                New Lead
+            <Button size="icon" className="h-9 w-9 shrink-0 bg-blue-600 text-white shadow-md hover:bg-blue-700" asChild>
+              <Link href="/leads/new" aria-label="New Lead" title="New Lead">
+                <Plus className="h-4 w-4" aria-hidden="true" />
               </Link>
             </Button>
           )}
-        </div>
-      </div>
+      </HomeHeaderActions>
 
-      <div className="mt-2 flex items-center justify-between text-sm text-slate-600">
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-4 text-sm text-slate-600">
         <p className="flex items-center gap-2 font-semibold text-slate-700">
           <Sparkles className="h-4 w-4 text-blue-500" />
           Here&apos;s what&apos;s happening today.
         </p>
-        <div className="rounded-lg border border-sky-100 bg-white px-3 py-2 font-medium text-blue-700 shadow-sm">
-          {homepageName}
+        <div className="ml-auto flex items-center gap-3">
+          <div className="rounded-lg border border-sky-100 bg-white px-3 py-2 font-medium text-blue-700 shadow-sm">
+            {homepageName}
+          </div>
+          <HomeWorkMode />
         </div>
       </div>
 
-      {hasAdminHomeAccess && <ActiveUsersCard />}
+      {hasAdminHomeAccess && hasCustomLayout && (
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4"><HomePresenceCards key={tenant?.id} /></div>
+      )}
 
       <div
         className={hasCustomLayout ? "relative min-h-0" : "space-y-6"}
@@ -313,9 +302,12 @@ export default function HomePage() {
                 className={hasCustomLayout ? "absolute h-full [&>*]:h-full" : ""}
                 style={hasCustomLayout ? widgetStyle(widgetId) : undefined}
               >
-                <KPICard {...kpi} />
+                {hasCustomLayout
+                  ? <KPICard title={kpi.title} value={kpi.value ?? "—"} icon={kpi.title === "Total Leads" ? Users : FileText} />
+                  : <HomeSummaryKpi kind={kpi.title === "Total Leads" ? "leads" : "follow-ups"} value={kpi.value} />}
               </div>;
             })}
+          {hasAdminHomeAccess && !hasCustomLayout && <HomePresenceCards key={tenant?.id} />}
       </div>
 
       {(showsWidget("upcoming-tasks") || showsWidget("recent-activity")) && <div className={hasCustomLayout ? "contents" : "grid gap-6 lg:grid-cols-3"}>

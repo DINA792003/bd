@@ -20,15 +20,18 @@ export async function createOwnerHistory(
     changedById: string;
   },
   db: DbClient = prisma,
+  options: { skipCurrentLookup?: boolean } = {},
 ) {
   const now = new Date();
 
-  const currentHistory = await db.leadOwnerHistory.findFirst({
-    where: {
-      leadId: params.leadId,
-      endDate: null,
-    },
-  });
+  const currentHistory = options.skipCurrentLookup
+    ? null
+    : await db.leadOwnerHistory.findFirst({
+        where: {
+          leadId: params.leadId,
+          endDate: null,
+        },
+      });
 
   if (currentHistory) {
     await db.leadOwnerHistory.update({

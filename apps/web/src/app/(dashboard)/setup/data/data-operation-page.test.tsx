@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   fields: vi.fn(),
   importData: vi.fn(),
+  leadImportProfiles: vi.fn(),
+  leadImportJob: vi.fn(),
+  cancelLeadImportJob: vi.fn(),
   updateData: vi.fn(),
 }));
 
@@ -23,7 +26,13 @@ vi.mock("@/contexts/auth-context", () => ({
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@/lib/api", () => ({
   objectDefinitionApi: { list: mocks.list, fields: mocks.fields },
-  dataAdministrationApi: { import: mocks.importData, update: mocks.updateData },
+  dataAdministrationApi: {
+    import: mocks.importData,
+    leadImportProfiles: mocks.leadImportProfiles,
+    leadImportJob: mocks.leadImportJob,
+    cancelLeadImportJob: mocks.cancelLeadImportJob,
+    update: mocks.updateData,
+  },
 }));
 
 describe("Data import batch settings", () => {
@@ -31,10 +40,23 @@ describe("Data import batch settings", () => {
     vi.clearAllMocks();
     mocks.list.mockResolvedValue({ data: { data: [{ name: "Project", label: "Project" }] } });
     mocks.fields.mockResolvedValue({ data: { data: [{ name: "name", label: "Name" }] } });
+    mocks.leadImportProfiles.mockResolvedValue({ data: { data: { profiles: [], bookedBucket: { isActive: false, ownerCount: 0 } } } });
     mocks.importData.mockImplementation(async (_object: string, _fields: string[], csv: string) => {
       const count = csv.split("\n").length - 1;
       return { data: { success: true, data: { count, rowResults: Array.from({ length: count }, (_, index) => ({ index, status: "success" })) } } };
     });
+  });
+
+  it.each(["import", "update"] as const)("uses the CRM theme and retains help without the extra header for %s", async (mode) => {
+    const { container } = render(<DataOperationPage mode={mode} />);
+    expect(container.firstElementChild).toHaveClass("bg-[#eef8ff]");
+    expect(screen.queryByRole("link", { name: /DCT CRM/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("DC")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open data import help" }));
+    expect(screen.getByRole("heading", { name: "Data Import help" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close help" }));
+    expect(screen.queryByRole("heading", { name: "Data Import help" })).not.toBeInTheDocument();
+    await waitFor(() => expect(mocks.list).toHaveBeenCalled());
   });
 
   it("blocks importing a standard object without an import handler", async () => {
@@ -45,6 +67,15 @@ describe("Data import batch settings", () => {
     fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Name\nExample" } });
     expect(await screen.findByText("Bulk import is not supported for this standard object.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run Insert" })).toBeDisabled();
+  });
+
+  it("rejects unsupported file extensions before submitting the import", async () => {
+    render(<DataOperationPage mode="import" />);
+    const file = new File(["Name\nExample"], "leads.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    fireEvent.change(screen.getByLabelText("Data"), { target: { files: [file] } });
+
+    expect(await screen.findByText("Unsupported file type. Choose a .csv or .tsv file.")).toBeInTheDocument();
+    expect(mocks.importData).not.toHaveBeenCalled();
   });
 
   it("displays warnings for successfully imported records", async () => {
@@ -63,6 +94,44 @@ describe("Data import batch settings", () => {
     expect(within(grid).getByText("Succeeded")).toBeInTheDocument();
   });
 
+  it("uses field labels instead of internal identifiers in import controls", async () => {
+    mocks.fields.mockResolvedValue({ data: { data: [
+      { name: "Secondary_Phone_with_Country_Code__c", label: "Secondary Phone with Country Code" },
+    ] } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Project/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Source\nExample" } });
+
+    const mapping = await screen.findByLabelText("Map Source to CRM field");
+    expect(within(mapping).getByRole("option", { name: "Secondary Phone with Country Code" })).toBeInTheDocument();
+    expect(screen.queryByText("Secondary_Phone_with_Country_Code__c")).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open field reference" }));
+    expect(await screen.findAllByText("Secondary Phone with Country Code")).toHaveLength(2);
+    expect(screen.queryByText("Secondary_Phone_with_Country_Code__c")).not.toBeInTheDocument();
+  });
+
+  it("shows mapping errors below the field and clears them after a valid selection", async () => {
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Project/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "Mobile No\n123" } });
+
+    const mapping = await screen.findByLabelText("Map Mobile No to CRM field");
+    const message = await screen.findByText("Invalid field name");
+    expect(mapping).toHaveDisplayValue("Select CRM field");
+    expect(mapping).toHaveAttribute("aria-invalid", "true");
+    expect(mapping).toHaveAccessibleDescription("Invalid field name");
+    expect(message.previousElementSibling).toBe(mapping);
+    expect(screen.getByRole("button", { name: "Run Insert" })).toBeDisabled();
+
+    fireEvent.change(mapping, { target: { value: "name" } });
+    expect(mapping).toHaveAttribute("aria-invalid", "false");
+    expect(screen.queryByText("Invalid field name")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run Insert" })).toBeEnabled();
+  });
+
   it("runs Unit insert batches sequentially even when multiple threads are selected", async () => {
     let finish!: (value: unknown) => void;
     mocks.list.mockResolvedValue({ data: { data: [{ name: "Unit", label: "Unit", objectType: "standard" }] } });
@@ -78,6 +147,343 @@ describe("Data import batch settings", () => {
     await waitFor(() => expect(mocks.importData).toHaveBeenCalledTimes(1));
     await act(async () => finish({ data: { success: true, data: { count: 1, rowResults: [{ index: 0, status: "success" }] } } }));
     await waitFor(() => expect(mocks.importData).toHaveBeenCalledTimes(2));
+  });
+
+  it("automatically selects durable jobs for Lead files over 5,000 rows", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    mocks.importData.mockResolvedValue({
+      data: { success: true, data: { job: { id: "job-large", status: "QUEUED", totalRows: 5_001 } } },
+    });
+    mocks.leadImportJob.mockResolvedValue({
+      data: {
+        data: {
+          job: { id: "job-large", status: "COMPLETED", totalRows: 5_001, batchSize: 200, threads: 2, processedCount: 5_001, createdCount: 5_001, linkedCount: 0, failedCount: 0, skippedCount: 0 },
+          rowResults: [],
+          processingRows: [],
+          progress: { total: 5_001, processed: 5_001, succeeded: 5_001, failed: 0, skipped: 0, processing: 0, queued: 0 },
+          summary: { total: 5_001, imported: 5_001, skipped: 0, failed: [] },
+        },
+      },
+    });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+    const csv = ["First Name", ...Array.from({ length: 5_001 }, (_, index) => `Lead${index}`)].join("\n");
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: csv } });
+
+    expect(await screen.findByText("Large Lead imports automatically run as durable background jobs.")).toBeInTheDocument();
+    const backgroundJobCheckbox = screen.getByLabelText("Large Lead imports automatically run as durable background jobs.");
+    expect(backgroundJobCheckbox).toBeChecked();
+    expect(backgroundJobCheckbox).toBeDisabled();
+    expect(screen.getByLabelText("Batch size")).toHaveValue(200);
+    expect(screen.getByLabelText("Threads")).toHaveValue(2);
+    fireEvent.change(await screen.findByLabelText("Map First Name to CRM field"), { target: { value: "firstName" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Run Insert" }));
+
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledOnce());
+    expect(mocks.importData.mock.calls[0][4]).toBe(true);
+    expect(mocks.importData.mock.calls[0][6]).toHaveLength(5_001);
+    expect(mocks.importData.mock.calls[0][6][0]).toMatch(/:2$/);
+    expect(mocks.importData.mock.calls[0][6][5_000]).toMatch(/:5002$/);
+    expect(mocks.importData.mock.calls[0][7]).toEqual({ batchSize: 200, threads: 2 });
+    await waitFor(() => expect(mocks.leadImportJob).toHaveBeenCalledOnce());
+  });
+
+  it("keeps background rows queued until their batch starts and updates live progress", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    mocks.importData.mockResolvedValue({
+      data: { success: true, data: { job: { id: "job-live", status: "QUEUED", totalRows: 4, batchSize: 2, threads: 2, createdCount: 0, linkedCount: 0, processedCount: 0, failedCount: 0, skippedCount: 0 }, rowResults: [] } },
+    });
+    mocks.leadImportJob
+      .mockResolvedValueOnce({
+        data: {
+          data: {
+            job: { id: "job-live", status: "RUNNING", totalRows: 4, batchSize: 2, threads: 2, createdCount: 0, linkedCount: 0, processedCount: 0, failedCount: 0, skippedCount: 0 },
+            rowResults: [],
+            processingRows: [0, 1],
+            progress: { total: 4, processed: 0, succeeded: 0, failed: 0, skipped: 0, processing: 2, queued: 2 },
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          data: {
+            job: { id: "job-live", status: "COMPLETED", totalRows: 4, batchSize: 2, threads: 2, createdCount: 4, linkedCount: 0, processedCount: 4, failedCount: 0, skippedCount: 0 },
+            rowResults: Array.from({ length: 4 }, (_, index) => ({ index, status: "success", id: `lead-${index}` })),
+            processingRows: [],
+            progress: { total: 4, processed: 4, succeeded: 4, failed: 0, skipped: 0, processing: 0, queued: 0 },
+            summary: { total: 4, imported: 4, skipped: 0, failed: [] },
+          },
+        },
+      });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "First Name\nA\nB\nC\nD" } });
+    fireEvent.change(await screen.findByLabelText("Map First Name to CRM field"), { target: { value: "firstName" } });
+    fireEvent.click(await screen.findByLabelText("Run this Lead import as a durable background job. Requires the Lead import worker to be running."));
+    fireEvent.change(screen.getByLabelText("Batch size"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Threads"), { target: { value: "2" } });
+
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+
+    const grid = screen.getByLabelText("CSV data preview rows");
+    await waitFor(() => expect(mocks.leadImportJob).toHaveBeenCalledOnce());
+    expect(within(grid).getAllByText("Processing")).toHaveLength(2);
+    expect(within(grid).getAllByText("Queued")).toHaveLength(2);
+    expect(screen.getByRole("status")).toHaveTextContent("0 / 4 processed · 2 processing");
+    expect(mocks.importData.mock.calls[0][7]).toEqual({ batchSize: 2, threads: 2 });
+
+    await waitFor(() => expect(within(grid).getAllByText("Succeeded")).toHaveLength(4), { timeout: 5000 });
+  }, 10_000);
+
+  it("cancels queued durable batches while retaining rows already processing", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    mocks.importData.mockResolvedValue({ data: { success: true, data: {
+      job: { id: "job-live", status: "QUEUED", totalRows: 2, createdCount: 0, linkedCount: 0, processedCount: 0, failedCount: 0 },
+      rowResults: [],
+    } } });
+    mocks.cancelLeadImportJob.mockResolvedValue({ data: { data: { status: "CANCELLING", cancelled: 1 } } });
+    mocks.leadImportJob
+      .mockResolvedValueOnce({ data: { data: {
+        job: { id: "job-live", status: "RUNNING", totalRows: 2, createdCount: 0, linkedCount: 0, processedCount: 0, failedCount: 0 },
+        rowResults: [], processingRows: [0], progress: { processing: 1, queued: 1 },
+      } } })
+      .mockResolvedValueOnce({ data: { data: {
+        job: { id: "job-live", status: "CANCELLED", totalRows: 2, createdCount: 1, linkedCount: 0, processedCount: 1, failedCount: 0 },
+        rowResults: [{ index: 0, status: "success", id: "lead-a" }, { index: 1, status: "cancelled", error: "Cancelled before processing." }],
+        processingRows: [], progress: { processing: 0, queued: 0 }, summary: { total: 2, imported: 1, cancelled: 1, skipped: 0, failed: [] },
+      } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "First Name\nA\nB" } });
+    fireEvent.change(await screen.findByLabelText("Map First Name to CRM field"), { target: { value: "firstName" } });
+    fireEvent.click(await screen.findByLabelText("Run this Lead import as a durable background job. Requires the Lead import worker to be running."));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Insert" }));
+
+    await waitFor(() => expect(mocks.leadImportJob).toHaveBeenCalledOnce());
+    const cancel = screen.getByRole("button", { name: "Cancel Queued" });
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    await waitFor(() => expect(mocks.cancelLeadImportJob).toHaveBeenCalledWith("job-live"));
+    expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Cancellation requested" }));
+    const grid = screen.getByLabelText("CSV data preview rows");
+    await waitFor(() => {
+      expect(within(grid).getByText("Succeeded")).toBeInTheDocument();
+      expect(within(grid).getByText("Cancelled")).toBeInTheDocument();
+    }, { timeout: 5000 });
+  }, 10_000);
+
+  it("retries a rate-limited status check without marking saved rows as failed", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    mocks.importData.mockResolvedValue({ data: { success: true, data: { job: { id: "job-rate", status: "QUEUED", totalRows: 1 }, rowResults: [] } } });
+    mocks.leadImportJob
+      .mockRejectedValueOnce({ response: { status: 429, headers: { "retry-after": "0" } } })
+      .mockResolvedValueOnce({ data: { data: {
+        job: { id: "job-rate", status: "COMPLETED", totalRows: 1, processedCount: 1, createdCount: 1, failedCount: 0 },
+        rowResults: [{ index: 0, status: "success", id: "lead-1" }],
+        processingRows: [],
+        progress: { total: 1, processed: 1, succeeded: 1, failed: 0, skipped: 0, processing: 0, queued: 0 },
+        summary: { total: 1, imported: 1, skipped: 0, failed: [] },
+      } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "First Name\nA" } });
+    fireEvent.change(await screen.findByLabelText("Map First Name to CRM field"), { target: { value: "firstName" } });
+    fireEvent.click(await screen.findByLabelText("Run this Lead import as a durable background job. Requires the Lead import worker to be running."));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Insert" }));
+
+    expect(await screen.findByText(/Status checks are rate limited and will retry/)).toBeInTheDocument();
+    const grid = screen.getByLabelText("CSV data preview rows");
+    expect(within(grid).getByText("Queued")).toBeInTheDocument();
+    expect(within(grid).queryByText("Failed")).not.toBeInTheDocument();
+    await waitFor(() => expect(within(grid).getByText("Succeeded")).toBeInTheDocument(), { timeout: 5000 });
+    expect(mocks.importData).toHaveBeenCalledOnce();
+    expect(mocks.leadImportJob).toHaveBeenCalledTimes(2);
+  }, 10_000);
+
+  it("continues checking beyond one hour and shows the final results", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    mocks.importData.mockResolvedValue({ data: { success: true, data: { job: { id: "job-long", status: "QUEUED", totalRows: 2 }, rowResults: [] } } });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    mocks.leadImportJob
+      .mockImplementationOnce(async () => {
+        now += 61 * 60 * 1000;
+        return { data: { data: {
+          job: { id: "job-long", status: "RUNNING", totalRows: 2, processedCount: 1, createdCount: 1, failedCount: 0 },
+          rowResults: [{ index: 0, status: "success", id: "lead-1" }],
+          processingRows: [1],
+          progress: { total: 2, processed: 1, succeeded: 1, failed: 0, skipped: 0, processing: 1, queued: 0 },
+        } } };
+      })
+      .mockRejectedValueOnce({ response: { status: 429, headers: { "retry-after": "0" } } })
+      .mockResolvedValueOnce({ data: { data: {
+        job: { id: "job-long", status: "COMPLETED", totalRows: 2, processedCount: 2, createdCount: 1, failedCount: 0, skippedCount: 1 },
+        rowResults: [{ index: 0, status: "success", id: "lead-1" }, { index: 1, status: "skipped", error: "Duplicate" }],
+        processingRows: [],
+        progress: { total: 2, processed: 2, succeeded: 1, failed: 0, skipped: 1, processing: 0, queued: 0 },
+        summary: { total: 2, imported: 1, skipped: 1, failed: [] },
+      } } });
+    try {
+      render(<DataOperationPage mode="import" />);
+      fireEvent.focus(await screen.findByLabelText("Object"));
+      fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+      fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "First Name\nA\nB" } });
+      fireEvent.change(await screen.findByLabelText("Map First Name to CRM field"), { target: { value: "firstName" } });
+      fireEvent.click(await screen.findByLabelText("Run this Lead import as a durable background job. Requires the Lead import worker to be running."));
+      fireEvent.click(await screen.findByRole("button", { name: "Run Insert" }));
+
+      const grid = screen.getByLabelText("CSV data preview rows");
+      await waitFor(() => {
+        expect(within(grid).getByText("Succeeded")).toBeInTheDocument();
+        expect(within(grid).getByText("Skipped")).toBeInTheDocument();
+      }, { timeout: 8000 });
+      expect(mocks.leadImportJob).toHaveBeenCalledTimes(3);
+      expect(screen.getByText(/1 of 2 rows imported, 1 duplicate skipped, 0 failed/)).toBeInTheDocument();
+    } finally {
+      clock.mockRestore();
+    }
+  }, 12_000);
+
+  it("retries a rate-limited Lead submission with the same rows instead of failing them", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    mocks.importData
+      .mockRejectedValueOnce({ response: { status: 429, headers: { "retry-after": "0" } } })
+      .mockResolvedValueOnce({ data: { success: true, data: { job: { id: "job-submitted", status: "QUEUED", totalRows: 1 }, rowResults: [] } } });
+    mocks.leadImportJob.mockResolvedValueOnce({ data: { data: {
+      job: { id: "job-submitted", status: "COMPLETED", totalRows: 1, processedCount: 1, createdCount: 1, failedCount: 0 },
+      rowResults: [{ index: 0, status: "success", id: "lead-1" }],
+      processingRows: [],
+      progress: { total: 1, processed: 1, succeeded: 1, failed: 0, skipped: 0, processing: 0, queued: 0 },
+      summary: { total: 1, imported: 1, skipped: 0, failed: [] },
+    } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "First Name\nA" } });
+    fireEvent.change(await screen.findByLabelText("Map First Name to CRM field"), { target: { value: "firstName" } });
+    fireEvent.click(await screen.findByLabelText("Run this Lead import as a durable background job. Requires the Lead import worker to be running."));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Insert" }));
+
+    expect(await screen.findByText(/This import will retry automatically/)).toBeInTheDocument();
+    const grid = screen.getByLabelText("CSV data preview rows");
+    expect(within(grid).getByText("Queued")).toBeInTheDocument();
+    expect(within(grid).queryByText("Failed")).not.toBeInTheDocument();
+    await waitFor(() => expect(within(grid).getByText("Succeeded")).toBeInTheDocument(), { timeout: 5000 });
+    expect(mocks.importData).toHaveBeenCalledTimes(2);
+    expect(mocks.importData.mock.calls[1]).toEqual(mocks.importData.mock.calls[0]);
+    expect(mocks.leadImportJob).toHaveBeenCalledOnce();
+  }, 10_000);
+
+  it("does not mark saved job rows failed when a status check cannot be resumed", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    mocks.importData.mockResolvedValue({ data: { success: true, data: { job: { id: "job-saved", status: "QUEUED", totalRows: 1 }, rowResults: [] } } });
+    mocks.leadImportJob.mockRejectedValueOnce({ response: { status: 403, data: { message: "Access denied" } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "First Name\nA" } });
+    fireEvent.change(await screen.findByLabelText("Map First Name to CRM field"), { target: { value: "firstName" } });
+    fireEvent.click(await screen.findByLabelText("Run this Lead import as a durable background job. Requires the Lead import worker to be running."));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Insert" }));
+
+    expect(await screen.findByText(/Job job-saved was saved and may still be running/)).toBeInTheDocument();
+    const grid = screen.getByLabelText("CSV data preview rows");
+    expect(within(grid).getByText("Queued")).toBeInTheDocument();
+    expect(within(grid).queryByText("Failed")).not.toBeInTheDocument();
+  });
+
+  it("explains when a queued Lead import is waiting behind another active import", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    mocks.importData.mockResolvedValue({
+      data: { success: true, data: { job: { id: "job-queued", status: "QUEUED", totalRows: 1, batchSize: 200, threads: 2, processedCount: 0, createdCount: 0, failedCount: 0 }, rowResults: [] } },
+    });
+    mocks.leadImportJob
+      .mockResolvedValueOnce({
+        data: {
+          data: {
+            job: { id: "job-queued", status: "QUEUED", totalRows: 1, batchSize: 200, threads: 2, processedCount: 0, createdCount: 0, failedCount: 0 },
+            rowResults: [],
+            processingRows: [],
+            hasActiveWorkerBatch: true,
+            progress: { total: 1, processed: 0, succeeded: 0, failed: 0, skipped: 0, processing: 0, queued: 1 },
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          data: {
+            job: { id: "job-queued", status: "RUNNING", totalRows: 1, batchSize: 200, threads: 2, processedCount: 0, createdCount: 0, failedCount: 0 },
+            rowResults: [],
+            processingRows: [0],
+            progress: { total: 1, processed: 0, succeeded: 0, failed: 0, skipped: 0, processing: 1, queued: 0 },
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          data: {
+            job: { id: "job-queued", status: "COMPLETED", totalRows: 1, batchSize: 200, threads: 2, processedCount: 1, createdCount: 1, failedCount: 0 },
+            rowResults: [{ index: 0, status: "success", id: "lead-1" }],
+            processingRows: [],
+            progress: { total: 1, processed: 1, succeeded: 1, failed: 0, skipped: 0, processing: 0, queued: 0 },
+            summary: { total: 1, imported: 1, skipped: 0, failed: [] },
+          },
+        },
+      });
+
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "First Name\nQueued" } });
+    fireEvent.change(await screen.findByLabelText("Map First Name to CRM field"), { target: { value: "firstName" } });
+    fireEvent.click(await screen.findByLabelText("Run this Lead import as a durable background job. Requires the Lead import worker to be running."));
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+
+    expect(await screen.findByText(/worker is active on another Lead import/i)).toBeInTheDocument();
+    await waitFor(() => expect(mocks.leadImportJob).toHaveBeenCalledTimes(2), { timeout: 5000 });
+    await waitFor(() => expect(screen.queryByText(/worker is active on another Lead import/i)).not.toBeInTheDocument());
+    await waitFor(() => expect(mocks.leadImportJob).toHaveBeenCalledTimes(3), { timeout: 5000 });
+  }, 10_000);
+
+  it("reuses stable Lead row keys when retrying a failed client batch", async () => {
+    mocks.list.mockResolvedValue({ data: { data: [{ name: "Lead", label: "Lead", objectType: "standard" }] } });
+    mocks.fields.mockResolvedValue({ data: { data: [{ name: "firstName", label: "First Name" }] } });
+    mocks.importData
+      .mockRejectedValueOnce(new Error("Connection reset"))
+      .mockResolvedValueOnce({ data: { success: true, data: { count: 1, rowResults: [{ index: 0, status: "success" }] } } });
+    render(<DataOperationPage mode="import" />);
+    fireEvent.focus(await screen.findByLabelText("Object"));
+    fireEvent.click(await screen.findByRole("button", { name: /Lead/ }));
+    fireEvent.change(screen.getByLabelText("Paste CSV data"), { target: { value: "First Name\nRetry" } });
+    fireEvent.change(await screen.findByLabelText("Map First Name to CRM field"), { target: { value: "firstName" } });
+    const run = await screen.findByRole("button", { name: "Run Insert" });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+
+    const retry = await screen.findByRole("button", { name: "Retry Failed" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    const originalRowKeys = mocks.importData.mock.calls[0][6];
+    expect(originalRowKeys).toHaveLength(1);
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(mocks.importData).toHaveBeenCalledTimes(2));
+    expect(mocks.importData.mock.calls[1][6]).toEqual(originalRowKeys);
   });
 
   it("allows User email during insert without exposing unsupported system fields", async () => {
@@ -276,6 +682,7 @@ describe("Data import batch settings", () => {
 
     const batch = screen.getByLabelText("Batch size");
     const threads = screen.getByLabelText("Threads");
+    expect(threads).toHaveValue(2);
     fireEvent.change(batch, { target: { value: "" } });
     expect(batch).toHaveValue(null);
     expect(run).toBeDisabled();
@@ -284,8 +691,8 @@ describe("Data import batch settings", () => {
     fireEvent.change(threads, { target: { value: "" } });
     expect(threads).toHaveValue(null);
     expect(run).toBeDisabled();
-    fireEvent.change(threads, { target: { value: "11" } });
-    expect(screen.getByText("Enter a whole number from 1 to 10.")).toBeInTheDocument();
+    fireEvent.change(threads, { target: { value: "5" } });
+    expect(screen.getByText("Enter a whole number from 1 to 4.")).toBeInTheDocument();
     expect(run).toBeDisabled();
     fireEvent.change(threads, { target: { value: "1" } });
     expect(run).toBeEnabled();

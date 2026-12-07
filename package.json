@@ -7,9 +7,11 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "concurrently \"npm run dev:web\" \"npm run dev:api\" \"npm run dev:ai\" \"npm run dev:cp-portal\"",
+    "dev": "concurrently \"npm run dev:web\" \"npm run dev:api\" \"npm run dev:lead-import-worker\" \"npm run dev:ai\" \"npm run dev:cp-portal\"",
+    "dev:all": "concurrently \"npm run dev:web\" \"npm run dev:api\" \"npm run dev:lead-import-worker\"",
     "dev:web": "cd apps/web && ../../node_modules/.bin/next dev",
     "dev:api": "cd apps/api && ../../node_modules/.bin/tsx watch src/index.ts",
+    "dev:lead-import-worker": "cd apps/api && ../../node_modules/.bin/tsx src/workers/leadImportWorker.ts",
     "dev:ai": "cd apps/ai && python3 -m uvicorn main:app --reload --port 8001",
     "dev:cp-portal": "cd apps/portal && BACKEND_URL=http://127.0.0.1:3001 ../../node_modules/.bin/next dev --port 3002",
     "build": "npm run build --workspaces --if-present",

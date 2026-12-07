@@ -12,6 +12,7 @@ interface AssignedLayoutDetailProps {
   editing?: boolean;
   customFieldsOnly?: boolean;
   onFieldChange?: (fieldName: string, value: unknown) => void;
+  prepareFields?: (fields: FieldDefinition[]) => FieldDefinition[];
   lookupSearchFn?: (fieldName: string, query: string) => Promise<{ id: string; label: string }[]>;
 }
 
@@ -22,6 +23,7 @@ export function AssignedLayoutDetail({
   editing = false,
   customFieldsOnly = false,
   onFieldChange,
+  prepareFields,
   lookupSearchFn,
 }: AssignedLayoutDetailProps) {
   const [metadata, setMetadata] = React.useState<{
@@ -50,7 +52,7 @@ export function AssignedLayoutDetail({
   return (
     <div className={className}>
       <PageLayoutSections
-        fields={metadata?.fields || []}
+        fields={prepareFields ? prepareFields(metadata?.fields || []) : metadata?.fields || []}
         layout={metadata?.assignedLayout || undefined}
         record={data}
         editing={editing}

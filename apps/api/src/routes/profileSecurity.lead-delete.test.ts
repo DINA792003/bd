@@ -9,6 +9,10 @@ const state = vi.hoisted(() => ({
   objectPermissions: vi.fn(),
   deleteObjectPermissions: vi.fn(),
   createObjectPermissions: vi.fn(),
+  findFieldPermissions: vi.fn(),
+  countFields: vi.fn(),
+  deleteFieldPermissions: vi.fn(),
+  createFieldPermissions: vi.fn(),
   invalidate: vi.fn(),
 }));
 
@@ -21,7 +25,12 @@ vi.mock('@dct-crm/db', () => {
       deleteMany: state.deleteObjectPermissions,
       createMany: state.createObjectPermissions,
     },
-    profileFieldPermission: { findMany: vi.fn().mockResolvedValue([]) },
+    profileFieldPermission: {
+      findMany: state.findFieldPermissions,
+      deleteMany: state.deleteFieldPermissions,
+      createMany: state.createFieldPermissions,
+    },
+    fieldDefinition: { count: state.countFields },
     userProfilePermission: { findMany: vi.fn().mockResolvedValue([]) },
     newPermissionSet: { findMany: vi.fn().mockResolvedValue([]) },
     profilePermissionSetAssignment: { findMany: vi.fn().mockResolvedValue([]) },
@@ -72,6 +81,48 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.findObjects.mockResolvedValue([{ id: 'lead-1', name: 'Lead', isAvailableInNavigation: false }]);
   state.objectPermissions.mockResolvedValue([leadPermission]);
+  state.findFieldPermissions.mockResolvedValue([]);
+  state.countFields.mockResolvedValue(1);
+  state.deleteFieldPermissions.mockResolvedValue({ count: 1 });
+  state.createFieldPermissions.mockResolvedValue({ count: 1 });
+});
+
+describe('Profile field security', () => {
+  it('loads only active fields belonging to the profile tenant', async () => {
+    const response = await request('GET');
+
+    expect(response.status).toBe(200);
+    expect(state.findFieldPermissions).toHaveBeenCalledWith({
+      where: { profileId: 'profile-1', tenantId: 'tenant-1', field: { tenantId: 'tenant-1', isActive: true } },
+    });
+  });
+
+  it('replaces active field permissions while preserving inactive ones', async () => {
+    const permission = { fieldId: 'active-field', canRead: true, canEdit: false };
+    const response = await request('PUT', { fieldPermissions: [permission] });
+
+    expect(response.status).toBe(200);
+    expect(state.countFields).toHaveBeenCalledWith({
+      where: { id: { in: ['active-field'] }, tenantId: 'tenant-1', isActive: true },
+    });
+    expect(state.deleteFieldPermissions).toHaveBeenCalledWith({
+      where: { profileId: 'profile-1', tenantId: 'tenant-1', field: { tenantId: 'tenant-1', isActive: true } },
+    });
+    expect(state.createFieldPermissions).toHaveBeenCalledWith({
+      data: [{ ...permission, profileId: 'profile-1', tenantId: 'tenant-1' }],
+    });
+  });
+
+  it('rejects new inactive or other-tenant field permissions', async () => {
+    state.countFields.mockResolvedValue(0);
+    const response = await request('PUT', {
+      fieldPermissions: [{ fieldId: 'invalid-field', canRead: true, canEdit: true }],
+    });
+
+    expect(response.status).toBe(400);
+    expect(state.deleteFieldPermissions).not.toHaveBeenCalled();
+    expect(state.createFieldPermissions).not.toHaveBeenCalled();
+  });
 });
 
 afterEach(async () => {

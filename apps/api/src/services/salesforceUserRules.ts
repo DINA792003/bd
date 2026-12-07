@@ -9,7 +9,7 @@ type Db = Prisma.TransactionClient;
  * Salesforce User automation reproduced in the CRM (approved 2026-12-02).
  *
  * 1. Shift-end availability: five scheduled Flows switch User.Availability__c off daily. In the CRM availability
- *    lives on the round-robin queue member (RRQueueMember.isAvailable) and the Salesforce shift is stored on the
+ *    is stored on the user and copied to round-robin members; the Salesforce shift is stored on the
  *    member as shiftTime (Salesforce User.Shift_Time__c values). Times are the Flows' CronTrigger times
  *    (0 0 15 / 0 0 18 / 0 30 18 / 0 45 23 / 0 0 20) in the tenant timezone.
  * 2. Files allotted: Flow Active_Booking_Count_for_CRM_User keeps User.Files_Allotted_to_CRM__c = number of the
@@ -57,8 +57,7 @@ export function dueShiftOffSchedules(now: Date, timeZone: string): Array<ShiftOf
 
 /**
  * Salesforce keeps Availability__c on the User: one switch for every round-robin queue the user is in
- * (RoundRobinHandler.cls:244 filters user__r.Availability__c). The CRM stores it on each RRQueueMember, so a change is
- * copied to all memberships of the same user (approved round-robin item 3). Returns the memberships changed.
+ * (RoundRobinHandler.cls:244 filters user__r.Availability__c). A change is copied to all memberships of the user.
  */
 export async function setUserRRAvailabilityInTransaction(
   tx: Prisma.TransactionClient,
@@ -70,6 +69,10 @@ export async function setUserRRAvailabilityInTransaction(
     history?: { userId: string; userName: string };
   },
 ): Promise<Array<{ id: string; rrQueueId?: string; name?: string }>> {
+  await tx.user.update({
+    where: { id: params.userId, tenantId: params.tenantId },
+    data: { workMode: params.isAvailable },
+  });
   const members = await tx.rRQueueMember.findMany({
     where: {
       tenantId: params.tenantId,

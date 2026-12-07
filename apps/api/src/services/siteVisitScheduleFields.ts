@@ -5,6 +5,9 @@ import {
   PROSPECT_PROPERTY_TYPE_OPTIONS,
   SITE_VISIT_RATING_OPTIONS,
   SITE_VISIT_TRANSPORT_OPTIONS,
+  ensureAllFields,
+  isVersion2Layout,
+  parseLayoutDocument,
 } from '@dct-crm/shared';
 
 const picklist = (values: readonly string[]) => values.map((label) => ({ label, value: label }));
@@ -121,8 +124,18 @@ export async function ensureSiteVisitScheduleFields(
   });
   const scheduleFieldNames = scheduleFieldDefinitions.map((field) => field.name);
   if (layout) {
-    const sections = Array.isArray(layout.sections)
-      ? layout.sections as Array<{ name?: string; fields?: string[] }>
+    const raw = typeof layout.sections === 'string' ? JSON.parse(layout.sections) : layout.sections;
+    if (isVersion2Layout(raw)) {
+      const current = parseLayoutDocument(raw, 'Site Visit');
+      const next = ensureAllFields(current, scheduleFieldDefinitions.map((field) => ({
+        name: field.name,
+        label: field.label,
+      })), 'SiteVisit');
+      await tx.pageLayout.update({ where: { id: layout.id }, data: { sections: JSON.stringify(next) } });
+      return;
+    }
+    const sections = Array.isArray(raw)
+      ? raw as Array<{ name?: string; fields?: string[] }>
       : [];
     const section = sections.find((item) => item.name === 'Site Visit Schedule Details');
     if (section) {

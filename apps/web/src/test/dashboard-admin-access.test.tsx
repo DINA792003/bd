@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   pathname: "/admin/object-manager/lead",
   hasObjectPermission: true,
   hasReportPermission: true,
+  reviewPermission: "",
   isSuperAdmin: false,
   router: { replace: vi.fn() },
 }));
@@ -26,7 +27,8 @@ vi.mock("@/contexts/auth-context", () => ({
     hasFullAccess: false,
     hasEffectivePermission: (permission: string) =>
       (permission === "PROFILE_PERMISSION_MANAGE" && state.hasObjectPermission) ||
-      (["REPORT_VIEW", "REPORT_CREATE"].includes(permission) && state.hasReportPermission),
+      (["REPORT_VIEW", "REPORT_CREATE"].includes(permission) && state.hasReportPermission) ||
+      permission === state.reviewPermission,
     user: {},
     stopImpersonating: vi.fn(),
   }),
@@ -48,6 +50,7 @@ describe("dashboard admin route access", () => {
     state.pathname = "/admin/object-manager/lead";
     state.hasObjectPermission = true;
     state.hasReportPermission = true;
+    state.reviewPermission = "";
     state.isSuperAdmin = false;
     state.router.replace.mockClear();
   });
@@ -159,5 +162,22 @@ describe("dashboard admin route access", () => {
 
     expect(screen.getByText("Dashboard manager")).toBeInTheDocument();
     expect(state.router.replace).not.toHaveBeenCalledWith("/home");
+  });
+
+  it.each([
+    ["/mis-approvals", "MIS", "MIS_APPROVAL_REVIEW"],
+    ["/finance-approvals", "Finance", "FINANCE_APPROVAL_REVIEW"],
+  ])("allows %s with approval review permission", (path, _objectName, permission) => {
+    state.pathname = path;
+    state.reviewPermission = permission;
+    render(<DashboardLayout><div>Workspace</div></DashboardLayout>);
+    expect(screen.getByText("Workspace")).toBeInTheDocument();
+  });
+
+  it.each(["/mis-approvals", "/finance-approvals"])("blocks %s without object or review permission", (path) => {
+    state.pathname = path;
+    render(<DashboardLayout><div>Workspace</div></DashboardLayout>);
+    expect(screen.queryByText("Workspace")).not.toBeInTheDocument();
+    expect(state.router.replace).toHaveBeenCalledWith("/home");
   });
 });

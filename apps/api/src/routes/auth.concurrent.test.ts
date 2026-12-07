@@ -15,6 +15,7 @@ type SessionRow = {
   id: string;
   userId: string;
   tenantId: string;
+  createdAt: Date;
   endedAt: Date | null;
   endReason: string | null;
   isImpersonation: boolean;
@@ -118,10 +119,14 @@ vi.mock('../services/userPresence', () => ({
     refreshTokenSecret: string;
     refreshTokenExpiresAt: Date;
   }) => {
+    if (state.sessions.has(hashSecret(sessionSecret))) {
+      throw Object.assign(new Error('duplicate session'), { code: 'P2002' });
+    }
     const row = {
       id: randomBytes(16).toString('hex'),
       userId,
       tenantId,
+      createdAt: new Date(),
       endedAt: null,
       endReason: null,
       isImpersonation: false,
@@ -190,9 +195,11 @@ function tokenForUser(userId: string, email: string, tenantId: string, sessionSe
 }
 
 function cookiePair(response: Response) {
-  const setCookie = response.headers.get('set-cookie');
-  if (!setCookie) throw new Error('Expected refresh cookie');
-  return setCookie.split(';', 1)[0];
+  const headers = response.headers as Headers & { getSetCookie?: () => string[] };
+  const cookies = headers.getSetCookie?.() || [response.headers.get('set-cookie')].filter((value): value is string => Boolean(value));
+  const pairs = cookies.map((cookie) => cookie.split(';', 1)[0]);
+  if (!pairs.length) throw new Error('Expected session cookies');
+  return pairs.join('; ');
 }
 
 beforeEach(() => {
@@ -216,6 +223,7 @@ describe('concurrent independent authentication sessions', () => {
       email: 'database-recovery-user@example.test',
       tenantId: 'database-recovery-tenant',
       password: 'recovery-password',
+      browserSessionSecret: randomBytes(32).toString('base64url'),
     };
     state.users.set(user.id, {
       ...user,
@@ -230,7 +238,10 @@ describe('concurrent independent authentication sessions', () => {
     state.loginDatabaseError = 'P2024';
     const unavailable = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `crm_browser_session=${user.browserSessionSecret}`,
+      },
       body: JSON.stringify({ email: user.email, password: user.password }),
     });
     expect(unavailable.status).toBe(503);
@@ -242,7 +253,10 @@ describe('concurrent independent authentication sessions', () => {
     state.loginDatabaseError = null;
     const recovered = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `crm_browser_session=${user.browserSessionSecret}`,
+      },
       body: JSON.stringify({ email: user.email, password: user.password }),
     });
     expect(recovered.status).toBe(200);
@@ -273,7 +287,10 @@ describe('concurrent independent authentication sessions', () => {
     const logins = await Promise.all(users.map(async (user) => {
       const response = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `crm_browser_session=${randomBytes(32).toString('base64url')}`,
+        },
         body: JSON.stringify({ email: user.email, password: user.password }),
       });
       const body = await response.json() as { data: { token: string } };
@@ -307,7 +324,9 @@ describe('concurrent independent authentication sessions', () => {
       return { ...session, token: body.data.token, cookie: cookiePair(response) };
     }));
 
-    expect(new Set(refreshedSessions.map(({ cookie }) => cookie.split('=', 1)[0])).size).toBe(userCount);
+    expect(new Set(refreshedSessions.map(({ cookie }) =>
+      cookie.split('; ').find((part) => part.startsWith('crm_refresh_'))?.split('=', 1)[0],
+    )).size).toBe(userCount);
     const postRefreshRequests = await Promise.all(refreshedSessions.map(async (session) => {
       const response = await fetch(`${baseUrl}/api/private/one`, {
         headers: { Authorization: `Bearer ${session.token}` },
@@ -328,7 +347,7 @@ describe('concurrent independent authentication sessions', () => {
     for (const [index, response] of logouts.entries()) {
       expect(response.status).toBe(200);
       expect(response.headers.get('set-cookie')).toContain(
-        `${refreshedSessions[index].cookie.split('=', 1)[0]}=`,
+        'crm_browser_session=',
       );
       expect(response.headers.get('set-cookie')).toMatch(/expires=.*1970/i);
     }
@@ -340,4 +359,159 @@ describe('concurrent independent authentication sessions', () => {
     ));
     expect(afterLogout.every((response) => response.status === 401)).toBe(true);
   }, 30000);
+
+  it('restores one browser profile across tabs and rejects a different user until logout', async () => {
+    const port = listen(createApp());
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const browserSessionSecret = randomBytes(32).toString('base64url');
+    for (const id of ['profile-user-a', 'profile-user-b']) {
+      state.users.set(id, {
+        id,
+        email: `${id}@example.test`,
+        tenantId: 'profile-tenant',
+        isActive: true,
+        isSuperAdmin: false,
+        passwordHash: `hash:${id}-password`,
+        tenant: { isActive: true, companyStartDate: null, companyExpiryDate: null },
+        profile: null,
+        roles: [],
+      });
+    }
+
+    const loginA = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `crm_browser_session=${browserSessionSecret}`,
+      },
+      body: JSON.stringify({ email: 'profile-user-a@example.test', password: 'profile-user-a-password' }),
+    });
+    expect(loginA.status).toBe(200);
+    const loginBody = await loginA.json() as { data: { token: string } };
+    const cookies = cookiePair(loginA);
+    expect(state.sessions.size).toBe(1);
+
+    const differentUserLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookies,
+      },
+      body: JSON.stringify({ email: 'profile-user-b@example.test', password: 'profile-user-b-password' }),
+    });
+    expect(differentUserLogin.status).toBe(409);
+    expect(state.sessions.size).toBe(1);
+
+    const newTabBootstrap = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookies,
+        Origin: `http://127.0.0.1:${port}`,
+      },
+    });
+    expect(newTabBootstrap.status).toBe(200);
+    const bootstrapBody = await newTabBootstrap.json() as { data: { token: string } };
+    const protectedRequest = await fetch(`${baseUrl}/api/private/one`, {
+      headers: {
+        Authorization: `Bearer ${bootstrapBody.data.token}`,
+        Cookie: cookies,
+        'x-session-auth': 'required',
+      },
+    });
+    expect(protectedRequest.status).toBe(200);
+    expect(await protectedRequest.json()).toEqual({ userId: 'profile-user-a' });
+
+    await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${loginBody.data.token}`, Cookie: cookies },
+    });
+    const rejectedAfterLogout = await fetch(`${baseUrl}/api/private/one`, {
+      headers: {
+        Authorization: `Bearer ${bootstrapBody.data.token}`,
+        Cookie: cookies,
+        'x-session-auth': 'required',
+      },
+    });
+    expect(rejectedAfterLogout.status).toBe(401);
+  });
+
+  it('revokes the active profile session on same-origin logout without an access token', async () => {
+    const port = listen(createApp());
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const browserSessionSecret = randomBytes(32).toString('base64url');
+    state.users.set('cookie-only-logout-user', {
+      id: 'cookie-only-logout-user',
+      email: 'cookie-only-logout@example.test',
+      tenantId: 'cookie-only-logout-tenant',
+      isActive: true,
+      isSuperAdmin: false,
+      passwordHash: 'hash:logout-password',
+      tenant: { isActive: true, companyStartDate: null, companyExpiryDate: null },
+      profile: null,
+      roles: [],
+    });
+
+    const login = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `crm_browser_session=${browserSessionSecret}`,
+      },
+      body: JSON.stringify({ email: 'cookie-only-logout@example.test', password: 'logout-password' }),
+    });
+    expect(login.status).toBe(200);
+    const loginBody = await login.json() as { data: { token: string } };
+    const cookies = cookiePair(login);
+
+    const logout = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookies,
+        Origin: baseUrl,
+      },
+    });
+    expect(logout.status).toBe(200);
+
+    const rejected = await fetch(`${baseUrl}/api/private/one`, {
+      headers: {
+        Authorization: `Bearer ${loginBody.data.token}`,
+        Cookie: cookies,
+        'x-session-auth': 'required',
+      },
+    });
+    expect(rejected.status).toBe(401);
+  });
+
+  it('serializes simultaneous logins for different users in the same browser profile', async () => {
+    const port = listen(createApp());
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const browserSessionSecret = randomBytes(32).toString('base64url');
+    for (const id of ['race-user-a', 'race-user-b']) {
+      state.users.set(id, {
+        id,
+        email: `${id}@example.test`,
+        tenantId: 'race-tenant',
+        isActive: true,
+        isSuperAdmin: false,
+        passwordHash: `hash:${id}-password`,
+        tenant: { isActive: true, companyStartDate: null, companyExpiryDate: null },
+        profile: null,
+        roles: [],
+      });
+    }
+
+    const responses = await Promise.all(['race-user-a', 'race-user-b'].map((id) =>
+      fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `crm_browser_session=${browserSessionSecret}`,
+        },
+        body: JSON.stringify({ email: `${id}@example.test`, password: `${id}-password` }),
+      }),
+    ));
+
+    expect(responses.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(state.sessions.size).toBe(1);
+  });
 });

@@ -24,3 +24,13 @@ export function createReportCsv(result: ReportExportResult): string {
   const lines = rows.map((row) => columns.map((column) => escapeCsvValue(row[column])).join(','));
   return [header, ...lines].join('\r\n');
 }
+
+/** CSV header line for a streamed export. */
+export function createReportCsvHeader(columns: string[]): string {
+  return columns.map(escapeCsvValue).join(',');
+}
+
+/** CSV lines (without header) for one chunk of a streamed export. */
+export function createReportCsvLines(columns: string[], rows: Record<string, unknown>[]): string {
+  return rows.map((row) => columns.map((column) => escapeCsvValue(row[column])).join(',')).join('\r\n');
+}

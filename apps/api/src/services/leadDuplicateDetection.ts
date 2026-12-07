@@ -283,44 +283,90 @@ export async function findLeadDuplicates(
         select: { name: true },
       })
     : [];
-  const phoneValues = phoneDigits.length ? Prisma.join(phoneDigits) : Prisma.sql`NULL`;
-  const emailValues = emailAddresses.length ? Prisma.join(emailAddresses) : Prisma.sql`NULL`;
-  const leadPhoneFields = ['phone', 'mobile', 'secondaryPhone', 'tertiaryPhone'].map(
-    (field) => Prisma.sql`regexp_replace(coalesce(l.${Prisma.raw(`"${field}"`)}, ''), '[^0-9]', '', 'g') IN (${phoneValues})`,
-  );
-  leadPhoneFields.push(...phoneDefinitions.map(({ name }) =>
-    Prisma.sql`regexp_replace(coalesce(l."customFields" ->> ${name}, ''), '[^0-9]', '', 'g') IN (${phoneValues})`,
-  ));
-  const enquiryPhoneFields = ['phone', 'secondaryPhone', 'tertiaryPhone'].map(
-    (field) => Prisma.sql`regexp_replace(coalesce(e.${Prisma.raw(`"${field}"`)}, ''), '[^0-9]', '', 'g') IN (${phoneValues})`,
-  );
-  const leadEmailFields = ['email', 'secondaryEmail', 'tertiaryEmail', 'alternateEmail'].map(
-    (field) => Prisma.sql`lower(btrim(coalesce(l.${Prisma.raw(`"${field}"`)}, ''))) IN (${emailValues})`,
-  );
-  const enquiryEmailFields = ['email', 'secondaryEmail', 'tertiaryEmail'].map(
-    (field) => Prisma.sql`lower(btrim(coalesce(e.${Prisma.raw(`"${field}"`)}, ''))) IN (${emailValues})`,
-  );
-  const clauses: Prisma.Sql[] = [];
+  const candidates: Prisma.Sql[] = [];
   if (phoneDigits.length) {
-    clauses.push(Prisma.sql`(${Prisma.join(leadPhoneFields, ' OR ')})`);
-    clauses.push(Prisma.sql`EXISTS (
-      SELECT 1 FROM "Enquiry" e
-      WHERE e."tenantId" = l."tenantId" AND e."leadId" = l."id"
-        AND (${Prisma.join(enquiryPhoneFields, ' OR ')})
-    )`);
+    candidates.push(Prisma.sql`
+      SELECT l."id" FROM "Lead" l CROSS JOIN contacts
+      WHERE l."tenantId" = ${tenantId}
+        AND "crm_import_phone_digits"(l."phone", l."mobile", l."secondaryPhone", l."tertiaryPhone") && contacts.phones
+    `);
+    if (phoneDefinitions.length) {
+      const customPhoneFields = phoneDefinitions.map(({ name }) =>
+        Prisma.sql`regexp_replace(coalesce(l."customFields" ->> ${name}, ''), '[^0-9]', '', 'g') = ANY(contacts.phones)`,
+      );
+      candidates.push(Prisma.sql`
+        SELECT l."id" FROM "Lead" l CROSS JOIN contacts
+        WHERE l."tenantId" = ${tenantId}
+          AND "crm_import_custom_phone_digits"(l."customFields") && contacts.phones
+          AND (${Prisma.join(customPhoneFields, ' OR ')})
+      `);
+    }
+    candidates.push(Prisma.sql`
+      SELECT l."id" FROM "Enquiry" e CROSS JOIN contacts
+      JOIN "Lead" l ON l."id" = e."leadId" AND l."tenantId" = e."tenantId"
+      WHERE e."tenantId" = ${tenantId}
+        AND "crm_import_phone_digits"(e."phone", e."secondaryPhone", e."tertiaryPhone") && contacts.phones
+    `);
   }
   if (emailAddresses.length) {
-    clauses.push(Prisma.sql`(${Prisma.join(leadEmailFields, ' OR ')})`);
-    clauses.push(Prisma.sql`EXISTS (
-      SELECT 1 FROM "Enquiry" e
-      WHERE e."tenantId" = l."tenantId" AND e."leadId" = l."id"
-        AND (${Prisma.join(enquiryEmailFields, ' OR ')})
-    )`);
+    candidates.push(Prisma.sql`
+      SELECT l."id" FROM "Lead" l CROSS JOIN contacts
+      WHERE l."tenantId" = ${tenantId}
+        AND "crm_import_email_values"(l."email", l."secondaryEmail", l."tertiaryEmail", l."alternateEmail") && contacts.emails
+    `);
+    candidates.push(Prisma.sql`
+      SELECT l."id" FROM "Enquiry" e CROSS JOIN contacts
+      JOIN "Lead" l ON l."id" = e."leadId" AND l."tenantId" = e."tenantId"
+      WHERE e."tenantId" = ${tenantId}
+        AND "crm_import_email_values"(e."email", e."secondaryEmail", e."tertiaryEmail") && contacts.emails
+    `);
   }
-  const candidateRows = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-    SELECT l."id" FROM "Lead" l
-    WHERE l."tenantId" = ${tenantId} AND (${Prisma.join(clauses, ' OR ')})
-  `);
+  let candidateQuery: Prisma.Sql;
+  if (process.env.LEAD_IMPORT_INDEXED_DUPLICATE_SEARCH === '1') {
+    candidateQuery = Prisma.sql`
+      WITH contacts AS (SELECT ${phoneDigits}::text[] AS phones, ${emailAddresses}::text[] AS emails)
+      ${Prisma.join(candidates, ' UNION ')}
+    `;
+  } else {
+    const leadPhoneFields = ['phone', 'mobile', 'secondaryPhone', 'tertiaryPhone'].map(
+      (field) => Prisma.sql`regexp_replace(coalesce(l.${Prisma.raw(`"${field}"`)}, ''), '[^0-9]', '', 'g') = ANY(contacts.phones)`,
+    );
+    leadPhoneFields.push(...phoneDefinitions.map(({ name }) =>
+      Prisma.sql`regexp_replace(coalesce(l."customFields" ->> ${name}, ''), '[^0-9]', '', 'g') = ANY(contacts.phones)`,
+    ));
+    const enquiryPhoneFields = ['phone', 'secondaryPhone', 'tertiaryPhone'].map(
+      (field) => Prisma.sql`regexp_replace(coalesce(e.${Prisma.raw(`"${field}"`)}, ''), '[^0-9]', '', 'g') = ANY(contacts.phones)`,
+    );
+    const leadEmailFields = ['email', 'secondaryEmail', 'tertiaryEmail', 'alternateEmail'].map(
+      (field) => Prisma.sql`lower(btrim(coalesce(l.${Prisma.raw(`"${field}"`)}, ''))) = ANY(contacts.emails)`,
+    );
+    const enquiryEmailFields = ['email', 'secondaryEmail', 'tertiaryEmail'].map(
+      (field) => Prisma.sql`lower(btrim(coalesce(e.${Prisma.raw(`"${field}"`)}, ''))) = ANY(contacts.emails)`,
+    );
+    const clauses: Prisma.Sql[] = [];
+    if (phoneDigits.length) {
+      clauses.push(Prisma.sql`(${Prisma.join(leadPhoneFields, ' OR ')})`);
+      clauses.push(Prisma.sql`EXISTS (
+        SELECT 1 FROM "Enquiry" e
+        WHERE e."tenantId" = l."tenantId" AND e."leadId" = l."id"
+          AND (${Prisma.join(enquiryPhoneFields, ' OR ')})
+      )`);
+    }
+    if (emailAddresses.length) {
+      clauses.push(Prisma.sql`(${Prisma.join(leadEmailFields, ' OR ')})`);
+      clauses.push(Prisma.sql`EXISTS (
+        SELECT 1 FROM "Enquiry" e
+        WHERE e."tenantId" = l."tenantId" AND e."leadId" = l."id"
+          AND (${Prisma.join(enquiryEmailFields, ' OR ')})
+      )`);
+    }
+    candidateQuery = Prisma.sql`
+      WITH contacts AS (SELECT ${phoneDigits}::text[] AS phones, ${emailAddresses}::text[] AS emails)
+      SELECT l."id" FROM "Lead" l CROSS JOIN contacts
+      WHERE l."tenantId" = ${tenantId} AND (${Prisma.join(clauses, ' OR ')})
+    `;
+  }
+  const candidateRows = await db.$queryRaw<Array<{ id: string }>>(candidateQuery);
   if (!candidateRows.length) return [];
 
   const leads = await db.lead.findMany({

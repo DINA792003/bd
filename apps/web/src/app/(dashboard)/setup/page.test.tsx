@@ -65,6 +65,18 @@ describe("SetupPage", () => {
     expect(screen.queryByRole("link", { name: /Object Manager/i })).not.toBeInTheDocument();
   });
 
+  it("shows API access only to super admins", () => {
+    const { rerender } = render(<SetupPage />);
+    expect(screen.queryByRole("link", { name: /API access/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Telephony/i })).toBeInTheDocument();
+    setupContext.isSuperAdmin = true;
+    rerender(<SetupPage />);
+    expect(screen.getByRole("link", { name: /API access/i })).toHaveAttribute(
+      "href",
+      "/setup/integrations/api-access",
+    );
+  });
+
   it("groups portal links under Custom Portal Details and omits duplicate and recycle-bin links", () => {
     render(<SetupPage />);
 

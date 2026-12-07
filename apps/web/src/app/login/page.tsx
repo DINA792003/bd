@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { setSessionToken } from '@/lib/api';
+import { authApi, broadcastAuthSessionEvent, setSessionToken, withBrowserLoginLock } from '@/lib/api';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -13,9 +13,26 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [sessionReady, setSessionReady] = useState(false);
 
   useEffect(() => {
     setSessionExpired(new URLSearchParams(window.location.search).get('reason') === 'session-expired');
+    let active = true;
+    void authApi.bootstrap().then((restored) => {
+      if (!active) return;
+      if (restored) {
+        window.location.replace('/home');
+      } else {
+        setSessionReady(true);
+      }
+    }).catch((bootstrapError) => {
+      if (!active) return;
+      setError(bootstrapError instanceof Error ? bootstrapError.message : 'Unable to restore the browser session');
+      setSessionReady(true);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -24,22 +41,33 @@ export default function LoginPage() {
     setError('');
 
     try {
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+      const response = await withBrowserLoginLock(async () => {
+        if (await authApi.bootstrap()) return null;
+        return fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
       });
+      if (!response) {
+        window.location.assign('/home');
+        return;
+      }
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || 'Login failed');
+        throw Object.assign(new Error(data.error || 'Login failed'), {
+          status: response.status,
+          code: data.code,
+        });
       }
 
       if (typeof data.data?.token !== 'string') {
         throw new Error('Login response did not include an authentication token');
       }
       setSessionToken(data.data.token);
+      broadcastAuthSessionEvent('session-changed');
       const returnTo = new URLSearchParams(window.location.search).get('returnTo');
       const destination = returnTo?.startsWith('/') && !returnTo.startsWith('//')
         ? new URL(returnTo, window.location.origin)
@@ -48,6 +76,16 @@ export default function LoginPage() {
         ? `${destination.pathname}${destination.search}${destination.hash}`
         : '/home');
     } catch (err: any) {
+      if (err?.status === 409 || err?.response?.status === 409) {
+        try {
+          if (await authApi.bootstrap()) {
+            window.location.assign('/home');
+            return;
+          }
+        } catch {
+          // Keep the original login conflict visible if the existing session cannot be restored.
+        }
+      }
       setError(err.message || 'Login failed');
     } finally {
       setLoading(false);
@@ -107,8 +145,8 @@ export default function LoginPage() {
                 required
               />
             </div>
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? 'Signing in...' : 'Sign In'}
+            <Button type="submit" className="w-full" disabled={loading || !sessionReady}>
+              {loading ? 'Signing in...' : sessionReady ? 'Sign in' : 'Checking session...'}
             </Button>
           </form>
           <div className="mt-4 text-center text-[13px] text-muted-foreground">

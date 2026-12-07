@@ -53,8 +53,20 @@ export interface LayoutFormSection {
   showOnEdit: boolean;
   showOnDetail: boolean;
   fields: string[];
+  items: LayoutFormItem[];
+  tabOrder: 'top-down' | 'left-right';
   readOnly: Record<string, boolean>;
   required: Record<string, boolean>;
+}
+
+export interface LayoutFormItem {
+  id: string;
+  type: 'field' | 'blank';
+  fieldApiName?: string;
+  column: LayoutColumn;
+  row: number;
+  readOnly: boolean;
+  required: boolean;
 }
 
 export const LAYOUT_STANDARD_BUTTONS = ['Edit', 'Delete', 'Change Owner', 'Clone', 'Convert'] as const;
@@ -139,20 +151,22 @@ function normalizeItem(raw: any, index: number): LayoutItem | null {
 }
 
 function normalizeSection(raw: any, index: number): LayoutSection {
+  const columns: LayoutColumn = raw?.columns === 1 ? 1 : 2;
   const items = Array.isArray(raw?.items)
     ? raw.items.map(normalizeItem).filter((item: LayoutItem | null): item is LayoutItem => !!item)
+      .map((item: LayoutItem) => columns === 1 ? { ...item, column: 1 as const } : item)
     : [];
-  return reflowSection({
+  return {
     id: typeof raw?.id === 'string' && raw.id ? raw.id : newLayoutId('sec'),
     title: typeof raw?.title === 'string' && raw.title.trim() ? raw.title.trim() : `Section ${index + 1}`,
-    columns: raw?.columns === 1 ? 1 : 2,
+    columns,
     order: Number.isInteger(raw?.order) ? raw.order : index,
     showOnEdit: raw?.showOnEdit !== false,
     showOnDetail: raw?.showOnDetail !== false,
     collapsed: raw?.collapsed === true,
     tabOrder: raw?.tabOrder === 'top-down' ? 'top-down' : 'left-right',
     items,
-  });
+  };
 }
 
 export function isVersion2Layout(raw: unknown): raw is LayoutDocument {
@@ -299,6 +313,51 @@ export function ensureRequiredFields(doc: LayoutDocument, fields: LayoutFieldRef
   return next;
 }
 
+export function ensureAllFields(doc: LayoutDocument, fields: LayoutFieldRef[], objectName: string): LayoutDocument {
+  const next = cloneLayoutDocument(doc);
+  const placed = placedFieldNames(next);
+  const missing = fields.filter((field) => field.name && !placed.has(field.name));
+  const sectionPrefix = 'Additional Fields';
+  const sectionSize = 16;
+
+  while (missing.length) {
+    let sectionIndex = next.sections
+      .map((candidate, index) => ({ candidate, index }))
+      .filter(({ candidate }) => candidate.title === sectionPrefix || candidate.title.startsWith(`${sectionPrefix} `))
+      .sort((left, right) => right.candidate.order - left.candidate.order)
+      .find(({ candidate }) => candidate.items.length < sectionSize)?.index ?? -1;
+    let section = sectionIndex >= 0 ? next.sections[sectionIndex] : null;
+
+    if (!section) {
+      const suffix = next.sections.filter((candidate) =>
+        candidate.title === sectionPrefix || candidate.title.startsWith(`${sectionPrefix} `),
+      ).length;
+      section = emptySection(suffix === 0 ? sectionPrefix : `${sectionPrefix} ${suffix + 1}`, next.sections.length);
+      sectionIndex = next.sections.length;
+      next.sections.push(section);
+    }
+
+    const additions = missing.splice(0, sectionSize - section.items.length);
+    const indexOffset = section.items.length;
+    for (const [additionIndex, field] of additions.entries()) {
+      const index = indexOffset + additionIndex;
+      section.items.push({
+        id: newLayoutId('item'),
+        type: 'field',
+        fieldApiName: field.name,
+        column: ((index % 2) + 1) as LayoutColumn,
+        row: Math.floor(index / 2),
+        readOnly: field.editable === false || field.isSystemField === true,
+        required: field.required === true || isLockedLayoutField(field, objectName),
+      });
+      placed.add(field.name);
+    }
+    next.sections[sectionIndex] = reflowSection(section);
+  }
+
+  return next;
+}
+
 export function splitLargeSections(doc: LayoutDocument, size = LARGE_SECTION_SIZE): LayoutDocument {
   const next = cloneLayoutDocument(doc);
   const sections: LayoutSection[] = [];
@@ -369,11 +428,13 @@ export function layoutSectionsForForm(raw: unknown, name = 'Layout'): LayoutForm
     .slice()
     .sort((a, b) => a.order - b.order)
     .map((section) => {
-      const fields = section.items
-        .filter((item) => item.type === 'field' && item.fieldApiName)
+      const items = reflowSection(section).items
+        .slice()
         .sort((a, b) => section.tabOrder === 'top-down'
           ? a.column - b.column || a.row - b.row
-          : a.row - b.row || a.column - b.column)
+          : a.row - b.row || a.column - b.column);
+      const fields = items
+        .filter((item) => item.type === 'field' && item.fieldApiName)
         .map((item) => item.fieldApiName as string);
       return {
         name: section.title,
@@ -381,6 +442,8 @@ export function layoutSectionsForForm(raw: unknown, name = 'Layout'): LayoutForm
         showOnEdit: section.showOnEdit,
         showOnDetail: section.showOnDetail,
         fields,
+        items,
+        tabOrder: section.tabOrder,
         readOnly: Object.fromEntries(section.items.filter((item) => item.type === 'field' && item.readOnly && item.fieldApiName).map((item) => [item.fieldApiName, true])),
         required: Object.fromEntries(section.items.filter((item) => item.type === 'field' && item.required && item.fieldApiName).map((item) => [item.fieldApiName, true])),
       };

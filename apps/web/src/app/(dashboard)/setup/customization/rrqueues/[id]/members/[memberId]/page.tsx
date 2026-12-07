@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
+import { Switch } from "@/components/ui/switch";
+import { useAuth } from "@/contexts/auth-context";
 
 type Tab = "related" | "details";
 const MEMBER_USER_TYPES = ["Pre Sales", "Sales", "Post Sales", "Recovery", "Channel Partner", "SVC", "CRM"] as const;
@@ -28,6 +30,7 @@ function displayDate(value?: string) {
 
 export default function RRMemberDetailsPage({ params }: { params: { id: string; memberId: string } }) {
   const { toast } = useToast();
+  const { hasPermission } = useAuth();
   const [member, setMember] = React.useState<any>(null);
   const [users, setUsers] = React.useState<any[]>([]);
   const [tab, setTab] = React.useState<Tab>("details");
@@ -197,9 +200,9 @@ export default function RRMemberDetailsPage({ params }: { params: { id: string; 
                   <Badge variant={member.activeMember ? "default" : "secondary"}>{member.activeMember ? "Active" : "Inactive"}</Badge>
                 </DetailRow>
                 <DetailRow
-                  label="Available"
+                  label="WorkMode"
                   editing={editing}
-                  editor={<input aria-label="Available" type="checkbox" checked={draftAvailable} onChange={(event) => setDraftAvailable(event.target.checked)} className="h-4 w-4" />}
+                  editor={<div className="flex items-center gap-3"><Switch aria-label="WorkMode" checked={draftAvailable} disabled={!hasPermission("User", "edit")} onCheckedChange={setDraftAvailable} /><span className="text-sm text-muted-foreground">{draftAvailable ? "Available" : "Unavailable"}</span></div>}
                 >
                   <Badge variant={member.isAvailable ? "default" : "secondary"}>{member.isAvailable ? "Yes" : "No"}</Badge>
                 </DetailRow>

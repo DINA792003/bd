@@ -22,6 +22,8 @@ describe('login proxy', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        cookie: 'crm_browser_session=browser-session-secret',
+        origin: 'https://crm.example.test',
         'x-forwarded-for': '203.0.113.10',
         'x-forwarded-host': 'crm.example.test',
         'x-forwarded-proto': 'https',
@@ -35,6 +37,8 @@ describe('login proxy', () => {
       expect.stringMatching(/\/api\/auth\/login$/),
       expect.objectContaining({
         headers: {
+          cookie: 'crm_browser_session=browser-session-secret',
+          origin: 'https://crm.example.test',
           'Content-Type': 'application/json',
           'x-forwarded-for': '203.0.113.10',
           'x-forwarded-host': 'crm.example.test',

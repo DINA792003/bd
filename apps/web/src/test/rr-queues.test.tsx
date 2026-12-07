@@ -9,6 +9,9 @@ const testState = vi.hoisted(() => ({
   listUsers: vi.fn(),
   userLookupProps: vi.fn(),
   toast: vi.fn(),
+  getMember: vi.fn(),
+  updateMember: vi.fn(),
+  canEditUser: true,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -19,7 +22,8 @@ vi.mock("@/lib/api", () => ({
     members: vi.fn(),
     addMember: vi.fn(),
     removeMember: vi.fn(),
-    member: vi.fn(),
+    member: testState.getMember,
+    updateMember: testState.updateMember,
     history: vi.fn(),
     setMemberActive: vi.fn(),
   },
@@ -39,8 +43,12 @@ vi.mock("@/components/crm/user-lookup", () => ({
 vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: testState.toast }),
 }));
+vi.mock("@/contexts/auth-context", () => ({
+  useAuth: () => ({ hasPermission: () => testState.canEditUser }),
+}));
 
 import RRQueueDetailsPage from "../app/(dashboard)/setup/customization/rrqueues/[id]/page";
+import RRMemberDetailsPage from "../app/(dashboard)/setup/customization/rrqueues/[id]/members/[memberId]/page";
 
 const queue = {
   id: "queue-1",
@@ -62,6 +70,7 @@ const queue = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  testState.canEditUser = true;
   testState.getQueue.mockResolvedValue({ data: { data: queue } });
   testState.getOptions.mockResolvedValue({
     data: {
@@ -72,8 +81,30 @@ beforeEach(() => {
       },
     },
   });
+
   testState.listUsers.mockResolvedValue({ data: { data: [] } });
   testState.updateQueue.mockResolvedValue({ data: { success: true, data: queue } });
+});
+
+describe("Round Robin member WorkMode", () => {
+  it("edits the existing availability through the WorkMode switch", async () => {
+    const member = { name: "Member", user: { id: "user-1", firstName: "Sales", lastName: "User", email: "sales@example.com" }, rrQueue: { name: "Queue" }, userType: "Sales", activeMember: true, isAvailable: true, isWorking: true, weekOff: false, maxLeadCapacity: -1 };
+    testState.getMember.mockResolvedValue({ data: { data: member } });
+    testState.updateMember.mockResolvedValue({ data: { success: true } });
+    render(<RRMemberDetailsPage params={{ id: "queue-1", memberId: "member-1" }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("switch", { name: "WorkMode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(testState.updateMember).toHaveBeenCalledWith("queue-1", "member-1", { isAvailable: false }));
+  });
+
+  it("prevents editing WorkMode without User edit access", async () => {
+    testState.canEditUser = false;
+    testState.getMember.mockResolvedValue({ data: { data: { name: "Member", user: { id: "user-1", firstName: "Sales", lastName: "User", email: "sales@example.com" }, rrQueue: { name: "Queue" }, userType: "Sales", activeMember: true, isAvailable: true, isWorking: true, weekOff: false, maxLeadCapacity: -1 } } });
+    render(<RRMemberDetailsPage params={{ id: "queue-1", memberId: "member-1" }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("switch", { name: "WorkMode" })).toBeDisabled();
+  });
 });
 
 describe("Round Robin queue detail", () => {

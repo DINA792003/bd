@@ -12,6 +12,7 @@ import {
   loadImpersonation,
 } from '../services/impersonation';
 import { sessionIsAccepted } from '../services/userPresence';
+import { getBrowserSessionSecret } from '../services/sessionTokens';
 import { auditLog } from './audit';
 import { sendApiError } from './errorResponse';
 
@@ -96,6 +97,16 @@ export const authenticate = async (
     req.sessionLoginAt = typeof decoded.loginAt === 'number' ? decoded.loginAt : undefined;
     req.sessionSecret = typeof decoded.sid === 'string' ? decoded.sid : undefined;
     req.tokenExpiresAt = typeof decoded.exp === 'number' ? decoded.exp : undefined;
+    if (browserSessionRequired) {
+      const browserSessionSecret = getBrowserSessionSecret(req.cookies);
+      if (!req.sessionSecret || browserSessionSecret !== req.sessionSecret) {
+        return sendApiError(req, res, {
+          status: 401,
+          code: 'SESSION_MISMATCH',
+          message: 'This browser session is no longer active',
+        });
+      }
+    }
     if (req.sessionSecret && !(await sessionIsAccepted(req.sessionSecret))) {
       return sendApiError(req, res, {
         status: 401,

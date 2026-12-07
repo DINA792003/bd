@@ -3,8 +3,8 @@
 import * as React from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { Download, Eye, FileText, Loader2, MapPinned, Printer } from "lucide-react";
-import { quotationDueLabel, quotationPaymentPlanTotal, quotationPropertyFields, quotationScheduleAmounts } from "@dct-crm/shared";
+import { Download, Eye, FileText, Loader2, Printer } from "lucide-react";
+import { quotationDueLabel, quotationPaymentPlanTotal, quotationScheduleAmounts } from "@dct-crm/shared";
 import { quotationApi } from "@/lib/api";
 import { useAuth } from "@/contexts/auth-context";
 import { Badge } from "@/components/ui/badge";
@@ -13,29 +13,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { RecordPageHeader } from "@/components/crm/record-page-header";
 import { PdfDocumentPreview, type PdfPreviewDocument } from "@/components/crm/pdf-document-preview";
 import type { Quotation } from "@/components/crm/lead-quotations";
-
-const formatCurrency = (amount: number) =>
-  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(amount);
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 const formatRate = (amount: number) =>
   new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(amount);
-
-const formatDate = (value: string) =>
-  new Intl.DateTimeFormat("en-IN", { dateStyle: "medium" }).format(new Date(value));
-
-const locationLine = (parts: Array<string | null | undefined>) => {
-  const seen = new Set<string>();
-  return parts
-    .flatMap((part) => part?.split(",") || [])
-    .map((part) => part.trim())
-    .filter((part) => {
-      const key = part.toLowerCase();
-      if (!part || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .join(", ");
-};
 
 export default function QuotationRecordPage() {
   const params = useParams<{ id: string; quotationId: string }>();
@@ -151,10 +132,10 @@ export default function QuotationRecordPage() {
     quotation.totalPrice,
     quotation.paymentPlan?.installments.map((item) => item.percentage) || [],
   );
-  const plcPerSqFt = quotation.area > 0 ? quotation.plcAmount / quotation.area : 0;
-  const discountPerSqFt = quotation.area > 0 ? quotation.discountAmount / quotation.area : 0;
-  const rateAfterPlc = quotation.pricePerSqFt + plcPerSqFt;
-  const finalRate = rateAfterPlc - discountPerSqFt;
+  const layoutRecord = {
+    ...quotation,
+    paymentPlan: JSON.stringify(quotation.paymentPlan, null, 2),
+  };
 
   return (
     <>
@@ -168,6 +149,11 @@ export default function QuotationRecordPage() {
           badges={<Badge variant={quotation.booking ? "default" : "secondary"}>{quotation.booking ? "BOOKED" : quotation.status}</Badge>}
           actions={
             <>
+              {!quotation.booking && canCreateBooking && (
+                <Button asChild>
+                  <Link href={`/leads/${encodeURIComponent(params.id)}?tab=quotations&createBooking=${encodeURIComponent(quotation.id)}`}>Create Booking</Link>
+                </Button>
+              )}
               <Button type="button" onClick={() => void runPdfAction("preview")} disabled={!!pdfAction}>
                 {pdfAction === "preview" ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Eye className="mr-1.5 h-4 w-4" />}
                 Preview PDF
@@ -185,116 +171,31 @@ export default function QuotationRecordPage() {
         />
 
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {quotation.booking && <p className="text-sm font-medium text-emerald-700">Booking {quotation.booking.bookingNumber} saved; this unit is reserved.</p>}
 
-        <div className="grid items-start gap-4 lg:grid-cols-3">
-          <div className="space-y-4 lg:col-span-2">
-            <Card>
-              <CardHeader className="border-b bg-muted/40 px-4 py-3">
-                <CardTitle className="text-base">Customer information</CardTitle>
-              </CardHeader>
-              <CardContent className="grid gap-4 p-4 sm:grid-cols-2">
-                <div><p className="text-xs text-muted-foreground">Customer</p><p className="font-medium">{quotation.customerName}</p></div>
-                <div><p className="text-xs text-muted-foreground">Phone / email</p><p className="font-medium">{quotation.customerPhone || "—"} · {quotation.customerEmail || "—"}</p></div>
-                <div><p className="text-xs text-muted-foreground">Customer address</p><p className="font-medium">{quotation.customerAddress || "—"}</p></div>
-                <div><p className="text-xs text-muted-foreground">Quotation date</p><p className="font-medium">{formatDate(quotation.confirmedAt)}</p></div>
-                <div><p className="text-xs text-muted-foreground">Created by</p><p className="font-medium">{quotation.createdBy ? `${quotation.createdBy.firstName} ${quotation.createdBy.lastName}` : "CRM user"}</p></div>
-                <div><p className="text-xs text-muted-foreground">Organization type</p><p className="font-medium">{quotation.booking?.profession?.organizationType || "—"}</p></div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="border-b bg-muted/40 px-4 py-3">
-                <CardTitle className="flex items-center gap-2 text-base"><MapPinned className="h-4 w-4" />Project and property</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4 p-4">
-                <div className="grid gap-3 text-sm sm:grid-cols-2">
-                  <p><span className="text-muted-foreground">Project:</span> {quotation.projectName}</p>
-                  <p><span className="text-muted-foreground">Location:</span> {locationLine([quotation.project?.address, quotation.project?.city, quotation.project?.state]) || "—"}</p>
-                </div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {quotationPropertyFields({
-                    unitType: quotation.unit?.type || quotation.unitType,
-                    unitNumber: quotation.unitNumber,
-                    block: quotation.unit?.block,
-                    floor: quotation.unit?.floor,
-                    area: quotation.area,
-                  }).map((field) => (
-                    <div key={field.label} className="rounded-md border bg-slate-50 px-3 py-2">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{field.label}</p>
-                      <p className="mt-0.5 text-sm font-medium">{field.value}</p>
-                    </div>
-                  ))}
-                  <div className="rounded-md border bg-slate-50 px-3 py-2">
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Corpus Fund Amount</p>
-                    <p className="mt-0.5 text-sm font-medium">{quotation.corpusFundAmount == null ? "—" : formatRate(quotation.corpusFundAmount)}</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="border-b bg-muted/40 px-4 py-3">
-                <CardTitle className="text-base">Payment plan</CardTitle>
-              </CardHeader>
-              <CardContent className="p-4">
-                <p className="text-sm text-muted-foreground">{quotation.paymentPlanName || "—"}</p>
-                <div className="mt-3 overflow-hidden rounded-md border">
-                  <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-3 bg-slate-50 px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                    <span>Milestone</span><span>Due</span><span className="text-right">Amount</span>
-                  </div>
-                  {quotation.paymentPlan?.calculationMode === "VILLA_COST_V1" && <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-3 border-t px-3 py-2 text-sm"><span>Token Advance</span><span>At the time of booking</span><span className="text-right">{formatRate(quotation.paymentPlan.bookingAdvanceAmount ?? 0)}</span></div>}
-                  {quotation.paymentPlan?.installments.length ? quotation.paymentPlan.installments.map((installment, index) => (
-                    <div key={`${installment.milestone}-${index}`} className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-3 border-t px-3 py-2 text-sm">
-                      <span className="min-w-0">{installment.milestone}{installment.kind === "CORPUS_FUND" ? "" : ` (${installment.percentage}%)`}{quotation.paymentPlan.calculationMode === "VILLA_COST_V1" && <span className="block text-xs text-slate-500">Amount: {formatRate(installment.amountBeforeGst ?? 0)} · GST: {formatRate(installment.gstAmount ?? 0)}</span>}</span>
-                      <span className="text-muted-foreground">{quotationDueLabel(installment)}</span>
-                      <span className="text-right font-medium tabular-nums">{formatRate(quotation.paymentPlan.calculationMode === "VILLA_COST_V1" ? installment.stageDue ?? 0 : installmentAmounts[index] || 0)}</span>
-                    </div>
-                  )) : <p className="border-t px-3 py-3 text-sm text-muted-foreground">No payment schedule was recorded.</p>}
-                  {quotation.paymentPlan?.calculationMode === "VILLA_COST_V1" && <p className="border-t px-3 py-2 text-right text-sm font-semibold">Total Payment Plan Amount: {formatRate(quotationPaymentPlanTotal(quotation.totalPrice, quotation.paymentPlan))}</p>}
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="border-b bg-muted/40 px-4 py-3">
-                <CardTitle className="text-base">Terms and conditions</CardTitle>
-              </CardHeader>
-              <CardContent className="p-4">
-                <p className="whitespace-pre-wrap text-sm">{quotation.terms?.trim() || "No additional terms were recorded on this quotation."}</p>
-              </CardContent>
-            </Card>
-          </div>
+        <div className="space-y-4">
+          <AssignedLayoutDetail objectName="Quotation" data={layoutRecord} />
 
           <Card>
             <CardHeader className="border-b bg-muted/40 px-4 py-3">
-              <CardTitle className="text-base">Price summary</CardTitle>
+              <CardTitle className="text-base">Payment schedule</CardTitle>
             </CardHeader>
-            <CardContent className="space-y-3 p-4 text-sm">
-              <div className="flex justify-between gap-3"><span>Base rate / sq ft</span><span className="tabular-nums">{formatRate(quotation.pricePerSqFt)}</span></div>
-              <div className="flex justify-between gap-3"><span>PLC / sq ft</span><span className="tabular-nums">{formatRate(plcPerSqFt)}</span></div>
-              <div className="flex justify-between gap-3"><span>Rate after PLC / sq ft</span><span className="tabular-nums">{formatRate(rateAfterPlc)}</span></div>
-              <div className="flex justify-between gap-3"><span>Base price</span><span className="tabular-nums">{formatCurrency(quotation.basePrice)}</span></div>
-              <div className="flex justify-between gap-3"><span>PLC total</span><span className="tabular-nums">{formatCurrency(quotation.plcAmount)}</span></div>
-              <div className="flex justify-between gap-3"><span>Original total amount</span><span className="tabular-nums">{formatCurrency(quotation.basePrice + quotation.plcAmount)}</span></div>
-              <div className="flex justify-between gap-3"><span>Total discount ({formatRate(discountPerSqFt)} / sq ft)</span><span className="tabular-nums">-{formatCurrency(quotation.discountAmount)}</span></div>
-              <div className="flex justify-between gap-3"><span>Final rate after discount / sq ft</span><span className="tabular-nums">{formatRate(finalRate)}</span></div>
-              {(quotation.gstAmount ?? 0) > 0 ? (
-                <>
-                  <div className="flex justify-between gap-3"><span>Amount before GST</span><span className="tabular-nums">{formatCurrency(quotation.totalPrice - (quotation.gstAmount ?? 0))}</span></div>
-                  <div className="flex justify-between gap-3"><span>GST percentage</span><span className="tabular-nums">{quotation.gstPercent}%</span></div>
-                  <div className="flex justify-between gap-3"><span>GST amount</span><span className="tabular-nums">{formatCurrency(quotation.gstAmount ?? 0)}</span></div>
-                </>
-              ) : (
-                <div className="flex justify-between gap-3"><span>Taxes</span><span className="tabular-nums">{formatCurrency(0)}</span></div>
-              )}
-              <div className="flex justify-between gap-3 rounded-md bg-slate-900 px-3 py-2.5 font-semibold text-white"><span>{quotation.paymentPlan?.calculationMode === "VILLA_COST_V1" && quotation.corpusFundAmount ? "Villa amount including GST (excludes Corpus Fund)" : "Final payable amount"}</span><span className="tabular-nums">{formatCurrency(quotation.totalPrice)}</span></div>
-              {quotation.booking ? (
-                <p className="pt-1 font-medium text-emerald-700">Booking {quotation.booking.bookingNumber} saved; this unit is reserved.</p>
-              ) : canCreateBooking ? (
-                <Button asChild className="w-full">
-                  <Link href={`/leads/${encodeURIComponent(params.id)}?tab=quotations&createBooking=${encodeURIComponent(quotation.id)}`}>Create Booking</Link>
-                </Button>
-              ) : null}
+            <CardContent className="p-4">
+              <p className="text-sm text-muted-foreground">{quotation.paymentPlanName || "—"}</p>
+              <div className="mt-3 overflow-hidden rounded-md border">
+                <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-3 bg-slate-50 px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  <span>Milestone</span><span>Due</span><span className="text-right">Amount</span>
+                </div>
+                {quotation.paymentPlan?.calculationMode === "VILLA_COST_V1" && <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-3 border-t px-3 py-2 text-sm"><span>Token Advance</span><span>At the time of booking</span><span className="text-right">{formatRate(quotation.paymentPlan.bookingAdvanceAmount ?? 0)}</span></div>}
+                {quotation.paymentPlan?.installments.length ? quotation.paymentPlan.installments.map((installment, index) => (
+                  <div key={`${installment.milestone}-${index}`} className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-3 border-t px-3 py-2 text-sm">
+                    <span className="min-w-0">{installment.milestone}{installment.kind === "CORPUS_FUND" ? "" : ` (${installment.percentage}%)`}{quotation.paymentPlan.calculationMode === "VILLA_COST_V1" && <span className="block text-xs text-slate-500">Amount: {formatRate(installment.amountBeforeGst ?? 0)} · GST: {formatRate(installment.gstAmount ?? 0)}</span>}</span>
+                    <span className="text-muted-foreground">{quotationDueLabel(installment)}</span>
+                    <span className="text-right font-medium tabular-nums">{formatRate(quotation.paymentPlan.calculationMode === "VILLA_COST_V1" ? installment.stageDue ?? 0 : installmentAmounts[index] || 0)}</span>
+                  </div>
+                )) : <p className="border-t px-3 py-3 text-sm text-muted-foreground">No payment schedule was recorded.</p>}
+                {quotation.paymentPlan?.calculationMode === "VILLA_COST_V1" && <p className="border-t px-3 py-2 text-right text-sm font-semibold">Total Payment Plan Amount: {formatRate(quotationPaymentPlanTotal(quotation.totalPrice, quotation.paymentPlan))}</p>}
+              </div>
             </CardContent>
           </Card>
         </div>

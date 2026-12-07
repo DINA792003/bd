@@ -36,6 +36,7 @@ const globalForPrisma = globalThis as unknown as {
 const datasourceUrl = databaseUrlWithPoolLimits();
 
 export const prisma = globalForPrisma.prisma ?? new PrismaClient({
+  transactionOptions: { maxWait: 10000, timeout: 60000 },
   ...(datasourceUrl
     ? { datasources: { db: { url: datasourceUrl } } }
     : {}),

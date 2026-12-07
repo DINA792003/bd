@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { canonicalProfileName } from './workflow';
 
 type Db = Prisma.TransactionClient;
 
@@ -121,6 +122,14 @@ export const SALESFORCE_LEAD_RULES = {
     value: 'null',
     sourceRef: 'triggers/SLeadTrigger.trigger:203-206',
   },
+  pullRequestLevel2Approved: {
+    id: 'LEAD.pull-request.level-2-approved',
+    salesforceField: 'Lead_Pull_Request_Status__c, Lead_Status__c, Pre_sales_user__c / Recovery_User__c, Lead_Assigned__c, Pushed_On__c, Pushed_By__c, Lead_Transfer_Note__c, IsPushed__c, Reassigned_By__c, Re_assigned_date__c, OwnerId',
+    event: 'lead updated after pull-request approval',
+    condition: "Lead_Pull_Request_Status__c changed to 'Level 2 Approved' and Lead_Pull_Requested_By__c is set",
+    value: "Recovery_User__c = current owner for Recovery statuses, otherwise Pre_sales_user__c = current owner; Lead_Assigned__c = true; Pushed_On__c / Re_assigned_date__c = now; Pushed_By__c / Reassigned_By__c = current owner; Lead_Transfer_Note__c = 'Lead has been pulled by Sales User'; IsPushed__c = true; Lead_Status__c = 'Site Visit Scheduled'; OwnerId = Lead_Pull_Requested_By__c",
+    sourceRef: 'triggers/SLeadTrigger.trigger:504-555; approvalProcesses/Lead.Pull_Request_Lead_By_Sales.approvalProcess-meta.xml; workflows/Lead.workflow-meta.xml fieldUpdate Level_2_Approval',
+  },
   recoveryPreSales: {
     id: 'LEAD.recovery-pre-sales',
     salesforceField: 'Pre_sales_user__c, Is_Unqualified__c, Lead_Assigned__c, Reassigned_By__c, Re_assigned_date__c, Pushed_On__c, Pushed_By__c, IsPushed__c',
@@ -136,6 +145,14 @@ export const SALESFORCE_LEAD_RULES = {
     condition: "Lead_Status__c changed to 'Recovery - Sales'",
     value: 'Sales_User__c = previous owner; Closed_Lost_By__c / Reassigned_By__c / Pushed_By__c = acting user; Closed_Lost_Date__c / Re_assigned_date__c / Pushed_On__c = now; Is_Closed_Lost__c = true; Lead_Assigned__c = false; IsPushed__c = true',
     sourceRef: 'triggers/SLeadTrigger.trigger:439-454 (RecordTypeId needs Lead record types)',
+  },
+  pushToSales: {
+    id: 'LEAD.push-to-sales.site-visit-scheduled',
+    salesforceField: 'Pre_sales_user__c / Recovery_User__c, Lead_Assigned__c, Pushed_On__c, Pushed_By__c, IsPushed__c',
+    event: 'site visit scheduled (lead moved to SVC)',
+    condition: "Lead_Status__c changed to 'Site Visit Scheduled' on a Pre Sales or Recovery record-type lead with no Scheduled follow-ups. Approved substitute for the record type: the previous owner's profile (Presales = Pre Sales, Recovery = Recovery).",
+    value: 'Pre_sales_user__c (Pre Sales) or Recovery_User__c (Recovery) = previous owner; Lead_Assigned__c = false; Pushed_On__c = now; Pushed_By__c = acting user; IsPushed__c = true; then the SVC round robin stamps Lead_Assigned__c = true, Reassigned_By__c, Re_assigned_date__c',
+    sourceRef: 'triggers/SLeadTrigger.trigger:185-193,349-418 (RecordTypeId = Sales needs Lead record types)',
   },
   ratingHot: {
     id: 'LEAD.Rating.site-visit-scheduled',
@@ -200,8 +217,8 @@ export interface RuleWrite {
   /** Salesforce API name; stored as customFields.sf_<field> unless `column` is set */
   field: string;
   value: RuleValue;
-  /** Native CRM Lead column the Salesforce field maps to (e.g. Rating -> rating) */
-  column?: 'rating';
+  /** Native CRM Lead column the Salesforce field maps to */
+  column?: 'rating' | 'ownerId';
 }
 
 /** Creator profiles that take the SLeadTrigger:50 branch. 'Presales' is the CRM name of Salesforce 'Pre Sales'. */
@@ -333,6 +350,30 @@ export function leadUpdateRuleWrites(
   if (changedTo(before, after, 'sf_Lead_Pull_Request_Status__c', 'Rejected')) {
     writes.push({ ruleId: r.pullRequestRejected.id, field: 'Lead_Pull_Requested_By__c', value: null });
   }
+  if (changedTo(before, after, 'sf_Lead_Pull_Request_Status__c', 'Level 2 Approved')) {
+    const submitterId = typeof before.sf_Lead_Pull_Requested_By__c === 'string'
+      ? before.sf_Lead_Pull_Requested_By__c
+      : null;
+    if (submitterId) {
+      const recoveryStatus = [
+        'Recovery - Pre Sales',
+        'Recovery - Sales',
+        'Recovery Followup',
+      ].includes(typeof before.sf_Lead_Status__c === 'string' ? before.sf_Lead_Status__c : '');
+      writes.push(
+        { ruleId: r.pullRequestLevel2Approved.id, field: recoveryStatus ? 'Recovery_User__c' : 'Pre_sales_user__c', value: previous.ownerId ?? null },
+        { ruleId: r.pullRequestLevel2Approved.id, field: 'Lead_Assigned__c', value: true },
+        { ruleId: r.pullRequestLevel2Approved.id, field: 'Pushed_On__c', value: now },
+        { ruleId: r.pullRequestLevel2Approved.id, field: 'Pushed_By__c', value: previous.ownerId ?? null },
+        { ruleId: r.pullRequestLevel2Approved.id, field: 'Lead_Transfer_Note__c', value: 'Lead has been pulled by Sales User' },
+        { ruleId: r.pullRequestLevel2Approved.id, field: 'IsPushed__c', value: true },
+        { ruleId: r.pullRequestLevel2Approved.id, field: 'Reassigned_By__c', value: previous.ownerId ?? null },
+        { ruleId: r.pullRequestLevel2Approved.id, field: 'Re_assigned_date__c', value: now },
+        { ruleId: r.pullRequestLevel2Approved.id, field: 'Lead_Status__c', value: 'Site Visit Scheduled' },
+        { ruleId: r.pullRequestLevel2Approved.id, field: 'OwnerId', value: submitterId, column: 'ownerId' },
+      );
+    }
+  }
   if (changedTo(before, after, 'sf_Lead_Status__c', 'Abandoned')) {
     writes.push({ ruleId: r.abandonedDate.id, field: 'Abandoned_Date__c', value: now });
   }
@@ -391,6 +432,39 @@ export function roundRobinRuleWrites(userType: string, context: { actorId: strin
     { ruleId, field: 'Lead_Assigned__c', value: true },
     { ruleId, field: 'Reassigned_By__c', value: context.actorId },
     { ruleId, field: 'Re_assigned_date__c', value: context.now.toISOString() },
+  ];
+}
+
+/**
+ * Push to Sales when a site visit is scheduled (SLeadTrigger.trigger:185-193 collects the lead, :349-418 stamps it
+ * when it has no Scheduled follow-ups, then RoundRobinHandler.assignLead(..., 'SVC')). The CRM has no Lead record
+ * types; approved substitute: previous owner profile Presales = 'Pre Sales' record type, Recovery = 'Recovery'.
+ * Returns no writes for any other owner or when a Scheduled follow-up exists.
+ */
+export function isPushToSalesOwnerProfile(profileName: string | null | undefined): boolean {
+  const profile = canonicalProfileName(profileName || '');
+  return profile === 'Presales' || profile === 'Recovery';
+}
+
+export function siteVisitPushRuleWrites(params: {
+  previousOwnerId: string | null;
+  previousOwnerProfile: string | null;
+  hasScheduledFollowUps: boolean;
+  actorId: string;
+  now: Date;
+}): RuleWrite[] {
+  if (params.hasScheduledFollowUps) return [];
+  const profile = canonicalProfileName(params.previousOwnerProfile || '');
+  const ownerField = profile === 'Presales' ? 'Pre_sales_user__c' : profile === 'Recovery' ? 'Recovery_User__c' : null;
+  if (!ownerField) return [];
+  const ruleId = SALESFORCE_LEAD_RULES.pushToSales.id;
+  const now = params.now.toISOString();
+  return [
+    { ruleId, field: ownerField, value: params.previousOwnerId },
+    { ruleId, field: 'Lead_Assigned__c', value: false },
+    { ruleId, field: 'Pushed_On__c', value: now },
+    { ruleId, field: 'Pushed_By__c', value: params.actorId },
+    { ruleId, field: 'IsPushed__c', value: true },
   ];
 }
 

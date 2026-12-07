@@ -1,6 +1,8 @@
 import { prisma } from '@dct-crm/db';
 import {
   blankLayoutValue,
+  emptyLayoutDocument,
+  ensureAllFields,
   isVersion2Layout,
   layoutFieldRules,
   parseLayoutDocument,
@@ -32,6 +34,87 @@ export async function layoutFieldCatalog(tenantId: string, objectId: string, obj
     isSystemField: field.isSystemField === true,
     editable: field.editable !== false,
   }));
+}
+
+type LayoutObject = { id: string; name: string; createdBy: string };
+
+export async function ensureDefaultPageLayout(
+  tenantId: string,
+  object: LayoutObject,
+  createdBy = object.createdBy,
+) {
+  const existingLayouts = await prisma.pageLayout.findMany({
+    where: { tenantId, objectId: object.id },
+    orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+  });
+  if (existingLayouts.length) {
+    return existingLayouts.find((layout) => parseLayoutDocument(layout.sections, layout.name).isActive) || null;
+  }
+
+  const fields = (await getAllFieldDefinitions(tenantId, object.id, object.name))
+    .filter((field) => field.isActive !== false && field.visible !== false)
+    .map((field) => ({
+      name: field.name,
+      label: field.label,
+      required: field.required === true,
+      isSystemField: field.isSystemField === true,
+      editable: field.editable !== false,
+    }));
+  const sections = ensureAllFields(emptyLayoutDocument('Default Layout'), fields, object.name);
+  return prisma.pageLayout.upsert({
+    where: { objectId_name: { objectId: object.id, name: 'Default Layout' } },
+    update: {},
+    create: {
+      tenantId,
+      objectId: object.id,
+      name: 'Default Layout',
+      isDefault: true,
+      sections: JSON.stringify(sections),
+      createdBy,
+    },
+  });
+}
+
+export async function addFieldToAllLayouts(
+  tenantId: string,
+  userId: string | undefined,
+  objectId: string,
+  objectName: string,
+  field: LayoutFieldRef,
+) {
+  let layouts = await prisma.pageLayout.findMany({
+    where: { tenantId, objectId },
+    orderBy: { createdAt: 'asc' },
+  });
+  if (!layouts.length) {
+    const object = await prisma.objectDefinition.findFirst({ where: { id: objectId, tenantId } });
+    if (!object) return 0;
+    await ensureDefaultPageLayout(tenantId, object, userId || object.createdBy);
+    layouts = await prisma.pageLayout.findMany({
+      where: { tenantId, objectId },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+  let updatedCount = 0;
+  for (const layout of layouts) {
+    const before = parseLayoutDocument(layout.sections, layout.name);
+    if (placedFieldNames(before).has(field.name)) continue;
+    const sections = ensureAllFields(before, [field], objectName);
+    await prisma.pageLayout.update({
+      where: { id: layout.id },
+      data: { sections: JSON.stringify(sections) },
+    });
+    await writeLayoutAudit(
+      tenantId,
+      userId,
+      'ADD_FIELD_TO_LAYOUT',
+      layout.id,
+      { sections: layout.sections },
+      { sections, addedField: field.name },
+    );
+    updatedCount += 1;
+  }
+  return updatedCount;
 }
 
 export async function validateIncomingSections(tenantId: string, objectId: string, objectName: string, sections: unknown, existingSections?: unknown) {
@@ -90,7 +173,6 @@ export async function resolveAssignedLayout(
   tenantId: string,
   profileId: string | undefined,
   objectName: string,
-  profileName?: string,
 ) {
   const object = await findObject(tenantId, objectName);
   if (!object) return null;
@@ -113,27 +195,18 @@ export async function resolveAssignedLayout(
       throw error;
     }
   }
-  if (profileName?.trim()) {
-    const profileLayout = await prisma.pageLayout.findFirst({
-      where: {
-        tenantId,
-        objectId: object.id,
-        name: { equals: profileName.trim(), mode: 'insensitive' },
-      },
-    });
-    if (profileLayout && isActive(profileLayout)) return profileLayout;
-  }
   const layouts = await prisma.pageLayout.findMany({
     where: { tenantId, objectId: object.id },
     orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
   });
-  return layouts.find(isActive) || null;
+  if (layouts.length) return layouts.find(isActive) || null;
+  return ensureDefaultPageLayout(tenantId, object);
 }
 
 export async function layoutAssignmentMatrix(tenantId: string, objectName: string) {
   const object = await findObject(tenantId, objectName);
   if (!object) return null;
-  const [profiles, layouts] = await Promise.all([
+  const [profiles, initialLayouts] = await Promise.all([
     prisma.profile.findMany({
       where: { OR: [{ tenantId }, { isGlobal: true }] },
       select: { id: true, name: true, isAdmin: true },
@@ -145,6 +218,14 @@ export async function layoutAssignmentMatrix(tenantId: string, objectName: strin
       orderBy: { name: 'asc' },
     }),
   ]);
+  if (!initialLayouts.length) await ensureDefaultPageLayout(tenantId, object);
+  const layouts = initialLayouts.length
+    ? initialLayouts
+    : await prisma.pageLayout.findMany({
+      where: { tenantId, objectId: object.id },
+      select: { id: true, name: true, isDefault: true, sections: true },
+      orderBy: { name: 'asc' },
+    });
   const table = assignments();
   let rows: any[] = [];
   if (table) {
@@ -253,7 +334,6 @@ export async function layoutWriteError(
       req.tenantId,
       req.user?.profileId,
       objectName,
-      req.user?.profileName,
     );
     if (!layout) return null;
     const raw = typeof layout.sections === 'string' ? JSON.parse(layout.sections) : layout.sections;

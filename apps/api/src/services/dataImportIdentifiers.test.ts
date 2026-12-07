@@ -60,6 +60,14 @@ describe('import result identifiers', () => {
     expect(audit.map((entry: { objectId: string }) => entry.objectId)).toEqual(saved.map((entry: { id: string }) => entry.id));
   });
 
+  it('propagates database failures instead of reporting them as row validation failures', async () => {
+    const failure = new Error('Database connection lost.');
+    mocks.createMany.mockRejectedValueOnce(failure);
+
+    await expect(bulkImportRecords('tenant-1', 'Custom', [{ name: 'Valid' }], 'actor-1'))
+      .rejects.toBe(failure);
+  });
+
   it('returns the created user ID', async () => {
     const result = await importUserRows({
       tenantId: 'tenant-1',

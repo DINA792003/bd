@@ -11,6 +11,7 @@ import {
   LAYOUT_RELATED_CATALOG,
   LAYOUT_STANDARD_BUTTONS,
   layoutApiName,
+  layoutSectionsForForm,
   newLayoutId,
   parseLayoutDocument,
   placeLayoutItem,
@@ -340,6 +341,7 @@ export default function LayoutEditor({ objectName, layout, fields, onSave, onCan
   const sectionProps = doc.sections.find((section) => section.id === sectionPropsId) || null;
   const fieldProps = fieldPropsId ? findItem(fieldPropsId) : null;
   const fieldPropsField = fieldProps?.item.fieldApiName ? fieldsByName.get(fieldProps.item.fieldApiName) : undefined;
+  const previewSections = layoutSectionsForForm(doc, name).filter((section) => section.showOnDetail);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -399,8 +401,8 @@ export default function LayoutEditor({ objectName, layout, fields, onSave, onCan
                       return (
                         <PaletteTile
                           key={field.name}
-                          label={field.label || field.name}
-                          detail={`${field.label || field.name}\nAPI name: ${field.name}\nType: ${field.fieldType}`}
+                          label={field.label}
+                          detail={`${field.label}\nType: ${field.fieldType}`}
                           disabled={used}
                           onDragStart={() => { dragRef.current = { kind: "field", fieldApiName: field.name }; }}
                         />
@@ -683,19 +685,41 @@ export default function LayoutEditor({ objectName, layout, fields, onSave, onCan
             {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
           </select>
           <div className="space-y-3">
-            {doc.sections.filter((section) => section.showOnDetail).map((section) => (
-              <div key={section.id} className="rounded-md border">
-                <div className="border-b bg-muted/40 px-3 py-2 text-sm font-medium">{section.title}</div>
+            {previewSections.map((section, sectionIndex) => (
+              <div key={`${section.name}-${sectionIndex}`} className="rounded-md border">
+                <div className="border-b bg-muted/40 px-3 py-2 text-sm font-medium">{section.name}</div>
                 <div className={section.columns === 2 ? "grid gap-2 p-3 sm:grid-cols-2" : "grid gap-2 p-3"}>
-                  {section.items.filter((item) => item.type === "field").map((item) => {
+                  {section.items.map((item) => {
+                    if (item.type === "blank") {
+                      return (
+                        <div
+                          key={item.id}
+                          data-layout-blank={item.id}
+                          aria-hidden="true"
+                          className="min-h-8"
+                          style={{
+                            gridColumnStart: section.columns === 1 ? 1 : item.column,
+                            gridRowStart: item.row + 1,
+                          }}
+                        />
+                      );
+                    }
                     const permission = item.fieldApiName ? previewPermissions[item.fieldApiName] : undefined;
                     if (permission && permission.canRead === false) return null;
                     const field = item.fieldApiName ? fieldsByName.get(item.fieldApiName) : undefined;
                     if (!field) return null;
                     const readOnly = item.readOnly || permission?.canEdit === false;
                     return (
-                      <div key={item.id} className="grid grid-cols-[9rem_minmax(0,1fr)] items-center gap-2 text-sm">
-                        <span className="truncate text-muted-foreground">{field.label || field.name}</span>
+                      <div
+                        key={item.id}
+                        data-layout-field={field.name}
+                        className="grid min-w-0 grid-cols-[9rem_minmax(0,1fr)] items-center gap-2 text-sm"
+                        style={{
+                          gridColumnStart: section.columns === 1 ? 1 : item.column,
+                          gridRowStart: item.row + 1,
+                        }}
+                      >
+                        <span className="truncate text-muted-foreground">{field.label}</span>
                         <span className="truncate rounded border bg-muted/30 px-2 py-1">{sampleValue(field)}{readOnly ? " · Read-only" : ""}{item.required ? " · Required" : ""}</span>
                       </div>
                     );

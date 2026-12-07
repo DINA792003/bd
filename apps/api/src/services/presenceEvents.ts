@@ -1,6 +1,7 @@
 import { prisma } from '@dct-crm/db';
+import { Client } from 'pg';
 
-const DEFAULT_IDLE_TIMEOUT_SECONDS = 120;
+const DEFAULT_IDLE_TIMEOUT_SECONDS = 30 * 60;
 
 export type PresenceEvent = {
   type: 'presence';
@@ -21,6 +22,57 @@ const lastSentAt = new Map<string, number>();
 const pending = new Map<string, { changedUserId: string; timer: ReturnType<typeof setTimeout>; resolvers: Array<() => void> }>();
 let revision = 0;
 
+// --- Cross-process bridge (PM2 cluster): PostgreSQL LISTEN/NOTIFY ---
+const PRESENCE_CHANNEL = 'crm_presence';
+const PROCESS_ORIGIN = `${process.pid}-${Math.random().toString(36).slice(2)}`;
+let presenceListener: Client | null = null;
+let presenceListenerStarting = false;
+
+function ensurePresenceListener() {
+  if (presenceListener || presenceListenerStarting || !process.env.DATABASE_URL) return;
+  presenceListenerStarting = true;
+  const client = new Client({ connectionString: process.env.DATABASE_URL.split('?')[0] });
+  let retried = false;
+  const retry = () => {
+    if (retried) return;
+    retried = true;
+    if (presenceListener === client) presenceListener = null;
+    presenceListenerStarting = false;
+    client.removeAllListeners('notification');
+    void client.end().catch(() => undefined);
+    const timer = setTimeout(() => { if (subscribers.size) ensurePresenceListener(); }, 5000);
+    timer.unref?.();
+  };
+  client.on('error', retry);
+  client.on('end', retry);
+  client.on('notification', (message) => {
+    if (message.channel !== PRESENCE_CHANNEL || !message.payload) return;
+    try {
+      const data = JSON.parse(message.payload) as { t?: unknown; u?: unknown; o?: unknown };
+      if (data.o === PROCESS_ORIGIN || typeof data.t !== 'string') return;
+      void publishPresenceLocal(data.t, typeof data.u === 'string' ? data.u : null).catch(() => undefined);
+    } catch {
+      // ignore malformed payloads
+    }
+  });
+  client.connect()
+    .then(() => client.query(`LISTEN ${PRESENCE_CHANNEL}`))
+    .then(() => { presenceListener = client; presenceListenerStarting = false; })
+    .catch((error) => {
+      console.error('Presence listener error', error instanceof Error ? error.name : 'error');
+      retry();
+    });
+}
+
+function broadcastPresence(tenantId: string, changedUserId: string | null) {
+  try {
+    const payload = JSON.stringify({ t: tenantId, u: changedUserId, o: PROCESS_ORIGIN });
+    void prisma.$queryRaw`SELECT 1 AS ok FROM (SELECT pg_notify(${PRESENCE_CHANNEL}, ${payload})) AS n`.catch(() => undefined);
+  } catch {
+    // never let cross-process signalling break presence
+  }
+}
+
 export function resetPresenceEvents() {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   pending.clear();
@@ -30,6 +82,7 @@ export function resetPresenceEvents() {
 }
 
 export function subscribePresence(tenantId: string, listener: Listener) {
+  ensurePresenceListener();
   const set = subscribers.get(tenantId) || new Set<Listener>();
   set.add(listener);
   subscribers.set(tenantId, set);
@@ -89,7 +142,7 @@ async function emit(tenantId: string, changedUserId: string | null, load: () => 
   });
 }
 
-export function publishPresence(
+function publishPresenceLocal(
   tenantId: string,
   changedUserId: string | null,
   load: () => Promise<Snapshot> = () => presenceSnapshot(tenantId, changedUserId),
@@ -121,6 +174,15 @@ export function publishPresence(
     };
     pending.set(tenantId, entry);
   });
+}
+
+export function publishPresence(
+  tenantId: string,
+  changedUserId: string | null,
+  load?: () => Promise<Snapshot>,
+): Promise<void> {
+  broadcastPresence(tenantId, changedUserId);
+  return publishPresenceLocal(tenantId, changedUserId, load);
 }
 
 export function notifyTenantPresence(tenantId: string, changedUserId: string | null) {

@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   findPicklistValue: vi.fn(),
   countPicklistValues: vi.fn(),
   deletePicklistValue: vi.fn(),
+  listPicklistValues: vi.fn(),
+  updatePicklistValues: vi.fn(),
   audit: vi.fn(),
   invalidate: vi.fn(),
 }));
@@ -24,6 +26,8 @@ vi.mock('@dct-crm/db', () => ({ prisma: {
   objectDefinition: { findFirst: mocks.findObject },
   fieldDefinition: { findFirst: mocks.findField, updateMany: mocks.updateFieldMany },
   picklistValue: {
+    findMany: mocks.listPicklistValues,
+    updateMany: mocks.updatePicklistValues,
     findFirst: mocks.findPicklistValue,
     count: mocks.countPicklistValues,
     delete: mocks.deletePicklistValue,
@@ -31,6 +35,8 @@ vi.mock('@dct-crm/db', () => ({ prisma: {
   $transaction: (callback: (tx: unknown) => unknown) => callback({
     fieldDefinition: { update: mocks.updateField, findFirst: mocks.findField, updateMany: mocks.updateFieldMany },
     picklistValue: {
+      findMany: mocks.listPicklistValues,
+      updateMany: mocks.updatePicklistValues,
       deleteMany: mocks.deletePicklistValues,
       upsert: mocks.upsertPicklistValue,
       delete: mocks.deletePicklistValue,
@@ -229,4 +235,98 @@ it('deletes native picklist options so removed choices do not reappear', async (
     where: { id: 'field-a', defaultValue: 'REMOVE' },
     data: { defaultValue: null },
   });
+});
+
+it('protects the Site Visit status workflow picklist from metadata and option changes', async () => {
+  const field = {
+    id: 'field-a', name: 'status', fieldType: 'picklist', isStandardField: true,
+    isNativeField: true, isSystemField: false,
+    object: { tenantId: 'tenant-a', name: 'SiteVisit' },
+  };
+  mocks.findObject.mockResolvedValue({ id: 'object-a', name: 'SiteVisit', objectType: 'standard' });
+  mocks.findField.mockResolvedValue(field);
+  expect((await updateField('SiteVisit', { picklistValues: [] })).status).toBe(400);
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/picklist-values', picklistValueRoutes);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  const response = await fetch(`http://127.0.0.1:${address.port}/api/picklist-values/field-a/choice-a`, {
+    method: 'DELETE',
+  });
+  expect(response.status).toBe(400);
+  expect(mocks.updateField).not.toHaveBeenCalled();
+  expect(mocks.deletePicklistValue).not.toHaveBeenCalled();
+});
+
+it('updates only Site Visit status labels and ordering with a matching snapshot', async () => {
+    const names = ['SCHEDULED', 'COMPLETED', 'CANCELLED', 'MISSED', 'RESCHEDULED'];
+    const options = names.map((value, displayOrder) => ({
+      id: value, value, label: value, displayOrder, isActive: true, isDefault: false,
+    }));
+    mocks.findObject.mockResolvedValue({ id: 'object-a', name: 'SiteVisit', objectType: 'standard' });
+    mocks.findField.mockResolvedValue({
+      id: 'field-a', name: 'status', fieldType: 'picklist', isStandardField: true, isNativeField: true, isSystemField: false,
+    });
+
+    mocks.listPicklistValues.mockResolvedValue(options);
+    mocks.updatePicklistValues.mockResolvedValue({ count: 1 });
+    mocks.updateField.mockResolvedValue({ id: 'field-a' });
+    const expectedPicklistValues = options.map(({ value, label, displayOrder }) => ({ value, label, displayOrder }));
+    const picklistValues = [
+      { value: 'COMPLETED', label: 'Done' }, { value: 'SCHEDULED', label: 'Scheduled' },
+      ...names.slice(2).map((value) => ({ value, label: value })),
+    ];
+    const response = await updateField('SiteVisit', { picklistValues, expectedPicklistValues });
+    expect(response.status).toBe(200);
+    expect(mocks.updatePicklistValues).toHaveBeenCalledTimes(5);
+    expect(mocks.updatePicklistValues).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'COMPLETED', label: 'COMPLETED' }),
+      data: { label: 'Done', displayOrder: 0 },
+    }));
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ objectId: 'field-a', action: 'FIELD_UPDATED' }),
+    }));
+    expect(mocks.invalidate).toHaveBeenCalledWith('tenant-a', 'SiteVisit');
+    vi.clearAllMocks();
+    mocks.findObject.mockResolvedValue({ id: 'object-a', name: 'SiteVisit', objectType: 'standard' });
+    mocks.findField.mockResolvedValue({
+      id: 'field-a', name: 'status', fieldType: 'picklist', isStandardField: true, isNativeField: true, isSystemField: false,
+    });
+    expect((await updateField('SiteVisit', { picklistValues: picklistValues.slice(1), expectedPicklistValues })).status).toBe(400);
+    expect((await updateField('SiteVisit', {
+      picklistValues: [{ ...picklistValues[0], isActive: false }, ...picklistValues.slice(1)], expectedPicklistValues,
+    })).status).toBe(400);
+    mocks.listPicklistValues.mockResolvedValue(options.map((option, index) => index ? option : { ...option, label: 'Changed elsewhere' }));
+    expect((await updateField('SiteVisit', { picklistValues, expectedPicklistValues })).status).toBe(409);
+    expect(mocks.updatePicklistValues).not.toHaveBeenCalled();
+});
+
+it('saves status field settings with a snapshot and rejects stale settings', async () => {
+  const options = ['SCHEDULED', 'COMPLETED', 'CANCELLED', 'MISSED', 'RESCHEDULED'].map((value, displayOrder) => ({
+    id: value, value, label: value, displayOrder, isActive: true, isDefault: false,
+  }));
+  mocks.findObject.mockResolvedValue({ id: 'object-a', name: 'SiteVisit', objectType: 'standard' });
+  mocks.findField.mockResolvedValue({ id: 'field-a', name: 'status', fieldType: 'picklist', isStandardField: true, isNativeField: true });
+  mocks.listPicklistValues.mockResolvedValue(options);
+  mocks.updatePicklistValues.mockResolvedValue({ count: 1 });
+  mocks.updateFieldMany.mockResolvedValue({ count: 1 });
+  const payload = {
+    picklistValues: options.map(({ value, label }) => ({ value, label })),
+    expectedPicklistValues: options.map(({ value, label, displayOrder }) => ({ value, label, displayOrder })),
+    settings: { label: ' Visit status ', description: 'Visit state', helpText: 'Choose a status', visible: false },
+    expectedSettings: { label: 'Status', description: null, helpText: null, visible: true },
+  };
+  expect((await updateField('SiteVisit', payload)).status).toBe(200);
+  expect(mocks.updateFieldMany).toHaveBeenCalledWith({
+    where: { id: 'field-a', tenantId: 'tenant-a', objectId: 'object-a', ...payload.expectedSettings },
+    data: { label: 'Visit status', description: 'Visit state', helpText: 'Choose a status', visible: false, updatedBy: 'user-a' },
+  });
+  mocks.updateFieldMany.mockResolvedValue({ count: 0 });
+  expect((await updateField('SiteVisit', payload)).status).toBe(409);
+  expect((await updateField('SiteVisit', { ...payload, settings: { ...payload.settings, label: ' ' } })).status).toBe(400);
+  expect((await updateField('SiteVisit', { ...payload, settings: { ...payload.settings, visible: 'false' } })).status).toBe(400);
 });

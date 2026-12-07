@@ -380,6 +380,43 @@ describe('findLeadDuplicates', () => {
 });
 
 describe('findLeadDuplicatesBatch', () => {
+  it('uses the indexed candidate query when explicitly enabled', async () => {
+    vi.stubEnv('LEAD_IMPORT_INDEXED_DUPLICATE_SEARCH', '1');
+    try {
+      const database = mockDatabase([]);
+      database.fieldDefinition.findMany.mockResolvedValue([{ name: 'custom_phone' }]);
+      await findLeadDuplicatesBatch(database as unknown as Prisma.TransactionClient, 'tenant-1', [{
+        phones: [{ field: 'phone', value: '9876543210', countryCode: '91' }],
+        emails: [{ field: 'email', value: 'lead@example.invalid' }],
+      }]);
+      const query = database.$queryRaw.mock.calls[0][0] as unknown as Prisma.Sql;
+      expect(query.text).toContain('"crm_import_phone_digits"');
+      expect(query.text).toContain('"crm_import_custom_phone_digits"');
+      expect(query.text).toContain('"crm_import_email_values"');
+      expect(query.values).toHaveLength(8);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps bind variables bounded for a 1000-row batch with custom phone fields', async () => {
+    const database = mockDatabase([]);
+    database.fieldDefinition.findMany.mockResolvedValue(
+      Array.from({ length: 20 }, (_, index) => ({ name: `custom_phone_${index}` })),
+    );
+    const inputs = Array.from({ length: 1000 }, (_, index) => ({
+      phones: [{ field: 'phone', value: String(9000000000 + index), countryCode: '91' }],
+      emails: [{ field: 'email', value: `lead-${index}@example.invalid` }],
+    }));
+
+    const results = await findLeadDuplicatesBatch(database as unknown as Prisma.TransactionClient, 'tenant-1', inputs);
+    const query = database.$queryRaw.mock.calls[0][0] as unknown as Prisma.Sql;
+    expect(results).toHaveLength(1000);
+    expect(query.values).toHaveLength(23);
+    expect(query.values[0]).toHaveLength(3000);
+    expect(query.values[1]).toHaveLength(1000);
+  });
+
   it('fetches candidates once and keeps each imported row matched to its own contacts', async () => {
     const database = mockDatabase([
       {

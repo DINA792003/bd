@@ -277,7 +277,7 @@ export default function SetupProfilesPage() {
   };
 
   const filteredProfiles = profiles.filter((profile) => `${profile.name} ${profile.description || ""}`.toLowerCase().includes(search.toLowerCase()));
-  const systemPermissions = allPermissions.filter((permission) => ["SYSTEM", "USER", "ROLE", "PROFILE", "PERMISSION_SET", "REPORT", "DASHBOARD", "DATA", "TELEPHONY"].includes(permission.module));
+  const systemPermissions = allPermissions.filter((permission) => ["SYSTEM", "USER", "ROLE", "PROFILE", "PERMISSION_SET", "REPORT", "DASHBOARD", "DATA", "TELEPHONY", "MIS_APPROVAL", "MIS_CANCELLATION", "FINANCE_APPROVAL"].includes(permission.module));
   const getDeleteBlockedReason = (profile: any) => {
     const userCount = profile?._count?.users || 0;
     return !isAdmin && !hasEffectivePermission("PROFILE_DELETE")
@@ -554,7 +554,7 @@ function ProfileEditor({ readOnly, tab, security, modules, systemPermissions, up
       <ProfileSearchBox value={fieldSearch} onChange={setFieldSearch} label="Search field permissions" placeholder="Search this list..." />
     </div>
     <div className="overflow-x-auto rounded-md border border-[#c9c9c9]"><table className={tableClass}>
-      <thead><tr><th className={headerClass}>Field Name</th><th className={headerClass}>Field API Name</th><th className={headerClass}>Read Access</th><th className={headerClass}>Edit Access</th></tr></thead>
+      <thead><tr><th className={headerClass}>Field Name</th><th className={headerClass}>Read Access</th><th className={headerClass}>Edit Access</th></tr></thead>
       <tbody>{visibleFields.map((field: any) => {
         const permission = security.fieldPermissions.find((item) => item.fieldId === field.id);
         const updateField = (patch: Partial<FieldPermission>) => setSecurity((current) => {
@@ -563,7 +563,7 @@ function ProfileEditor({ readOnly, tab, security, modules, systemPermissions, up
           const next = { ...previous, ...patch };
           return { ...current, fieldPermissions: [...current.fieldPermissions.filter((item) => item.fieldId !== field.id), next] };
         });
-        return <tr key={field.id} className="hover:bg-[#f8f8f8]"><td className={`${cellClass} font-medium`}>{field.label}</td><td className={`${cellClass} text-muted-foreground`}>{field.name}</td><td className={`${cellClass} text-center`}><input type="checkbox" aria-label={`Read access for ${field.label}`} checked={permission?.canRead || false} disabled={readOnly} onChange={(event) => updateField({ canRead: event.target.checked })} /></td><td className={`${cellClass} text-center`}><input type="checkbox" aria-label={`Edit access for ${field.label}`} checked={permission?.canEdit || false} disabled={readOnly} onChange={(event) => updateField({ canEdit: event.target.checked })} /></td></tr>;
+        return <tr key={field.id} className="hover:bg-[#f8f8f8]"><td className={`${cellClass} font-medium`}>{field.label}</td><td className={`${cellClass} text-center`}><input type="checkbox" aria-label={`Read access for ${field.label}`} checked={permission?.canRead || false} disabled={readOnly} onChange={(event) => updateField({ canRead: event.target.checked })} /></td><td className={`${cellClass} text-center`}><input type="checkbox" aria-label={`Edit access for ${field.label}`} checked={permission?.canEdit || false} disabled={readOnly} onChange={(event) => updateField({ canEdit: event.target.checked })} /></td></tr>;
       })}</tbody>
     </table>{visibleFields.length === 0 && <p className="p-6 text-center text-sm text-muted-foreground">No fields match your search.</p>}</div>
   </div>;

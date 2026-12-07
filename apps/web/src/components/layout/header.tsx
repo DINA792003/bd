@@ -16,6 +16,7 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Menu, LogOut, List, UserRound } from "lucide-react";
 import { GlobalSearch } from "@/components/crm/global-search";
+import { HomeHeaderActionsSlot } from "@/components/layout/home-header-actions";
 import { useAuth } from "@/contexts/auth-context";
 import { profileApi } from "@/lib/api";
 import {
@@ -47,6 +48,7 @@ export function Header({ onMenuClick }: HeaderProps) {
   const [adminHomeOpen, setAdminHomeOpen] = React.useState(false);
   const [userMenuOpen, setUserMenuOpen] = React.useState(false);
   const [userDetailsOpen, setUserDetailsOpen] = React.useState(false);
+  const [logoutError, setLogoutError] = React.useState("");
   const [adminProfiles, setAdminProfiles] = React.useState<AdminHomeProfile[]>([]);
   const [profilesAccessDenied, setProfilesAccessDenied] = React.useState(false);
   const dropdownRefreshId = React.useRef(0);
@@ -93,7 +95,14 @@ export function Header({ onMenuClick }: HeaderProps) {
   }, [refreshAdminDropdownData]);
 
   const handleLogout = async () => {
-    await logout();
+    setLogoutError("");
+    try {
+      await logout();
+    } catch (error) {
+      console.error("Logout failed:", error);
+      setLogoutError("CRM could not confirm logout. Check your connection and try again.");
+      setUserMenuOpen(true);
+    }
   };
 
   const displayName = [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim();
@@ -117,12 +126,18 @@ export function Header({ onMenuClick }: HeaderProps) {
         <Button variant="ghost" size="icon" onClick={onMenuClick} className="shrink-0 lg:hidden" aria-label="Open navigation menu">
           <Menu className="h-4 w-4" />
         </Button>
+        <img
+          src="/dreamcode-logo.png"
+          alt="Company logo"
+          className="hidden h-10 w-36 shrink-0 object-contain sm:block"
+        />
         <div className="flex min-w-0 flex-1 justify-center">
           <div className="w-full min-w-0 max-w-3xl">
             <GlobalSearch />
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
+          <HomeHeaderActionsSlot />
           {showHomeSelector && (
             <DropdownMenu
               modal={false}
@@ -172,7 +187,7 @@ export function Header({ onMenuClick }: HeaderProps) {
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          <span className="max-w-[7rem] truncate px-2 text-sm sm:max-w-[14rem]" title={displayName || undefined}>
+          <span className="max-w-[7rem] truncate text-sm sm:max-w-[14rem]" title={displayName || undefined}>
             {displayName}
           </span>
           <DropdownMenu modal={false} open={userMenuOpen} onOpenChange={setUserMenuOpen}>
@@ -203,6 +218,7 @@ export function Header({ onMenuClick }: HeaderProps) {
                 <LogOut className="mr-2 h-4 w-4" />
                 Log out
               </DropdownMenuItem>
+              {logoutError && <p role="alert" className="px-2 py-1 text-xs text-destructive">{logoutError}</p>}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

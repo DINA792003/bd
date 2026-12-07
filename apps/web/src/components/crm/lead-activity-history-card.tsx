@@ -12,16 +12,23 @@ import { getTenantTimezone } from "@/lib/date-format";
 
 interface LeadActivityHistoryCardProps {
   leadId?: string;
+  leadCreatedAt?: string;
+  leadCreator?: HistoryEntry["user"];
   bookingId?: string;
   leadName?: string;
   refreshKey?: string;
   canViewAuditHistory?: boolean;
 }
 
-interface ActivityEntry {
+export interface ActivityEntry {
   id: string;
   type: string;
   subject: string;
+  action?: string;
+  objectType?: string;
+  objectId?: string | null;
+  oldValues?: Record<string, unknown> | null;
+  newValues?: Record<string, unknown> | null;
   description?: string | null;
   notes?: string | null;
   dueDate?: string | null;
@@ -57,9 +64,51 @@ interface DetailRow {
   value: string;
 }
 
+function workflowHistoryEntry(activity: ActivityEntry): HistoryEntry | null {
+  if (activity.feedType !== "WORKFLOW" || !activity.action || !activity.objectType) return null;
+  return {
+    id: activity.id,
+    action: activity.action,
+    objectType: activity.objectType,
+    objectId: activity.objectId,
+    oldValues: activity.oldValues,
+    newValues: activity.newValues,
+    createdAt: activity.createdAt,
+    user: activity.user,
+    impersonatedByName: activity.impersonatedByName,
+  };
+}
+
+function workflowChangeRows(
+  activity: ActivityEntry,
+  getLeadStatusLabel: (status: string) => string,
+): DetailRow[] {
+  const entry = workflowHistoryEntry(activity);
+  return entry ? historyDetailRows(entry, getLeadStatusLabel) : [];
+}
+
 type FeedEntry =
   | { kind: "activity"; id: string; date: string; activity: ActivityEntry }
-  | { kind: "history"; id: string; date: string; history: HistoryEntry };
+  | { kind: "history"; id: string; date: string; history: HistoryEntry }
+  | {
+      kind: "lead-created";
+      id: string;
+      date: string;
+      changes: LeadCreatedFieldChange[];
+      user?: HistoryEntry["user"];
+      impersonatedByName?: string | null;
+    };
+
+interface LeadCreatedFieldChange {
+  apiName: string;
+  label: string;
+  value: unknown;
+}
+
+export interface LeadCreationHistoryGroup {
+  entries: HistoryEntry[];
+  changes: LeadCreatedFieldChange[];
+}
 
 function displayValue(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
@@ -73,7 +122,7 @@ function shortSummary(value?: string | null): string | null {
   return summary.length > 90 ? `${summary.slice(0, 87)}...` : summary;
 }
 
-function formatDateTime(value?: string | null, includeYear = false): string | null {
+function formatDateTime(value?: string | null, includeYear = false, includeSeconds = false): string | null {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
@@ -83,8 +132,102 @@ function formatDateTime(value?: string | null, includeYear = false): string | nu
     ...(includeYear ? { year: "numeric" as const } : {}),
     hour: "numeric",
     minute: "2-digit",
+    ...(includeSeconds ? { second: "2-digit" as const } : {}),
     timeZone: getTenantTimezone(),
   }).format(date);
+}
+
+function isWithinLeadCreationWindow(date: string, leadCreatedAt: string): boolean {
+  const timestamp = new Date(date).getTime();
+  const createdAt = new Date(leadCreatedAt).getTime();
+  return !Number.isNaN(timestamp)
+    && !Number.isNaN(createdAt)
+    && Math.abs(timestamp - createdAt) <= 2 * 60 * 1000;
+}
+
+function salesforceLeadFieldChange(entry: HistoryEntry) {
+  if (entry.objectType !== "Lead" || entry.action !== "SF_TRIGGER_RULE") return null;
+  const rawField = typeof entry.newValues?.salesforceField === "string"
+    ? entry.newValues.salesforceField
+    : typeof entry.oldValues?.field === "string"
+      ? entry.oldValues.field
+      : null;
+  if (!rawField) return null;
+
+  const apiName = rawField.replace(/^sf_/i, "");
+  const labelWords = apiName
+    .replace(/__(?:c|r)$/i, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .trim()
+    .split(/\s+/);
+  const label = labelWords
+    .map((word) => word ? `${word[0].toUpperCase()}${word.slice(1)}` : word)
+    .join(" ");
+
+  return {
+    apiName,
+    label,
+    oldValue: entry.oldValues?.value,
+    newValue: entry.newValues?.value,
+  };
+}
+
+function salesforceHistoryValue(apiName: string, value: unknown): string {
+  if (
+    typeof value === "string"
+    && /(?:date|_on|_at|datetime)(?:__c)?$/i.test(apiName)
+  ) {
+    const includeSeconds = /T\d{2}:\d{2}:\d{2}/.test(value);
+    return formatDateTime(value, true, includeSeconds) || displayValue(value).replace(/_/g, " ");
+  }
+  return displayValue(value).replace(/_/g, " ");
+}
+
+export function groupLeadCreationHistory(
+  history: HistoryEntry[],
+  leadCreatedAt: string,
+): LeadCreationHistoryGroup | null {
+  const ruleEntries = history.filter((entry) => {
+    if (
+      entry.objectType !== "Lead"
+      || entry.action !== "SF_TRIGGER_RULE"
+      || !isWithinLeadCreationWindow(entry.createdAt, leadCreatedAt)
+    ) return false;
+    const event = entry.newValues?.event;
+    return typeof event === "string" && (
+      /\blead created\b/i.test(event)
+      || /\blead assigned by\b.*\bround robin\b/i.test(event)
+    );
+  });
+  const creationEntries = ruleEntries.filter((entry) => /\blead created\b/i.test(String(entry.newValues?.event || "")));
+  if (creationEntries.length === 0) return null;
+
+  const groupedEntries = [
+    ...ruleEntries,
+    ...history.filter((entry) => (
+      entry.objectType === "Lead"
+      && entry.action === "CREATE"
+      && isWithinLeadCreationWindow(entry.createdAt, leadCreatedAt)
+    )),
+  ];
+  const latestChangeByField = new Map<string, LeadCreatedFieldChange>();
+  for (const entry of [...ruleEntries].sort(
+    (first, second) => new Date(first.createdAt).getTime() - new Date(second.createdAt).getTime(),
+  )) {
+    const change = salesforceLeadFieldChange(entry);
+    if (!change) continue;
+    latestChangeByField.set(change.apiName, {
+      apiName: change.apiName,
+      label: change.label,
+      value: change.newValue,
+    });
+  }
+
+  return {
+    entries: groupedEntries,
+    changes: [...latestChangeByField.values()],
+  };
 }
 
 function fieldLabel(field: string): string {
@@ -96,11 +239,26 @@ function fieldLabel(field: string): string {
     .replace(/^./, (character) => character.toUpperCase());
 }
 
-function activityDetailRows(activity: ActivityEntry, userName: string): DetailRow[] {
+function customFieldLabel(field: string): string {
+  return field
+    .replace(/^sf_/i, "")
+    .replace(/__(?:c|r)$/i, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .trim()
+    .replace(/^./, (character) => character.toUpperCase());
+}
+
+export function activityDetailRows(
+  activity: ActivityEntry,
+  userName: string,
+  getLeadStatusLabel: (status: string) => string = (status) => status.replace(/_/g, " "),
+): DetailRow[] {
   const rows: DetailRow[] = [
     { label: "Recorded by", value: userName },
     { label: "Type", value: activityLabel(activity.type) },
   ];
+  rows.push(...workflowChangeRows(activity, getLeadStatusLabel));
   const add = (label: string, value?: string | number | null) => {
     if (value !== null && value !== undefined && String(value).trim()) {
       rows.push({ label, value: String(value).replace(/_/g, " ") });
@@ -136,6 +294,14 @@ function activityDetailRows(activity: ActivityEntry, userName: string): DetailRo
 export function historyDetailRows(entry: HistoryEntry, getLeadStatusLabel: (status: string) => string): DetailRow[] {
   const oldValues = entry.oldValues || {};
   const newValues = entry.newValues || {};
+  const salesforceChange = salesforceLeadFieldChange(entry);
+  if (salesforceChange) {
+    return [
+      { label: "Field", value: salesforceChange.label },
+      { label: "Original Value", value: salesforceHistoryValue(salesforceChange.apiName, salesforceChange.oldValue) },
+      { label: "New Value", value: salesforceHistoryValue(salesforceChange.apiName, salesforceChange.newValue) },
+    ];
+  }
   const changes = newValues.changes;
   if (entry.objectType === "Booking" && Array.isArray(changes)) {
     return changes.flatMap((change) => {
@@ -168,8 +334,23 @@ export function historyDetailRows(entry: HistoryEntry, getLeadStatusLabel: (stat
     "bookingId",
   ]);
   const fields = new Set([...Object.keys(oldValues), ...Object.keys(newValues)]);
+  const oldCustomFields = oldValues.customFields && typeof oldValues.customFields === "object" && !Array.isArray(oldValues.customFields)
+    ? oldValues.customFields as Record<string, unknown>
+    : {};
+  const newCustomFields = newValues.customFields && typeof newValues.customFields === "object" && !Array.isArray(newValues.customFields)
+    ? newValues.customFields as Record<string, unknown>
+    : {};
+  const customFieldRows = entry.objectType === "Lead"
+    ? [...new Set([...Object.keys(oldCustomFields), ...Object.keys(newCustomFields)])]
+      .filter((field) => JSON.stringify(oldCustomFields[field] ?? null) !== JSON.stringify(newCustomFields[field] ?? null))
+      .map((field) => ({
+        label: customFieldLabel(field),
+        value: `${salesforceHistoryValue(field, oldCustomFields[field])} → ${salesforceHistoryValue(field, newCustomFields[field])}`,
+      }))
+    : [];
 
   return [...fields]
+    .filter((field) => field !== "customFields")
     .filter((field) => !ignoredFields.has(field))
     .filter((field) => JSON.stringify(oldValues[field] ?? null) !== JSON.stringify(newValues[field] ?? null))
     .map((field) => {
@@ -190,11 +371,16 @@ export function historyDetailRows(entry: HistoryEntry, getLeadStatusLabel: (stat
           ? formatValue(newValue)
           : `${formatValue(oldValue)} → ${formatValue(newValue)}`,
       };
-    });
+    })
+    .concat(customFieldRows);
 }
 
 export function historyDescription(entry: HistoryEntry, getLeadStatusLabel: (status: string) => string): string {
   const recordLabel = entry.objectType === "Booking" ? "Booking" : "Lead";
+  const salesforceChange = salesforceLeadFieldChange(entry);
+  if (salesforceChange) {
+    return `${salesforceChange.label} changed from ${salesforceHistoryValue(salesforceChange.apiName, salesforceChange.oldValue)} to ${salesforceHistoryValue(salesforceChange.apiName, salesforceChange.newValue)}.`;
+  }
   const process = bookingProcess(entry);
   if (process === "created") return "Booking was created from a confirmed quotation and its unit was reserved.";
   if (process === "details") {
@@ -259,8 +445,15 @@ export function historyDescription(entry: HistoryEntry, getLeadStatusLabel: (sta
   return `${recordLabel} details updated.`;
 }
 
-function activityDescription(activity: ActivityEntry): string {
-  if (activity.feedType === "WORKFLOW") return shortSummary(activity.description) || "Lead workflow updated.";
+export function activityDescription(
+  activity: ActivityEntry,
+  getLeadStatusLabel: (status: string) => string = (status) => status.replace(/_/g, " "),
+): string {
+  if (activity.feedType === "WORKFLOW") {
+    const changedFields = workflowChangeRows(activity, getLeadStatusLabel).map((row) => row.label);
+    if (changedFields.length) return `Updated ${changedFields.join(", ")}.`;
+    return shortSummary(activity.description) || "Lead workflow updated.";
+  }
   if (activity.feedType === "CALL_DETAIL") {
     const status = activity.status?.replace(/_/g, " ").toLowerCase() || "logged";
     const duration = typeof activity.duration === "number"
@@ -331,6 +524,8 @@ function bookingWorkflowActivityPattern(process: string | null): RegExp | null {
 }
 
 export function historyTitle(entry: HistoryEntry): string {
+  const salesforceChange = salesforceLeadFieldChange(entry);
+  if (salesforceChange) return salesforceChange.label;
   if (entry.objectType === "Booking") {
     const process = bookingProcess(entry);
     if (process === "created") return "Booking Created";
@@ -346,6 +541,7 @@ export function historyTitle(entry: HistoryEntry): string {
   const knownTitles: Record<string, string> = {
     CREATE: "Lead Created",
     OWNER_CHANGED: "Lead Re-Assigned",
+    RR_LEAD_ASSIGNED: "RR LEAD ASSIGNED",
     MOVE_TO_RECOVERY: "Lead marked as lost",
     PUSH_TO_SVC: "Pushed to SVC",
     TASK_CREATED: "Task Created",
@@ -386,8 +582,10 @@ function actorSummary(entry: FeedEntry, userName: string): string {
     const label = activityLabel(entry.activity.type).toLowerCase();
     return `${userName} logged ${label}`;
   }
+  if (entry.kind === "lead-created") return `${userName} created this lead`;
   if (entry.history.action === "TASK_CREATED") return `${userName} had a task`;
   if (entry.history.action === "FOLLOW_UP_CREATED") return `${userName} had a follow-up`;
+  if (entry.history.objectType === "Lead" && entry.history.action === "SF_TRIGGER_RULE") return `${userName} changed a field`;
   const process = bookingProcess(entry.history);
   if (process === "created") return `${userName} created this booking`;
   if (process === "details") return `${userName} changed booking information`;
@@ -401,6 +599,8 @@ function actorSummary(entry: FeedEntry, userName: string): string {
 
 export default function LeadActivityHistoryCard({
   leadId,
+  leadCreatedAt,
+  leadCreator,
   bookingId,
   refreshKey,
   canViewAuditHistory = false,
@@ -467,6 +667,21 @@ export default function LeadActivityHistoryCard({
   }, [refresh, refreshKey]);
 
   const entries = React.useMemo<FeedEntry[]>(() => {
+    const creationGroup = !isBooking && leadCreatedAt
+      ? groupLeadCreationHistory(history, leadCreatedAt)
+      : null;
+    const groupedCreation = creationGroup?.changes.length ? creationGroup : null;
+    const creationTime = leadCreatedAt || "";
+    const groupedHistoryIds = new Set(groupedCreation?.entries.map((entry) => entry.id) || []);
+    const creationAudit = groupedCreation?.entries.find((entry) => entry.action === "CREATE");
+    const leadCreatedEntry: FeedEntry | null = groupedCreation ? {
+      kind: "lead-created",
+      id: `lead-created-${leadId || recordId}`,
+      date: creationTime,
+      changes: groupedCreation.changes,
+      user: creationAudit?.user || leadCreator,
+      impersonatedByName: creationAudit?.impersonatedByName,
+    } : null;
     const activityEntries: FeedEntry[] = activities.map((activity) => ({
       kind: "activity",
       id: `activity-${activity.id}`,
@@ -475,6 +690,7 @@ export default function LeadActivityHistoryCard({
     }));
     const activityIds = new Set(activities.map((activity) => activity.id));
     const visibleHistory = history.filter((entry) => {
+      if (groupedHistoryIds.has(entry.id)) return false;
       const representedAsActivity =
         entry.action === "TASK_CREATED" || entry.action === "FOLLOW_UP_CREATED";
       const bookingActivityPattern = isBooking ? bookingWorkflowActivityPattern(bookingProcess(entry)) : null;
@@ -512,10 +728,10 @@ export default function LeadActivityHistoryCard({
       date: entry.createdAt,
       history: entry,
     }));
-    return [...activityEntries, ...historyEntries].sort(
+    return [...activityEntries, ...historyEntries, ...(leadCreatedEntry ? [leadCreatedEntry] : [])].sort(
       (first, second) => new Date(second.date).getTime() - new Date(first.date).getTime(),
     );
-  }, [activities, history, isBooking]);
+  }, [activities, history, isBooking, leadCreatedAt, leadCreator, leadId, recordId]);
 
   const groupedEntries = React.useMemo(() => {
     const groups = new Map<string, FeedEntry[]>();
@@ -564,19 +780,36 @@ export default function LeadActivityHistoryCard({
                 </div>
                 <div className="pt-2">
                   {monthEntries.map((entry, index) => {
-                    const user = entry.kind === "activity" ? entry.activity.user : entry.history.user;
-                    const via = entry.kind === "activity" ? entry.activity.impersonatedByName : entry.history.impersonatedByName;
+                    const user = entry.kind === "activity"
+                      ? entry.activity.user
+                      : entry.kind === "history"
+                        ? entry.history.user
+                        : entry.user;
+                    const via = entry.kind === "activity"
+                      ? entry.activity.impersonatedByName
+                      : entry.kind === "history"
+                        ? entry.history.impersonatedByName
+                        : entry.impersonatedByName;
                     const baseName = user ? `${user.firstName} ${user.lastName}`.trim() : "System";
                     const userName = via ? `${baseName} (via Superadmin: ${via})` : baseName;
                     const title = entry.kind === "activity"
                       ? timelineTitle(entry.activity.subject || `${activityLabel(entry.activity.type)} Activity`)
-                      : historyTitle(entry.history);
+                      : entry.kind === "lead-created"
+                        ? "Lead Created"
+                        : historyTitle(entry.history);
                     const details = entry.kind === "activity"
-                      ? activityDescription(entry.activity)
-                      : historyDescription(entry.history, getLeadStatusLabel);
+                      ? activityDescription(entry.activity, getLeadStatusLabel)
+                      : entry.kind === "lead-created"
+                        ? `Lead created with ${entry.changes.length} field ${entry.changes.length === 1 ? "change" : "changes"}.`
+                        : historyDescription(entry.history, getLeadStatusLabel);
                     const detailRows = entry.kind === "activity"
-                      ? activityDetailRows(entry.activity, userName)
-                      : historyDetailRows(entry.history, getLeadStatusLabel);
+                      ? activityDetailRows(entry.activity, userName, getLeadStatusLabel)
+                      : entry.kind === "lead-created"
+                        ? entry.changes.map((change) => ({
+                            label: change.label,
+                            value: salesforceHistoryValue(change.apiName, change.value),
+                          }))
+                        : historyDetailRows(entry.history, getLeadStatusLabel);
 
                     return (
                       <div key={entry.id} className="relative pb-2 pl-7 last:pb-0">

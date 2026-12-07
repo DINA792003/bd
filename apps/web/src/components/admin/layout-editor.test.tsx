@@ -96,6 +96,70 @@ describe("layout editor", () => {
     expect(within(preview).getByText("Lead")).toBeInTheDocument();
   });
 
+  it("compacts sparse rows while preserving columns and explicit blank items in the preview", async () => {
+    render(
+      <LayoutEditor
+        objectName="SiteVisit"
+        layout={{
+          id: "layout-grid",
+          name: "Site Visit Layout",
+          sections: {
+            version: 2,
+            apiName: "site-visit-layout",
+            sections: [{
+              id: "schedule",
+              title: "Schedule",
+              columns: 2,
+              order: 0,
+              showOnEdit: true,
+              showOnDetail: true,
+              tabOrder: "left-right",
+              items: [
+                { id: "first", type: "field", fieldApiName: "First__c", column: 1, row: 0 },
+                { id: "blank", type: "blank", column: 1, row: 1 },
+                { id: "second", type: "field", fieldApiName: "Second__c", column: 2, row: 0 },
+                { id: "blank-right", type: "blank", column: 2, row: 1 },
+                { id: "third", type: "field", fieldApiName: "Third__c", column: 2, row: 29 },
+              ],
+            }],
+          },
+        }}
+        fields={[
+          { name: "First__c", label: "First", fieldType: "text" },
+          { name: "Second__c", label: "Second", fieldType: "text" },
+          { name: "Third__c", label: "Third", fieldType: "text" },
+        ]}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+        onAssign={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Preview As/ }));
+    const preview = await screen.findByRole("dialog");
+    expect(within(preview).getByText("Schedule")).toBeInTheDocument();
+    expect(within(preview).getByText("First").closest("[data-layout-field]")).toHaveStyle({
+      gridColumnStart: "1",
+      gridRowStart: "1",
+    });
+    expect(within(preview).getByText("Second").closest("[data-layout-field]")).toHaveStyle({
+      gridColumnStart: "2",
+      gridRowStart: "1",
+    });
+    expect(within(preview).getByText("Third").closest("[data-layout-field]")).toHaveStyle({
+      gridColumnStart: "2",
+      gridRowStart: "3",
+    });
+    expect(preview.querySelector('[data-layout-blank="blank"]')).toHaveStyle({
+      gridColumnStart: "1",
+      gridRowStart: "2",
+    });
+    expect(preview.querySelector('[data-layout-blank="blank-right"]')).toHaveStyle({
+      gridColumnStart: "2",
+      gridRowStart: "2",
+    });
+  });
+
   it("uses a single-field drag preview and moves or adds only the dragged field", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(

@@ -110,7 +110,7 @@ function ChartFrame({
           </div>
         ) : null}
         <div
-          className="min-h-0 min-w-0 flex-1 overflow-auto"
+          className={`min-h-0 min-w-0 flex-1 ${minWidth ? "overflow-x-auto" : "overflow-x-hidden"} ${minHeight ? "overflow-y-auto [scrollbar-gutter:stable]" : "overflow-y-hidden"}`}
           role={minWidth || minHeight ? "region" : undefined}
           aria-label={minWidth || minHeight ? "Scrollable chart" : undefined}
           tabIndex={minWidth || minHeight ? 0 : undefined}

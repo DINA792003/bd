@@ -3,10 +3,13 @@
 const API_BASE_URL = '/api/proxy';
 const SESSION_TOKEN_KEY = 'crm-session-token';
 const SESSION_LAST_ACTIVITY_KEY = 'crm-session-last-activity';
+const AUTH_EVENT_CHANNEL_NAME = 'crm-auth-session';
+const AUTH_EVENT_STORAGE_KEY = 'crm-auth-session-event';
+const AUTH_EVENT_SOURCE_ID = `${Date.now()}-${Math.random()}`;
 export const SESSION_ACTIVITY_STORAGE_PREFIX = `${SESSION_LAST_ACTIVITY_KEY}:`;
 export const SUPERADMIN_SESSION_KEY = 'crm-superadmin-session';
 export const IMPERSONATION_META_KEY = 'crm-impersonation-meta';
-export const SESSION_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+export const SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 export function impersonationMeta(): { returnPath: string } | null {
   if (typeof window === 'undefined') return null;
@@ -24,6 +27,11 @@ export function rememberSuperadminSession(token: string, returnPath: string) {
   if (typeof window === 'undefined') return;
   window.sessionStorage.setItem(SUPERADMIN_SESSION_KEY, token);
   window.sessionStorage.setItem(IMPERSONATION_META_KEY, JSON.stringify({ returnPath }));
+}
+
+export function rememberOriginalSession(token: string) {
+  if (typeof window === 'undefined') return;
+  window.sessionStorage.setItem(SUPERADMIN_SESSION_KEY, token);
 }
 
 export function restoreSuperadminSession(token?: string | null) {
@@ -147,7 +155,123 @@ export async function fetchAuthenticatedImage(url: string): Promise<string> {
 
 type SessionRefreshResult = { token: string } | { invalid: boolean; error?: unknown };
 let sessionRefresh: { token: string; promise: Promise<SessionRefreshResult> } | null = null;
+let sessionBootstrap: Promise<boolean> | null = null;
+let authBroadcastChannel: BroadcastChannel | null = null;
 let redirectingToLogin = false;
+
+export type AuthSessionEvent = 'logout' | 'session-changed';
+
+export function broadcastAuthSessionEvent(type: AuthSessionEvent): void {
+  if (typeof window === 'undefined') return;
+  const event = { type, id: `${Date.now()}-${Math.random()}`, sourceId: AUTH_EVENT_SOURCE_ID };
+  if (typeof BroadcastChannel !== 'undefined') {
+    authBroadcastChannel ??= new BroadcastChannel(AUTH_EVENT_CHANNEL_NAME);
+    authBroadcastChannel.postMessage(event);
+  }
+  try {
+    window.localStorage.setItem(AUTH_EVENT_STORAGE_KEY, JSON.stringify(event));
+  } catch {
+    // BroadcastChannel remains available when shared storage is blocked.
+  }
+}
+
+export function subscribeToAuthSessionEvents(handler: (type: AuthSessionEvent) => void): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const seenEvents = new Set<string>();
+  const onMessage = (data: unknown) => {
+    if (!data || typeof data !== 'object' || !('type' in data) ||
+        (data.type !== 'logout' && data.type !== 'session-changed')) return;
+    if ('sourceId' in data && data.sourceId === AUTH_EVENT_SOURCE_ID) return;
+    if ('id' in data && typeof data.id === 'string') {
+      if (seenEvents.has(data.id)) return;
+      seenEvents.add(data.id);
+      if (seenEvents.size > 50) {
+        const oldest = seenEvents.values().next().value;
+        if (oldest) seenEvents.delete(oldest);
+      }
+    }
+    handler(data.type);
+  };
+  const channel = typeof BroadcastChannel === 'undefined'
+    ? null
+    : new BroadcastChannel(AUTH_EVENT_CHANNEL_NAME);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== AUTH_EVENT_STORAGE_KEY || !event.newValue) return;
+    try {
+      onMessage(JSON.parse(event.newValue) as unknown);
+    } catch {
+      return;
+    }
+  };
+  channel?.addEventListener('message', (event: MessageEvent<unknown>) => onMessage(event.data));
+  window.addEventListener('storage', onStorage);
+  return () => {
+    channel?.close();
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+function isSessionRefreshConflict(error: unknown): boolean {
+  return axios.isAxiosError(error) && error.response?.status === 409;
+}
+
+// A 409 that survives every retry means this browser holds a refresh cookie the
+// server has already rotated past (a genuine two-tab race clears on the first
+// retry). It never fixes itself, so end the stuck browser session and start a
+// fresh one; the user then simply sees the login page instead of a white page.
+async function resetStuckBrowserSession(): Promise<void> {
+  try {
+    await api.post<ApiResponse>('/api/auth/logout');
+  } catch {
+    // Best effort: the follow-up refresh still issues a new browser session.
+  }
+  clearSessionToken();
+  broadcastAuthSessionEvent('logout');
+}
+
+export function bootstrapSession(): Promise<boolean> {
+  if (getSessionToken()) return Promise.resolve(true);
+  if (sessionBootstrap) return sessionBootstrap;
+  const run = async () => {
+    const request = async (): Promise<boolean> => {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+          const response = await api.post<ApiResponse>('/api/auth/refresh');
+          return typeof response.data?.data?.token === 'string';
+        } catch (error) {
+          if (!isSessionRefreshConflict(error)) throw error;
+          if (attempt === 5) break;
+          await new Promise((resolve) => setTimeout(resolve, Math.min(100 * (2 ** attempt), 2_000)));
+        }
+      }
+      await resetStuckBrowserSession();
+      try {
+        const response = await api.post<ApiResponse>('/api/auth/refresh');
+        return typeof response.data?.data?.token === 'string';
+      } catch (error) {
+        if (isSessionRefreshConflict(error)) return false;
+        throw error;
+      }
+    };
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+    if (locks) return locks.request('dct-crm-session-refresh', request);
+    return request();
+  };
+  const promise = run();
+  sessionBootstrap = promise;
+  const clearBootstrap = () => {
+    if (sessionBootstrap === promise) sessionBootstrap = null;
+  };
+  void promise.then(clearBootstrap, clearBootstrap);
+  return promise;
+}
+
+export function withBrowserLoginLock<T>(callback: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  return locks
+    ? locks.request('dct-crm-session-login', callback).then((result) => result)
+    : callback();
+}
 
 async function refreshAccessToken(failedToken: string): Promise<SessionRefreshResult> {
   const currentToken = getSessionToken();
@@ -171,7 +295,9 @@ async function refreshAccessToken(failedToken: string): Promise<SessionRefreshRe
           await new Promise((resolve) => setTimeout(resolve, Math.min(100 * (2 ** attempt), 2_000)));
           continue;
         }
-        return { invalid: status === 401, ...(status === 401 ? {} : { error }) };
+        // A conflict that never clears is a dead session: send the user to login.
+        const invalid = status === 401 || status === 409;
+        return { invalid, ...(invalid ? {} : { error }) };
       }
     }
     return { invalid: false };
@@ -225,6 +351,12 @@ export function redirectToLoginAfterSessionExpiry() {
   redirectingToLogin = true;
   clearSessionToken();
   window.location.replace(`/login?${params.toString()}`);
+}
+
+export function redirectToLoginAfterLogout() {
+  if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+    window.location.replace('/login');
+  }
 }
 
 if (
@@ -324,7 +456,10 @@ api.interceptors.response.use(
         response.config.url?.includes('/auth/stop-impersonation') ||
         response.config.url?.includes('/impersonate'))
     ) {
-      setSessionToken(token, false);
+      setSessionToken(token, response.config.url?.includes('/impersonate') === true);
+      if (response.config.url?.includes('/impersonate')) {
+        broadcastAuthSessionEvent('session-changed');
+      }
     }
     return response;
   },
@@ -405,11 +540,31 @@ export const listViewApi = {
 
 // Auth API
 export const authApi = {
-  login: (email: string, password: string) =>
-    api.post<ApiResponse>('/api/auth/login', { email, password }),
+  login: async (email: string, password: string) => {
+    try {
+      return await api.post<ApiResponse>('/api/auth/login', { email, password });
+    } catch (error) {
+      const inUse = axios.isAxiosError(error) &&
+        error.response?.status === 409 &&
+        (error.response.data as ApiResponse | undefined)?.code === 'BROWSER_SESSION_IN_USE';
+      if (
+        !inUse ||
+        typeof window === 'undefined' ||
+        getSessionToken() ||
+        !window.confirm('This browser is still signed in as a different user. Sign that user out here and continue?')
+      ) {
+        throw error;
+      }
+      await resetStuckBrowserSession();
+      sessionBootstrap = null;
+      await bootstrapSession();
+      return api.post<ApiResponse>('/api/auth/login', { email, password });
+    }
+  },
   logout: () => api.post<ApiResponse>('/api/auth/logout'),
   me: () => api.get<ApiResponse>('/api/auth/me'),
   refresh: () => api.post<ApiResponse>('/api/auth/refresh'),
+  bootstrap: () => bootstrapSession(),
   heartbeat: () => api.post<ApiResponse>('/api/auth/heartbeat'),
   sessions: () => api.get<ApiResponse>('/api/auth/sessions'),
   endSession: (id: string) => api.post<ApiResponse>(`/api/auth/sessions/${id}/end`),
@@ -480,6 +635,8 @@ export const impersonationApi = {
 export const leadApi = {
   list: (params?: Record<string, any>) =>
     api.get<ApiResponse>('/api/leads', { params }),
+  filterOwners: (showMe: "mine" | "team" | "all") =>
+    api.get<ApiResponse>('/api/leads/filter-owners', { params: { showMe } }),
   statuses: () =>
     api.get<ApiResponse>('/api/leads/statuses'),
   salesUsers: () =>
@@ -561,6 +718,8 @@ export const siteVisitApi = {
     api.post<ApiResponse>('/api/site-visits', data),
   update: (id: string, data: any) =>
     api.put<ApiResponse>(`/api/site-visits/${id}`, data),
+  updateLayout: (id: string, data: Record<string, unknown>) =>
+    api.put<ApiResponse>(`/api/site-visits/${id}/layout`, data),
   delete: (id: string) =>
     api.delete<ApiResponse>(`/api/site-visits/${id}`),
   complete: (id: string, data: {
@@ -823,8 +982,40 @@ export const objectDefinitionApi = {
 
 // Data Administration API
 export const dataAdministrationApi = {
-  import: (objectName: string, fields: string[], csv: string, headers?: Record<string, string>) =>
-    api.post<ApiResponse>('/api/data-administration/import', { objectName, fields, csv }, { headers }),
+  import: (
+    objectName: string,
+    fields: string[],
+    csv: string,
+    headers?: Record<string, string>,
+    asyncJob = false,
+    fileName?: string,
+    rowKeys?: string[],
+    jobOptions?: { batchSize?: number; threads?: number },
+  ) =>
+    api.post<ApiResponse>('/api/data-administration/import', {
+      objectName,
+      fields,
+      csv,
+      ...(asyncJob ? { async: true } : {}),
+      ...(fileName ? { fileName } : {}),
+      ...(rowKeys ? { rowKeys } : {}),
+      ...(asyncJob && jobOptions ? jobOptions : {}),
+    }, { headers }),
+  leadImportJob: (jobId: string, since?: string) =>
+    api.get<ApiResponse>(`/api/data-administration/import/lead-jobs/${encodeURIComponent(jobId)}`, {
+      params: since ? { since } : undefined,
+    }),
+  cancelLeadImportJob: (jobId: string) =>
+    api.post<ApiResponse>(`/api/data-administration/import/lead-jobs/${encodeURIComponent(jobId)}/cancel`),
+  cancelLeadImportJobOnUnload: (jobId: string) => {
+    const token = getSessionToken();
+    void fetch(`${API_BASE_URL}/api/data-administration/import/lead-jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+      keepalive: true,
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }).catch(() => undefined);
+  },
   leadImportProfiles: () =>
     api.get<ApiResponse>('/api/data-administration/import/lead-status-profiles'),
   update: (objectName: string, payload: Record<string, any>, headers?: Record<string, string>) =>
@@ -851,6 +1042,11 @@ export const reportApi = {
     api.delete<ApiResponse>(`/api/reports/${id}`),
   execute: (id: string, params?: Record<string, any>) =>
     api.post<ApiResponse>(`/api/reports/${id}/execute`, params),
+  export: (id: string, format: "csv" | "excel" | "pdf", tenantId?: string) =>
+    api.get<Blob>(`/api/reports/${id}/export`, {
+      params: { format, ...(tenantId ? { tenantId } : {}) },
+      responseType: "blob",
+    }),
 };
 
 // Dashboard API
@@ -943,10 +1139,14 @@ export const aiApi = {
 
 // User API
 export const userApi = {
+  getOwnWorkMode: () =>
+    api.get<ApiResponse<{ workMode: boolean }>>('/api/setup/users/me/work-mode'),
   list: (params?: Record<string, any>) =>
     api.get<ApiResponse>('/api/setup/users', { params }),
   get: (id: string) =>
     api.get<ApiResponse>(`/api/setup/users/${id}`),
+  setWorkMode: (id: string, workMode: boolean) =>
+    api.put<ApiResponse>(`/api/setup/users/${id}/work-mode`, { workMode }),
   create: (data: {
     email: string;
     firstName: string;
@@ -1044,6 +1244,8 @@ export const objectManagerApi = {
 
   listFields: (objectName: string, params?: { includeSystem?: boolean; includeInactive?: boolean }) =>
     api.get<ApiResponse>(`/api/fields/${objectName}`, { params }),
+  enableAllFieldVisibility: () =>
+    api.put<ApiResponse>('/api/fields/visibility/all'),
   getField: (objectName: string, fieldId: string) =>
     api.get<ApiResponse>(`/api/fields/${objectName}/${fieldId}`),
   createField: (objectName: string, data: any) =>

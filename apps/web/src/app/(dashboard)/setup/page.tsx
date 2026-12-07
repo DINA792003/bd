@@ -140,7 +140,9 @@ export default function SetupPage() {
       <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
         {groups.map((group) => {
           const visibleItems = group.items.filter(
-            (item) => item.href !== "/admin/object-manager" || canManageObjects,
+            (item) =>
+              (item.href !== "/admin/object-manager" || canManageObjects) &&
+              (item.href !== "/setup/integrations/api-access" || isSuperAdmin),
           );
           if (visibleItems.length === 0) return null;
           return (

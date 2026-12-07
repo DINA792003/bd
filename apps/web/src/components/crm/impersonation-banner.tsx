@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { impersonationApi, restoreSuperadminSession } from "@/lib/api";
+import { broadcastAuthSessionEvent, impersonationApi, restoreSuperadminSession } from "@/lib/api";
 
 interface ImpersonationStatus {
   active: boolean;
@@ -27,6 +27,7 @@ export function ImpersonationBanner() {
   const [status, setStatus] = React.useState<ImpersonationStatus | null>(null);
   const [now, setNow] = React.useState(() => Date.now());
   const [exiting, setExiting] = React.useState(false);
+  const [exitError, setExitError] = React.useState("");
 
   const load = React.useCallback(async () => {
     try {
@@ -56,13 +57,17 @@ export function ImpersonationBanner() {
   const exit = async () => {
     if (exiting) return;
     setExiting(true);
+    setExitError("");
     try {
       const response = await impersonationApi.exit();
       const token = response.data?.data?.token as string | undefined;
       const returnPath = (response.data?.data?.returnPath as string | undefined) || status.returnPath || "/admin/companies";
       restoreSuperadminSession(token);
+      broadcastAuthSessionEvent("session-changed");
       window.location.assign(returnPath);
-    } catch {
+    } catch (error) {
+      console.error("Unable to exit the impersonation session:", error);
+      setExitError("Unable to return to the Superadmin session. Try again.");
       setExiting(false);
     }
   };
@@ -77,6 +82,7 @@ export function ImpersonationBanner() {
         {status.viewOnly ? " · View only" : ""}
         {remaining ? ` · Time left ${remaining}` : ""}
       </span>
+      {exitError && <span role="alert" className="text-red-950">{exitError}</span>}
       <button
         type="button"
         className="rounded-md border border-neutral-950 bg-neutral-950 px-3 py-1 text-white hover:bg-neutral-800 disabled:opacity-60"

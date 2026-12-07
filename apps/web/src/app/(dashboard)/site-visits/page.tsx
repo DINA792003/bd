@@ -27,6 +27,7 @@ import { Label } from "@/components/ui/label";
 import { useAuth } from "@/contexts/auth-context";
 import { subscribeToSiteVisitListUpdates } from "@/lib/site-visit-list-events";
 import { formatLeadName } from "@/lib/lead-name";
+import { useSiteVisitStatusOptions } from "@/hooks/use-site-visit-status-options";
 
 interface SiteVisit {
   id: string;
@@ -78,15 +79,7 @@ const statusColors: Record<string, string> = {
   RESCHEDULED: "bg-violet-100 text-violet-800",
 };
 
-const statusLabels: Record<string, string> = {
-  SCHEDULED: "Scheduled",
-  COMPLETED: "Completed",
-  CANCELLED: "Cancelled",
-  MISSED: "Missed",
-  RESCHEDULED: "Rescheduled",
-};
-
-const columns: ColumnDef<SiteVisit>[] = [
+const makeColumns = (statusLabels: Record<string, string>): ColumnDef<SiteVisit>[] => [
   {
     accessorKey: "siteVisitNumber",
     header: "SV Number",
@@ -201,6 +194,8 @@ export default function SiteVisitsPage() {
   const router = useRouter();
   const { toast } = useToast();
   const { hasEffectivePermission } = useAuth();
+  const { options: statusOptions, labels: statusLabels, error: statusOptionsError } = useSiteVisitStatusOptions();
+  const columns = React.useMemo(() => makeColumns(statusLabels), [statusLabels]);
   const listViews = useListView("SITE_VISIT");
   const [currentPage, setCurrentPage] = React.useState(1);
   const [filters, setFilters] = React.useState({ status: "" });
@@ -374,6 +369,7 @@ export default function SiteVisitsPage() {
       />
 
       {listViews.dialog}
+      {statusOptionsError && <p role="alert" className="text-sm text-destructive">{statusOptionsError}</p>}
       <div className="space-y-4">
         <CommonFilterPanel
           onReset={() => {
@@ -403,11 +399,7 @@ export default function SiteVisitsPage() {
             }}
             options={[
               { label: "All Statuses", value: "" },
-              { label: "Scheduled", value: "SCHEDULED" },
-              { label: "Completed", value: "COMPLETED" },
-              { label: "Cancelled", value: "CANCELLED" },
-              { label: "Missed", value: "MISSED" },
-              { label: "Rescheduled", value: "RESCHEDULED" },
+              ...statusOptions,
             ]}
           />
           <FilterDate

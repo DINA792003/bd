@@ -363,7 +363,13 @@ canvas {
   }
 
   .dashboard-shell [data-dashboard-sidebar][data-expanded="true"] ~ .dashboard-main {
-    padding-left: 15rem;
+    padding-left: 248px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-main {
+    transition: none;
   }
 }
 

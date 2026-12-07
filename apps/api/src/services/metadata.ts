@@ -6,6 +6,8 @@ import { ensureRoundRobinObjectsOnce } from './roundRobinObjects';
 import { parseLayoutDocument } from '@dct-crm/shared';
 
 const metadataCache = new Map<string, { data: any; expires: number }>();
+const metadataLoads = new Map<string, Promise<unknown>>();
+const metadataVersions = new Map<string, number>();
 const CACHE_TTL = 5 * 60 * 1000;
 
 function getCacheKey(tenantId: string, key: string) {
@@ -23,6 +25,29 @@ function getCached(tenantId: string, key: string) {
 function setCache(tenantId: string, key: string, data: any) {
   const cacheKey = getCacheKey(tenantId, key);
   metadataCache.set(cacheKey, { data, expires: Date.now() + CACHE_TTL });
+}
+
+async function getCachedOrLoad<T>(tenantId: string, key: string, load: () => Promise<T>): Promise<T> {
+  const cached = getCached(tenantId, key);
+  if (cached !== null) return cached as T;
+
+  const cacheKey = getCacheKey(tenantId, key);
+  const pending = metadataLoads.get(cacheKey);
+  if (pending) return pending as Promise<T>;
+
+  const version = metadataVersions.get(tenantId) || 0;
+  const loading = Promise.resolve()
+    .then(load)
+    .then((data) => {
+      if ((metadataVersions.get(tenantId) || 0) === version) setCache(tenantId, key, data);
+      return data;
+    });
+  metadataLoads.set(cacheKey, loading);
+  const clearLoading = () => {
+    if (metadataLoads.get(cacheKey) === loading) metadataLoads.delete(cacheKey);
+  };
+  void loading.then(clearLoading, clearLoading);
+  return loading;
 }
 
 function getVirtualStandardFields(object: { id: string; name: string }) {
@@ -50,13 +75,15 @@ function getVirtualStandardFields(object: { id: string; name: string }) {
   }));
 }
 
-export function invalidateCache(tenantId: string, objectName?: string) {
-  if (objectName) {
-    const keys = Array.from(metadataCache.keys()).filter(k => k.startsWith(tenantId));
-    keys.forEach(k => metadataCache.delete(k));
-  } else {
-    const keys = Array.from(metadataCache.keys()).filter(k => k.startsWith(tenantId));
-    keys.forEach(k => metadataCache.delete(k));
+export function invalidateCache(tenantId: string, _objectName?: string) {
+  void _objectName;
+  metadataVersions.set(tenantId, (metadataVersions.get(tenantId) || 0) + 1);
+  const prefix = `${tenantId}:`;
+  for (const key of metadataCache.keys()) {
+    if (key.startsWith(prefix)) metadataCache.delete(key);
+  }
+  for (const key of metadataLoads.keys()) {
+    if (key.startsWith(prefix)) metadataLoads.delete(key);
   }
 }
 
@@ -193,13 +220,16 @@ async function materializeEditableCatalogFields(
   tenantId: string,
   objectId: string,
   objectName: string,
-  existingNames: string[],
+  existingFields: Array<{ name: string; label: string }>,
 ) {
   const config = REPORT_OBJECTS[objectName];
   if (!config) return false;
 
-  const names = new Set(existingNames);
-  const missing = Object.entries(config.fields).filter(([name]) => !names.has(name));
+  const names = new Set(existingFields.map((field) => field.name));
+  const labels = new Set(existingFields.map((field) => field.label.trim().toLocaleLowerCase()));
+  const missing = Object.entries(config.fields).filter(([name, field]) =>
+    !names.has(name) && !labels.has(field.label.trim().toLocaleLowerCase()),
+  );
   if (missing.length === 0) return false;
 
   await prisma.fieldDefinition.createMany({
@@ -219,7 +249,7 @@ async function materializeEditableCatalogFields(
       isSystemField: false,
       isCustomField: true,
       isStandardField: false,
-      displayOrder: existingNames.length + displayOrder,
+      displayOrder: existingFields.length + displayOrder,
       createdBy: 'system',
     })),
     skipDuplicates: true,
@@ -229,40 +259,55 @@ async function materializeEditableCatalogFields(
 }
 
 export async function getAllFieldDefinitions(tenantId: string, objectId: string, objectName?: string) {
-  const loadFields = () => prisma.fieldDefinition.findMany({
-    where: { tenantId, objectId },
-    include: {
-      picklistValues: {
-        where: { isActive: true },
-        orderBy: { displayOrder: 'asc' },
+  const cacheKey = `allFields:${objectId}:${objectName?.toLowerCase() || ''}`;
+  return getCachedOrLoad(tenantId, cacheKey, async () => {
+    const loadFields = () => prisma.fieldDefinition.findMany({
+      where: { tenantId, objectId },
+      include: {
+        picklistValues: {
+          where: { isActive: true },
+          orderBy: { displayOrder: 'asc' },
+        },
       },
-    },
-    orderBy: { displayOrder: 'asc' },
-  });
-  let fields = await loadFields();
-  if (fields.length === 0 || objectName?.toLowerCase() === 'lead') {
-    const resolvedName = objectName || (await prisma.objectDefinition.findFirst({
-      where: { id: objectId, tenantId },
-      select: { name: true },
-    }))?.name;
-    if (resolvedName && await materializeEditableCatalogFields(tenantId, objectId, resolvedName, fields.map((field) => field.name))) {
-      fields = await loadFields();
+      orderBy: { displayOrder: 'asc' },
+    });
+    let fields = await loadFields();
+    if (fields.length === 0 || objectName?.toLowerCase() === 'lead') {
+      const resolvedName = objectName || (await prisma.objectDefinition.findFirst({
+        where: { id: objectId, tenantId },
+        select: { name: true },
+      }))?.name;
+      if (resolvedName && await materializeEditableCatalogFields(
+        tenantId,
+        objectId,
+        resolvedName,
+        fields.map((field) => ({ name: field.name, label: field.label })),
+      )) {
+        fields = await loadFields();
+      }
     }
-  }
-  if (fields.length > 0 && objectName?.toLowerCase() !== 'lead') return omitHiddenUserFields(objectName, fields);
+    if (fields.length > 0 && objectName?.toLowerCase() !== 'lead') return omitHiddenUserFields(objectName, fields);
 
-  const object = await prisma.objectDefinition.findFirst({ where: { id: objectId, tenantId }, select: { id: true, name: true } });
-  if (!object) return fields;
+    const object = await prisma.objectDefinition.findFirst({ where: { id: objectId, tenantId }, select: { id: true, name: true } });
+    if (!object) return fields;
 
-  const virtualFields = getVirtualStandardFields(object);
-  if (fields.length === 0) return omitHiddenUserFields(object.name, virtualFields);
-  if (object.name.toLowerCase() !== 'lead') return omitHiddenUserFields(object.name, fields);
+    const virtualFields = getVirtualStandardFields(object);
+    if (fields.length === 0) return omitHiddenUserFields(object.name, virtualFields);
+    if (object.name.toLowerCase() !== 'lead') return omitHiddenUserFields(object.name, fields);
 
-  const fieldNames = new Set(fields.map((field) => field.name));
-  return omitHiddenUserFields(object.name, [
-    ...fields,
-    ...virtualFields.filter((field) => !fieldNames.has(field.name)),
-  ]);
+    const fieldNames = new Set(fields.map((field) => field.name));
+    const fieldLabels = new Set(fields.map((field) => field.label.trim().toLocaleLowerCase()));
+    return omitHiddenUserFields(object.name, [
+      ...fields,
+      ...virtualFields.filter((field) => {
+        const label = field.label.trim().toLocaleLowerCase();
+        if (fieldNames.has(field.name) || fieldLabels.has(label)) return false;
+        fieldNames.add(field.name);
+        fieldLabels.add(label);
+        return true;
+      }),
+    ]);
+  });
 }
 
 export async function getPicklistFieldConfiguration(

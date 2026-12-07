@@ -85,7 +85,9 @@ export async function ensureRoundRobinObjects(db: Database, tenantId: string, ac
       objectId: object!.id,
       name,
       label: field.label,
-      fieldType: definition.name === 'RRQueue' && ['leadSource', 'category', 'leadStatus', 'secondarySource', 'tertiarySource', 'leadPriority', 'projectInterested', 'country'].includes(name)
+      fieldType: definition.name === 'RRQueueMember' && name === 'isAvailable'
+        ? 'boolean'
+        : definition.name === 'RRQueue' && ['leadSource', 'category', 'leadStatus', 'secondarySource', 'tertiarySource', 'leadPriority', 'projectInterested', 'country'].includes(name)
         ? 'multiPicklist'
         : fieldTypeForReport(field.type),
       required: false,

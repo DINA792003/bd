@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { prisma } from '@dct-crm/db';
 import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
+import { authorize } from '../middleware/authorization';
 import { setUserRRAvailabilityInTransaction, SHIFT_TIME_VALUES } from '../services/salesforceUserRules';
 import {
   assignCompletedSiteVisitToSalesInTransaction,
@@ -13,6 +14,11 @@ import {
 
 const router = Router();
 router.use(authenticate);
+
+const authorizeAvailabilityChange = (req: AuthRequest, res: Response, next: import('express').NextFunction) =>
+  Object.prototype.hasOwnProperty.call(req.body ?? {}, 'isAvailable')
+    ? authorize('User', 'edit')(req, res, next)
+    : next();
 
 function requireAdmin(req: AuthRequest, res: Response) {
   if (req.user?.isSuperAdmin || req.user?.isAdmin) return true;
@@ -360,7 +366,7 @@ router.get('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
   });
 });
 
-router.post('/:id/members', async (req: AuthRequest, res: Response) => {
+router.post('/:id/members', authorizeAvailabilityChange, async (req: AuthRequest, res: Response) => {
   if (!requireAdmin(req, res)) return;
   const parsed = z.object({
     userId: z.string().min(1),
@@ -392,10 +398,9 @@ router.post('/:id/members', async (req: AuthRequest, res: Response) => {
       const last = await tx.rRQueueMember.findFirst({ where: { rrQueueId: queue.id }, orderBy: { sequenceId: 'desc' } });
       // Availability is one switch per user (Salesforce User.Availability__c): a new membership takes the user's
       // current availability unless one is given, and a given value applies to all of the user's queues
-      const otherMembership = parsed.data.isAvailable === undefined
-        ? await tx.rRQueueMember.findFirst({ where: { tenantId: req.tenantId!, userId: user.id }, select: { isAvailable: true } })
-        : null;
-      const isAvailable = parsed.data.isAvailable ?? otherMembership?.isAvailable ?? true;
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} AND "tenantId" = ${req.tenantId!} FOR NO KEY UPDATE`;
+      const lockedUser = await tx.user.findFirstOrThrow({ where: { id: user.id, tenantId: req.tenantId! }, select: { workMode: true } });
+      const isAvailable = parsed.data.isAvailable ?? lockedUser.workMode;
       const member = await tx.rRQueueMember.create({
         data: {
           tenantId: req.tenantId!,
@@ -458,7 +463,7 @@ router.post('/:id/members', async (req: AuthRequest, res: Response) => {
   }
 });
 
-router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => {
+router.put('/:id/members/:memberId', authorizeAvailabilityChange, async (req: AuthRequest, res: Response) => {
   if (!requireAdmin(req, res)) return;
   const parsed = z.object({
     activeMember: z.boolean().optional(),
@@ -474,13 +479,22 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
   let updated: any;
   try {
     updated = await prisma.$transaction(async (tx) => {
-      const member = await tx.rRQueueMember.findFirst({
+      let member = await tx.rRQueueMember.findFirst({
         where: { id: req.params.memberId, rrQueueId: req.params.id, tenantId: req.tenantId! },
         include: { user: { select: { id: true, firstName: true, lastName: true, isActive: true, profile: { select: { name: true } } } } },
       });
       if (!member) return null;
       const nextUserId = parsed.data.userId || member.userId;
       const nextUserType = parsed.data.userType || member.userType;
+      for (const id of [...new Set([member.userId, nextUserId])].sort()) {
+        await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${id} AND "tenantId" = ${req.tenantId!} FOR NO KEY UPDATE`;
+      }
+      const lockedMember = await tx.rRQueueMember.findFirst({
+        where: { id: member.id, rrQueueId: req.params.id, tenantId: req.tenantId! },
+        include: { user: { select: { id: true, firstName: true, lastName: true, isActive: true, profile: { select: { name: true } } } } },
+      });
+      if (!lockedMember || lockedMember.userId !== member.userId) throw new Error('MEMBER_CHANGED');
+      member = lockedMember;
       let nextUser: any;
       if (parsed.data.userId || parsed.data.userType) {
         nextUser = await tx.user.findFirst({
@@ -490,7 +504,7 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
             isActive: true,
             profile: { name: { in: getRoundRobinProfileNames(nextUserType) } },
           },
-          select: { id: true, firstName: true, lastName: true, isActive: true, profile: { select: { name: true } } },
+          select: { id: true, firstName: true, lastName: true, isActive: true, workMode: true, profile: { select: { name: true } } },
         });
         if (!nextUser) throw new Error('ACTIVE_USER_NOT_FOUND');
       }
@@ -499,7 +513,7 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
         ...(parsed.data.activeMember === undefined ? {} : { activeMember: parsed.data.activeMember }),
         ...(nextUser ? { userId: nextUser.id } : {}),
         ...(parsed.data.userType === undefined ? {} : { userType: parsed.data.userType }),
-        ...(parsed.data.isAvailable === undefined ? {} : { isAvailable: parsed.data.isAvailable }),
+        ...(parsed.data.isAvailable !== undefined ? { isAvailable: parsed.data.isAvailable } : nextUser && nextUser.id !== member.userId ? { isAvailable: nextUser.workMode } : {}),
         ...(parsed.data.isWorking === undefined ? {} : { isWorking: parsed.data.isWorking }),
         ...(parsed.data.weekOff === undefined ? {} : { weekOff: parsed.data.weekOff }),
         ...(parsed.data.maxLeadCapacity === undefined ? {} : { maxLeadCapacity: parsed.data.maxLeadCapacity }),
@@ -535,8 +549,8 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
       if (parsed.data.activeMember !== undefined && parsed.data.activeMember !== member.activeMember) {
         changes.push({ field: `${prefix}Active Member`, originalValue: member.activeMember ? 'Active' : 'Inactive', newValue: parsed.data.activeMember ? 'Active' : 'Inactive' });
       }
-      if (parsed.data.isAvailable !== undefined && parsed.data.isAvailable !== member.isAvailable) {
-        changes.push({ field: `${prefix}Available`, originalValue: member.isAvailable ? 'Yes' : 'No', newValue: parsed.data.isAvailable ? 'Yes' : 'No' });
+      if (data.isAvailable !== undefined && data.isAvailable !== member.isAvailable) {
+        changes.push({ field: `${prefix}Available`, originalValue: member.isAvailable ? 'Yes' : 'No', newValue: data.isAvailable ? 'Yes' : 'No' });
       }
       if (parsed.data.isWorking !== undefined && parsed.data.isWorking !== member.isWorking) {
         changes.push({ field: `${prefix}Working`, originalValue: member.isWorking ? 'Yes' : 'No', newValue: parsed.data.isWorking ? 'Yes' : 'No' });
@@ -581,8 +595,10 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
     });
   } catch (error: any) {
     if (error?.code === 'P2002') return res.status(409).json({ success: false, error: 'This user is already a member of the queue.' });
+    if (error?.message === 'MEMBER_CHANGED') return res.status(409).json({ success: false, error: 'The member changed. Refresh and try again.' });
     if (error?.message === 'ACTIVE_USER_NOT_FOUND') return res.status(404).json({ success: false, error: 'Active user not found.' });
-    throw error;
+    console.error('Update RRQueue member error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to update queue member.' });
   }
   if (!updated) return res.status(404).json({ success: false, error: 'Queue member not found.' });
   res.json({ success: true, data: updated });
@@ -590,31 +606,44 @@ router.put('/:id/members/:memberId', async (req: AuthRequest, res: Response) => 
 
 router.delete('/:id/members/:memberId', async (req: AuthRequest, res: Response) => {
   if (!requireAdmin(req, res)) return;
-  const deleted = await prisma.$transaction(async (tx) => {
-    const member = await tx.rRQueueMember.findFirst({
-      where: { id: req.params.memberId, rrQueueId: req.params.id, tenantId: req.tenantId! },
-      include: { user: { select: { firstName: true, lastName: true, isActive: true } } },
+  try {
+    const deleted = await prisma.$transaction(async (tx) => {
+      let member = await tx.rRQueueMember.findFirst({
+        where: { id: req.params.memberId, rrQueueId: req.params.id, tenantId: req.tenantId! },
+        include: { user: { select: { firstName: true, lastName: true, isActive: true } } },
+      });
+      if (!member) return false;
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${member.userId} AND "tenantId" = ${req.tenantId!} FOR NO KEY UPDATE`;
+      const lockedMember = await tx.rRQueueMember.findFirst({
+        where: { id: member.id, rrQueueId: req.params.id, tenantId: req.tenantId! },
+        include: { user: { select: { firstName: true, lastName: true, isActive: true } } },
+      });
+      if (!lockedMember || lockedMember.userId !== member.userId) throw new Error('MEMBER_CHANGED');
+      member = lockedMember;
+      await tx.rRQueueHistory.createMany({
+        data: [{
+          tenantId: req.tenantId!,
+          rrQueueId: member.rrQueueId,
+          field: 'Deleted.',
+          userId: req.user!.id,
+          userName: await historyActorName(tx, req),
+          originalValue: `${member.name} (${memberUserName(member.user)})`,
+          newValue: null,
+        }],
+      });
+      await tx.rRQueueMember.delete({ where: { id: member.id } });
+      if (isEligibleRRQueueMember(member)) {
+        await tx.rRQueue.update({ where: { id: member.rrQueueId }, data: { noOfUsers: { decrement: 1 } } });
+      }
+      return true;
     });
-    if (!member) return false;
-    await tx.rRQueueHistory.createMany({
-      data: [{
-        tenantId: req.tenantId!,
-        rrQueueId: member.rrQueueId,
-        field: 'Deleted.',
-        userId: req.user!.id,
-        userName: await historyActorName(tx, req),
-        originalValue: `${member.name} (${memberUserName(member.user)})`,
-        newValue: null,
-      }],
-    });
-    await tx.rRQueueMember.delete({ where: { id: member.id } });
-    if (isEligibleRRQueueMember(member)) {
-      await tx.rRQueue.update({ where: { id: member.rrQueueId }, data: { noOfUsers: { decrement: 1 } } });
-    }
-    return true;
-  });
-  if (!deleted) return res.status(404).json({ success: false, error: 'Queue member not found.' });
-  res.json({ success: true });
+    if (!deleted) return res.status(404).json({ success: false, error: 'Queue member not found.' });
+    return res.json({ success: true });
+  } catch (error: any) {
+    if (error?.message === 'MEMBER_CHANGED') return res.status(409).json({ success: false, error: 'The member changed. Refresh and try again.' });
+    console.error('Delete RRQueue member error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to delete queue member.' });
+  }
 });
 
 router.get('/:id/history', async (req: AuthRequest, res: Response) => {

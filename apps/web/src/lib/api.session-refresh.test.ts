@@ -9,6 +9,33 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const nativeFetch = window.fetch;
 const originalAxiosAdapter = axios.defaults.adapter;
 
+class TestBroadcastChannel {
+  static channels: TestBroadcastChannel[] = [];
+  listeners: Array<(event: MessageEvent) => void> = [];
+
+  constructor(public name: string) {
+    TestBroadcastChannel.channels.push(this);
+  }
+
+  addEventListener(_type: string, listener: (event: MessageEvent) => void) {
+    this.listeners.push(listener);
+  }
+
+  postMessage(data: unknown) {
+    for (const channel of TestBroadcastChannel.channels) {
+      if (channel !== this && channel.name === this.name) {
+        for (const listener of channel.listeners) {
+          queueMicrotask(() => listener({ data } as MessageEvent));
+        }
+      }
+    }
+  }
+
+  close() {
+    TestBroadcastChannel.channels = TestBroadcastChannel.channels.filter((channel) => channel !== this);
+  }
+}
+
 function response(
   config: InternalAxiosRequestConfig,
   status: number,
@@ -52,11 +79,90 @@ describe('authenticated session refresh', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
+    TestBroadcastChannel.channels = [];
     window.fetch = nativeFetch;
     (window as Window & { __crmSessionFetchInstalled?: boolean }).__crmSessionFetchInstalled = false;
     axios.defaults.adapter = originalAxiosAdapter;
     window.sessionStorage.clear();
     window.history.replaceState(null, '', '/');
+  });
+
+  it('keeps the selected user and original administrator session during the impersonation handoff', async () => {
+    vi.stubGlobal('BroadcastChannel', TestBroadcastChannel);
+    const adapter: AxiosAdapter = async (config) => {
+      if (config.url?.includes('/impersonate')) {
+        expect(config.headers.get('Authorization')).toBe('Bearer expired-access-token');
+        return response(config, 200, { success: true, data: { token: 'selected-user-token' } });
+      }
+      expect(config.headers.get('Authorization')).toBe('Bearer selected-user-token');
+      return response(config, 200, { success: true, data: { user: { id: 'selected-user' } } });
+    };
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    const api = await loadApi(adapter, fetchMock);
+    window.sessionStorage.setItem('crm-session-last-activity', '1');
+    api.rememberOriginalSession('expired-access-token');
+    const onSessionEvent = vi.fn(() => api.clearSessionToken());
+    const unsubscribe = api.subscribeToAuthSessionEvents(onSessionEvent);
+
+    await api.userApi.impersonate('selected-user');
+    await Promise.resolve();
+
+    expect(onSessionEvent).not.toHaveBeenCalled();
+    expect(api.getSessionToken()).toBe('selected-user-token');
+    expect(api.getSessionLastActivity()).toBeGreaterThan(1);
+    expect(window.sessionStorage.getItem(api.SUPERADMIN_SESSION_KEY)).toBe('expired-access-token');
+    await expect(api.authApi.me()).resolves.toMatchObject({
+      data: { data: { user: { id: 'selected-user' } } },
+    });
+
+    api.restoreSuperadminSession();
+    expect(api.getSessionToken()).toBe('expired-access-token');
+    unsubscribe();
+  });
+
+  it('delivers an event from another tab only once across both notification channels', async () => {
+    vi.stubGlobal('BroadcastChannel', TestBroadcastChannel);
+    const adapter: AxiosAdapter = async (config) => response(config, 200);
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    const api = await loadApi(adapter, fetchMock);
+    const handler = vi.fn();
+    const unsubscribe = api.subscribeToAuthSessionEvents(handler);
+    const event = { type: 'session-changed', id: 'event-1', sourceId: 'other-tab' };
+    const sender = new TestBroadcastChannel('crm-auth-session');
+    sender.postMessage(event);
+    await Promise.resolve();
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'crm-auth-session-event',
+      newValue: JSON.stringify(event),
+    }));
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledWith('session-changed');
+    sender.close();
+    unsubscribe();
+  });
+
+  it('bootstraps a new tab from the HttpOnly browser session without a stored access token', async () => {
+    let authorization: string | null = 'unexpected';
+    const adapter: AxiosAdapter = async (config) => {
+      if (config.url?.includes('/api/auth/refresh')) {
+        const value = config.headers.get('Authorization');
+        authorization = typeof value === 'string' ? value : null;
+        return response(config, 200, { success: true, data: { token: 'bootstrapped-access-token' } });
+      }
+      return response(config, 200);
+    };
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(null, { status: 200 }),
+    );
+    const { authApi } = await loadApi(adapter, fetchMock);
+    window.sessionStorage.removeItem('crm-session-token');
+
+    await expect(authApi.bootstrap()).resolves.toBe(true);
+
+    expect(authorization).toBeNull();
+    expect(window.sessionStorage.getItem('crm-session-token')).toBe('bootstrapped-access-token');
   });
 
   it('shares one refresh across concurrent fetch requests and retries both once', async () => {

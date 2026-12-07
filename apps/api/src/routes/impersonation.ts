@@ -1,5 +1,6 @@
 import { Router, Response } from 'express';
 import { z } from 'zod';
+import { prisma } from '@dct-crm/db';
 import { authenticate, AuthRequest, generateToken } from '../middleware/auth';
 import { requireSuperAdmin } from '../middleware/superAdmin';
 import {
@@ -13,8 +14,16 @@ import {
   setNotifySetting,
   startImpersonation,
 } from '../services/impersonation';
-import { endSessionBySecret, newSessionSecret, openUserSession } from '../services/userPresence';
-import { clearRefreshTokenCookie, setRefreshTokenCookie } from '../services/sessionTokens';
+import { endSessionBySecret, hashSessionSecret, newSessionSecret, openUserSession } from '../services/userPresence';
+import {
+  clearBrowserSessionCookie,
+  clearParentSessionCookie,
+  clearRefreshTokenCookie,
+  getParentSessionSecret,
+  setBrowserSessionCookie,
+  setParentSessionCookie,
+  setRefreshTokenCookie,
+} from '../services/sessionTokens';
 
 const router = Router();
 const companyRouter = Router({ mergeParams: true });
@@ -75,6 +84,8 @@ companyRouter.post('/impersonate', async (req: AuthRequest, res: Response) => {
       sessionSecret,
       refreshTokenSecret: refreshToken,
       refreshTokenExpiresAt: started.session.hardExpiresAt,
+      impersonationId: started.session.id,
+      impersonatedById: req.user!.id,
       req,
       isImpersonation: true,
     });
@@ -90,6 +101,8 @@ companyRouter.post('/impersonate', async (req: AuthRequest, res: Response) => {
       impersonationId: started.session.id,
       viewOnly: started.session.viewOnly,
     }, impersonationExpirySeconds(started.session.hardExpiresAt));
+    if (req.sessionSecret) setParentSessionCookie(res, req.sessionSecret);
+    setBrowserSessionCookie(res, sessionSecret, started.session.hardExpiresAt);
     setRefreshTokenCookie(res, sessionSecret, refreshToken, started.session.hardExpiresAt);
     res.status(201).json({
       success: true,
@@ -144,14 +157,25 @@ router.post('/exit', authenticate, async (req: AuthRequest, res: Response) => {
       clearRefreshTokenCookie(res, req.sessionSecret);
     }
     const restored = await exitImpersonation(req.impersonation.id);
-    const token = generateToken({
-      id: restored.superadmin.id,
-      email: restored.superadmin.email,
-      tenantId: restored.superadmin.tenantId,
-      isSuperAdmin: true,
-      loginAt: restored.loginAt,
-    });
-    res.json({ success: true, data: { token, returnPath: restored.returnPath } });
+    const parentSessionSecret = getParentSessionSecret(req.cookies);
+    const parentSession = parentSessionSecret
+      ? await prisma.userSession.findUnique({
+        where: { sessionTokenHash: hashSessionSecret(parentSessionSecret) },
+        select: { userId: true, tenantId: true, endedAt: true, refreshTokenExpiresAt: true },
+      })
+      : null;
+    if (
+      parentSessionSecret &&
+      parentSession?.userId === restored.superadmin.id &&
+      parentSession.tenantId === restored.superadmin.tenantId &&
+      !parentSession.endedAt
+    ) {
+      setBrowserSessionCookie(res, parentSessionSecret, parentSession.refreshTokenExpiresAt || undefined);
+    } else {
+      clearBrowserSessionCookie(res);
+    }
+    clearParentSessionCookie(res);
+    res.json({ success: true, data: { returnPath: restored.returnPath } });
   } catch (error) {
     sendImpersonationError(res, error);
   }

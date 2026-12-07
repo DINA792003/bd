@@ -244,7 +244,9 @@ function BookingPlotDetails({ details }: { details: JsonRecord }) {
 
 export default function MISApprovalsPage() {
   const { toast } = useToast();
-  const { getLeadStatusLabel } = useAuth();
+  const { getLeadStatusLabel, isSuperAdmin, hasEffectivePermission } = useAuth();
+  const canReviewMis = isSuperAdmin || hasEffectivePermission("MIS_APPROVAL_REVIEW");
+  const canReviewCancellations = isSuperAdmin || hasEffectivePermission("MIS_CANCELLATION_REVIEW");
   const listViews = useListView("MIS_APPROVAL");
   const [packets, setPackets] = React.useState<ApprovalPacket[]>([]);
   const [refundPackets, setRefundPackets] = React.useState<RefundApproval[]>([]);
@@ -262,7 +264,7 @@ export default function MISApprovalsPage() {
   const [reviewingId, setReviewingId] = React.useState<string | null>(null);
 
   const loadPackets = React.useCallback(async () => {
-    if (!listViews.ready) return;
+    if (!listViews.ready || !canReviewMis) return;
     setLoading(true);
     setLoadError("");
     try {
@@ -279,7 +281,7 @@ export default function MISApprovalsPage() {
     } finally {
       setLoading(false);
     }
-  }, [listViews.ready, listViews.queryKey]);
+  }, [listViews.ready, listViews.queryKey, canReviewMis]);
 
   React.useEffect(() => {
     void loadPackets();
@@ -400,9 +402,18 @@ export default function MISApprovalsPage() {
     }
   };
 
+  if (!canReviewMis) {
+    return canReviewCancellations ? (
+      <div className="space-y-5 p-4 md:p-6">
+        <h1 className="text-2xl font-bold">Booking cancellation requests</h1>
+        <BookingCancellationRequests showEmpty />
+      </div>
+    ) : null;
+  }
+
   return (
     <div className="crm-sky mx-auto w-full max-w-none space-y-5 p-4 md:p-6 [&_button.border]:border-sky-200 [&_button.border]:text-[#075d91] [&_button.border:hover]:bg-sky-50">
-      <BookingCancellationRequests />
+      {canReviewCancellations && <BookingCancellationRequests />}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wide text-[#1479a8]">MIS Team</p>

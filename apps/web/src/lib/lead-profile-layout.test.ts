@@ -5,28 +5,23 @@ const defaultLayout = { id: "default", name: "Default Layout", isDefault: true }
 const presalesLayout = { id: "presales", name: "presales", isDefault: false };
 
 describe("selectLeadPageLayout", () => {
-  it("uses the matching profile layout before the default", () => {
-    expect(selectLeadPageLayout([defaultLayout, presalesLayout], defaultLayout, "  Presales "))
-      .toBe(presalesLayout);
-  });
-
-  it("falls back to the default for profiles without a matching layout", () => {
-    expect(selectLeadPageLayout([defaultLayout, presalesLayout], defaultLayout, "Sales"))
-      .toBe(defaultLayout);
-  });
-
-  it("uses the default layout when no profile name is available", () => {
+  it("uses the default for profiles without an explicit assignment", () => {
     expect(selectLeadPageLayout([defaultLayout, presalesLayout], defaultLayout))
       .toBe(defaultLayout);
   });
 
+  it("does not select a layout merely because its name matches a profile", () => {
+    expect(selectLeadPageLayout([defaultLayout, presalesLayout], defaultLayout))
+      .not.toBe(presalesLayout);
+  });
+
   it("uses the first available layout if the default is missing", () => {
-    expect(selectLeadPageLayout([presalesLayout], null, "Sales"))
+    expect(selectLeadPageLayout([presalesLayout], null))
       .toBe(presalesLayout);
   });
 
-  it("uses an explicit profile assignment before a layout named like the profile", () => {
-    expect(selectLeadPageLayout([defaultLayout, presalesLayout], defaultLayout, "Presales", "default"))
+  it("uses the explicitly assigned layout", () => {
+    expect(selectLeadPageLayout([defaultLayout, presalesLayout], defaultLayout, "default"))
       .toBe(defaultLayout);
   });
 });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 export { canConfigureNativeField, canConfigureNativePicklist } from './native-field-configuration';
+export { isSiteVisitStatusPicklist, SITE_VISIT_STATUS_VALUES } from './native-field-configuration';
 export type { ApprovedQuotationUnitFields } from './approved-quotation-pricing';
 
 export const PHONE_DUPLICATE_ERROR = 'Phone number already exists for another lead.';
@@ -39,6 +40,34 @@ export const PROSPECT_REASON_TO_BUY_OPTIONS = [
 
 export const SITE_VISIT_TYPE_OPTIONS = ['Site Visit', 'Revisit', 'Booked Customer'] as const;
 
+export const SITE_VISIT_FIELD_SOURCES = [
+  { value: 'visit.notes', label: 'Site Visit notes', writable: true },
+  { value: 'visit.cancellationReason', label: 'Site Visit cancellation reason', writable: false },
+  { value: 'visit.cancelledAt', label: 'Site Visit cancellation date', writable: false },
+  { value: 'visit.visitType', label: 'Site Visit type', writable: false },
+  { value: 'lead.leadNumber', label: 'Linked Lead number', writable: false },
+  { value: 'lead.name', label: 'Linked Lead name', writable: false },
+  { value: 'lead.phone', label: 'Linked Lead phone', writable: false },
+  { value: 'lead.company', label: 'Linked Lead company', writable: false },
+  { value: 'lead.source', label: 'Linked Lead source', writable: false },
+  { value: 'lead.email', label: 'Linked Lead email', writable: false },
+  { value: 'creator.profile', label: 'Creator profile', writable: false },
+] as const;
+
+export function siteVisitFieldSource(rules: unknown) {
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return undefined;
+  const source = (rules as Record<string, unknown>).siteVisitSource;
+  return SITE_VISIT_FIELD_SOURCES.find((option) => option.value === source);
+}
+
+export function siteVisitSourceSupportsFieldType(source: string, fieldType: string): boolean {
+  if (source === 'visit.cancelledAt') return fieldType === 'dateTime';
+  if (source === 'lead.email') return ['email', 'text'].includes(fieldType);
+  if (source === 'lead.phone') return ['phone', 'text'].includes(fieldType);
+  return SITE_VISIT_FIELD_SOURCES.some((option) => option.value === source)
+    && ['text', 'longText', 'richText'].includes(fieldType);
+}
+
 export const CRM_SIDEBAR_ITEMS = [
   { id: 'home', label: 'Home', href: '/home' },
   { id: 'leads', label: 'Leads', href: '/leads' },
@@ -53,16 +82,6 @@ export const CRM_SIDEBAR_ITEMS = [
   { id: 'follow-ups', label: 'Follow-ups', href: '/follow-ups' },
   { id: 'setup', label: 'Setup', href: '/setup' },
 ] as const;
-
-export const RECEIPT_APPROVAL_REVIEWER_USER_IDS = {
-  mis: 'cmv6jn058000c39yie7zz67vg',
-} as const;
-
-export const isFinanceApprovalProfile = (profileName?: string | null): boolean =>
-  /^finance(?:\b|$)/i.test(profileName?.trim() || '');
-
-export const isMISApprovalProfile = (profileName?: string | null): boolean =>
-  profileName?.trim().toLowerCase() === 'mis quotation reviewer';
 
 export const CRM_SIDEBAR_OBJECT_NAMES = ['Lead', 'Booking', 'SiteVisit', 'Project', 'Unit', 'FollowUp'] as const;
 export const CRM_HIDDEN_SIDEBAR_OBJECT_NAMES = ['Activity', 'Enquiry', 'Task'] as const;
@@ -656,6 +675,10 @@ export const siteVisitSchema = z.object({
   customFields: z.record(z.string(), jsonValueSchema).optional(),
 });
 
+export const SITE_VISIT_LAYOUT_EDITABLE_FIELDS = [
+  'notes', 'feedback', 'rating', 'visitType', 'transportRequired',
+] as const;
+
 export const opportunitySchema = z.object({
   name: z.string().min(1),
   stage: z.enum(['PROSPECTING', 'QUALIFICATION', 'NEEDS_ANALYSIS', 'PROPOSAL', 'NEGOTIATION', 'CLOSED_WON', 'CLOSED_LOST']).default('PROSPECTING'),
@@ -784,6 +807,23 @@ export const followUpSchema = z.object({
   isSystemCancelled: z.boolean().optional(),
   testCheckbox: z.boolean().optional(),
 });
+
+const nativeFollowUpFields = new Set(Object.keys(followUpSchema.shape));
+const readOnlyFollowUpFields = new Set([
+  'id', 'tenantId', 'followUpNumber', 'completedAt', 'isCompleted', 'isMissed',
+  'missedAt', 'ownersTlId', 'ownersManagerId', 'sourceTaskId', 'createdAt',
+  'updatedAt', 'customFields', 'owner', 'assignedTo', 'lead', 'enquiry', 'booking',
+  'history', 'ownerName', 'assignedToName', 'leadName', 'leadNumber',
+  'enquiryNumber', 'bookingNumber', 'scheduledDate', 'followUpConducted',
+  'isMissedFollowup', 'leadCreatedDate', 'leadPrimaryPhone', 'leadSource',
+  'leadStatus', 'secondaryMobile', 'ownerProfileName', 'isOwnerPreSale',
+  'followupDateBefore', 'pastScheduleFollowUps',
+]);
+
+export function followUpFieldKind(name: string): 'native' | 'readonly' | 'custom' {
+  if (nativeFollowUpFields.has(name)) return 'native';
+  return readOnlyFollowUpFields.has(name) ? 'readonly' : 'custom';
+}
 
 export const activitySchema = z.object({
   type: z.enum(['CALL', 'MEETING', 'WHATSAPP', 'EMAIL', 'SITE_VISIT', 'NOTE', 'TASK', 'FOLLOW_UP', 'SYSTEM', 'SCHEDULE', 'MEMO']),

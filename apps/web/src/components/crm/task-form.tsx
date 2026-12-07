@@ -332,7 +332,7 @@ export function TaskForm({ editing = false }: { editing?: boolean }) {
             <ArrowLeft className="mr-2 h-4 w-4" /> Back
           </Button>
           <h1 className="text-xl font-bold tracking-tight text-[#075d91]">{editing ? "Edit Task" : "New Task"}</h1>
-          <p className="text-[12px] text-[#1479a8]">Task fields mapped from the supplied Salesforce definition.</p>
+          <p className="text-[12px] text-[#1479a8]">Task fields follow the configured CRM task settings.</p>
         </div>
         <Button type="submit" disabled={saving} className="bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-sm shadow-blue-200 hover:from-blue-700 hover:to-blue-600">
           {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
@@ -402,14 +402,14 @@ export function TaskForm({ editing = false }: { editing?: boolean }) {
               <option value="PENDING">Pending</option><option value="IN_PROGRESS">In Progress</option><option value="COMPLETED">Completed</option><option value="CANCELLED">Cancelled</option>
             </select>
           </label>
-          {field("Salesforce Status", "salesforceStatus")}
+          {field("Status (External)", "salesforceStatus")}
           <label className="block space-y-1 text-sm font-medium text-[#1479a8]">
             <span>CRM Priority</span>
             <select className="h-9 w-full rounded-md border border-sky-200 bg-white px-3 text-slate-700 shadow-sm outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100" value={values.priority} onChange={(event) => setValue("priority", event.target.value)}>
               <option value="LOW">Low</option><option value="MEDIUM">Medium</option><option value="HIGH">High</option><option value="URGENT">Urgent</option>
             </select>
           </label>
-          {field("Salesforce Priority", "salesforcePriority")}
+          {field("Priority (External)", "salesforcePriority")}
           <div className="md:col-span-2">
             <label className="block space-y-1 text-sm font-medium text-[#1479a8]">
               <span>Comments</span>
@@ -433,7 +433,7 @@ export function TaskForm({ editing = false }: { editing?: boolean }) {
           {field("Task Subtype", "taskSubtype")}
           {field("Type", "taskType")}
           <p className="md:col-span-2 text-xs text-muted-foreground">
-            Salesforce picklist values were not included in the field export, so the supplied values are entered as text.
+            Additional task status and priority values are entered as text.
           </p>
         </CardContent>
       </Card>

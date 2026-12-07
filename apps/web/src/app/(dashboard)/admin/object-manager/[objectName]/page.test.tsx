@@ -123,6 +123,29 @@ it("allows a hidden native field to be shown again", async () => {
   await waitFor(() => expect(mocks.updateField).toHaveBeenCalledWith("Receipt", "field-a", { visible: true }));
 });
 
+it.each(["Lead", "SiteVisit", "CustomObject"])(
+  "removes the deactivate action for active fields on %s and permits reactivation",
+  async (objectName) => {
+    mocks.objectName = objectName;
+    mocks.getObject.mockResolvedValue({ data: { data: { name: objectName, objectType: objectName === "CustomObject" ? "custom" : "standard" } } });
+    mocks.listFields.mockResolvedValue({ data: { data: [
+      { id: "active", name: "activeField", label: "Active Field", fieldType: "text", isActive: true, isStandardField: false, isNativeField: false, isSystemField: false },
+      { id: "inactive", name: "inactiveField", label: "Inactive Field", fieldType: "text", isActive: false, isStandardField: false, isNativeField: false, isSystemField: false },
+    ] } });
+    mocks.getObjectPermissions.mockResolvedValue({ data: { data: [] } });
+    mocks.profiles.mockResolvedValue({ data: { data: [] } });
+    mocks.toggleField.mockResolvedValue({ data: { success: true } });
+    render(<ObjectSettingsPage />);
+
+    expect(await screen.findByRole("button", { name: "Edit Active Field" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete Active Field" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Deactivate Active Field" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: "Show inactive" }));
+    fireEvent.click(screen.getByRole("button", { name: "Activate Inactive Field" }));
+    await waitFor(() => expect(mocks.toggleField).toHaveBeenCalledWith(objectName, "inactive"));
+  },
+);
+
 it.each(["CallDetail", "PaymentInstallment", "Receipt", "Quotation", "Lead", "Unit"])(
   "allows administrators to add and remove native picklist options on %s",
   async (objectName) => {
@@ -185,6 +208,103 @@ it("clears the default when the selected picklist option is removed", async () =
   await waitFor(() => expect(mocks.updateField).toHaveBeenCalledWith("CallDetail", "field-call-type", expect.objectContaining({
     defaultValue: null,
     picklistValues: [expect.objectContaining({ label: "Second", value: "SECOND", isActive: true, isDefault: false })],
+  })));
+});
+
+it("updates a new picklist value while typing, but preserves manual and existing values", async () => {
+  mocks.objectName = "Lead";
+  mocks.getObject.mockResolvedValue({ data: { data: { name: "Lead", label: "Lead", objectType: "standard" } } });
+  mocks.listFields.mockResolvedValue({ data: { data: [{
+    id: "field", name: "choice", label: "Choice", fieldType: "picklist", isActive: true,
+    isStandardField: false, isCustomField: true, isSystemField: false,
+    picklistValues: [{ id: "existing", label: "Existing", value: "EXISTING", isActive: true, isDefault: false }],
+  }] } });
+  mocks.getObjectPermissions.mockResolvedValue({ data: { data: [] } });
+  mocks.profiles.mockResolvedValue({ data: { data: [] } });
+  mocks.updateField.mockResolvedValue({ data: { success: true } });
+  render(<ObjectSettingsPage />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Choice" }));
+  const dialog = screen.getByRole("dialog");
+  fireEvent.change(within(dialog).getByDisplayValue("Existing"), { target: { value: "Renamed" } });
+  expect(within(dialog).getByDisplayValue("EXISTING")).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add Value" }));
+  const label = within(dialog).getAllByPlaceholderText("Label")[1];
+  label.focus();
+  fireEvent.change(label, { target: { value: "N" } });
+  fireEvent.change(label, { target: { value: "New option" } });
+  expect(label).toHaveFocus();
+  const value = within(dialog).getAllByPlaceholderText("Value")[1];
+  expect(value).toHaveValue("NEW_OPTION");
+  fireEvent.change(value, { target: { value: "CUSTOM" } });
+  fireEvent.change(label, { target: { value: "Another label" } });
+  expect(value).toHaveValue("CUSTOM");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(mocks.updateField).toHaveBeenCalledWith("Lead", "field", expect.objectContaining({
+    picklistValues: [
+      { label: "Renamed", value: "EXISTING", isActive: true, isDefault: false },
+      { label: "Another label", value: "CUSTOM", isActive: true, isDefault: false },
+    ],
+  })));
+});
+
+it("edits and reorders Site Visit status labels without changing workflow values", async () => {
+  mocks.objectName = "SiteVisit";
+  mocks.getObject.mockResolvedValue({ data: { data: { name: "SiteVisit", label: "Site Visit", objectType: "standard" } } });
+  const options = ["SCHEDULED", "COMPLETED", "CANCELLED", "MISSED", "RESCHEDULED"].map((value, displayOrder) => ({
+    id: value, label: value, value, displayOrder, isActive: true, isDefault: false,
+  }));
+  mocks.listFields.mockResolvedValue({ data: { data: [{
+    id: "status", name: "status", label: "Status", fieldType: "picklist", isActive: true,
+    isStandardField: true, isNativeField: true, isSystemField: false, picklistValues: options,
+  }] } });
+  mocks.getObjectPermissions.mockResolvedValue({ data: { data: [] } });
+  mocks.profiles.mockResolvedValue({ data: { data: [] } });
+  mocks.updateField.mockResolvedValue({ data: { success: true } });
+  render(<ObjectSettingsPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Status" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("button", { name: "Add Value" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Remove COMPLETED" })).toBeDisabled();
+  expect(within(dialog).getByLabelText("Value COMPLETED")).toBeDisabled();
+  expect(within(dialog).getByRole("switch", { name: "Activate COMPLETED" })).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Field Label"), { target: { value: "Visit Status" } });
+  fireEvent.change(within(dialog).getByLabelText("Description"), { target: { value: "Visit state" } });
+  fireEvent.change(within(dialog).getByLabelText("Help Text"), { target: { value: "Select a status" } });
+  fireEvent.click(within(dialog).getByRole("switch", { name: "Visible" }));
+  fireEvent.change(within(dialog).getByLabelText("COMPLETED"), { target: { value: "Done" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Move COMPLETED up" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(mocks.updateField).toHaveBeenCalledWith("SiteVisit", "status", {
+    picklistValues: [
+      { value: "COMPLETED", label: "Done" }, { value: "SCHEDULED", label: "SCHEDULED" },
+      { value: "CANCELLED", label: "CANCELLED" }, { value: "MISSED", label: "MISSED" },
+      { value: "RESCHEDULED", label: "RESCHEDULED" },
+    ],
+    expectedPicklistValues: options.map(({ value, label, displayOrder }) => ({ value, label, displayOrder })),
+    settings: { label: "Visit Status", description: "Visit state", helpText: "Select a status", visible: false },
+    expectedSettings: { label: "Status", description: null, helpText: null, visible: true },
+  }));
+});
+
+it("shows a hidden Site Visit status field without changing its choices", async () => {
+  mocks.objectName = "SiteVisit";
+  mocks.getObject.mockResolvedValue({ data: { data: { name: "SiteVisit", objectType: "standard" } } });
+  const options = ["SCHEDULED", "COMPLETED", "CANCELLED", "MISSED", "RESCHEDULED"].map((value, displayOrder) => ({
+    id: value, label: value, value, displayOrder, isActive: true, isDefault: false,
+  }));
+  mocks.listFields.mockResolvedValue({ data: { data: [{
+    id: "status", name: "status", label: "Status", fieldType: "picklist", visible: false,
+    isActive: true, isStandardField: true, isNativeField: true, isSystemField: false, picklistValues: options,
+  }] } });
+  mocks.getObjectPermissions.mockResolvedValue({ data: { data: [] } });
+  mocks.profiles.mockResolvedValue({ data: { data: [] } });
+  mocks.updateField.mockResolvedValue({ data: { success: true } });
+  render(<ObjectSettingsPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Show Status" }));
+  await waitFor(() => expect(mocks.updateField).toHaveBeenCalledWith("SiteVisit", "status", expect.objectContaining({
+    settings: { label: "Status", description: null, helpText: null, visible: true },
+    expectedSettings: { label: "Status", description: null, helpText: null, visible: false },
   })));
 });
 

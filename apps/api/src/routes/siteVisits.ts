@@ -44,6 +44,8 @@ import {
 import { ensureSiteVisitScheduleFields } from '../services/siteVisitScheduleFields';
 import { appendLeadProcessNote } from '../services/leadNotes';
 import { getTenantTimezone } from '../services/tenantTimezone';
+import { validateSiteVisitLayoutWrite } from '../services/siteVisitLayoutWrite';
+import { getSiteVisitMappedFields, translateSiteVisitMappedWrites } from '../services/siteVisitFieldMapping';
 import {
   applySiteVisitCompletion,
   assertVisitCanBeCompleted,
@@ -115,6 +117,7 @@ const completeSiteVisitSchema = z.object({
 });
 
 class SiteVisitCompletionConflict extends Error {}
+class SiteVisitEditConflict extends Error {}
 
 const cancelSiteVisitSchema = z.object({
   reason: z.string().min(1, 'Reason is required').refine((v) => v.trim().length > 0, {
@@ -277,7 +280,7 @@ router.get('/:id', authorize('SiteVisit', 'read'), async (req: AuthRequest, res:
     const siteVisit = await prisma.siteVisit.findFirst({
       where: { id: req.params.id, tenantId },
       include: {
-        lead: { select: { id: true, leadNumber: true, firstName: true, lastName: true, phone: true, company: true, email: true, status: true, customFields: true, owner: { select: { id: true, firstName: true, lastName: true, email: true, profile: { select: { name: true } } } } } },
+        lead: { select: { id: true, leadNumber: true, firstName: true, lastName: true, phone: true, company: true, email: true, source: true, status: true, customFields: true, owner: { select: { id: true, firstName: true, lastName: true, email: true, profile: { select: { name: true } } } } } },
         project: { select: { id: true, name: true, allowedRadiusMeters: true } },
         assignee: { select: { id: true, firstName: true, lastName: true, email: true } },
         creator: { select: { id: true, firstName: true, lastName: true, email: true, profile: { select: { name: true } } } },
@@ -296,8 +299,12 @@ router.get('/:id', authorize('SiteVisit', 'read'), async (req: AuthRequest, res:
       return res.status(403).json({ success: false, error: 'You do not have access to this site visit' });
     }
 
-    const rescheduledIds = await getRescheduledSiteVisitIds(tenantId, [siteVisit.id]);
-    res.json({ success: true, data: presentSiteVisitStatus(siteVisit, rescheduledIds.has(siteVisit.id)) });
+    const [rescheduledIds, mappedFields] = await Promise.all([
+      getRescheduledSiteVisitIds(tenantId, [siteVisit.id]),
+      getSiteVisitMappedFields(req, siteVisit),
+    ]);
+    const { source: _source, ...lead } = siteVisit.lead;
+    res.json({ success: true, data: { ...presentSiteVisitStatus(siteVisit, rescheduledIds.has(siteVisit.id)), lead, mappedFields } });
   } catch (error) {
     console.error('Get site visit error:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch site visit' });
@@ -516,7 +523,7 @@ router.post('/', authorize('SiteVisit', 'create'), async (req: AuthRequest, res:
   }
 });
 
-export async function updateSiteVisitRecord(req: AuthRequest, id: string, input: unknown) {
+export async function updateSiteVisitRecord(req: AuthRequest, id: string, input: unknown, options?: { layoutEdit?: boolean }) {
     const tenantId = req.tenantId!;
     const { id: userId } = req.user!;
 
@@ -533,10 +540,17 @@ export async function updateSiteVisitRecord(req: AuthRequest, id: string, input:
     if (!(await canAccessSiteVisit(req.user!, existing))) {
       return { status: 403 as const, error: 'You do not have access to this site visit' };
     }
-    if (existing.status !== 'SCHEDULED') {
+    if (existing.status !== 'SCHEDULED' && !(options?.layoutEdit && (req.user!.isAdmin || req.user!.isSuperAdmin))) {
       return { status: 400 as const, error: 'Historical site visits cannot be edited' };
     }
 
+    if (options?.layoutEdit) {
+      const layoutError = await validateSiteVisitLayoutWrite(req, input);
+      if (layoutError) return { status: 400 as const, error: layoutError };
+      const translated = await translateSiteVisitMappedWrites(req, input as Record<string, unknown>, existing.customFields);
+      if (translated.error) return { status: 400 as const, error: translated.error };
+      input = translated.input;
+    }
     const data = updateSiteVisitSchema.parse(input);
     if (data.scheduledAt) {
       const scheduledDate = new Date(data.scheduledAt);
@@ -548,9 +562,11 @@ export async function updateSiteVisitRecord(req: AuthRequest, id: string, input:
       return { status: 400 as const, error: 'Site visit type is required' };
     }
     if (data.customFields) {
-      await prisma.$transaction((tx) =>
-        ensureSiteVisitScheduleFields(tx, tenantId, req.user!.id),
-      );
+      if (!options?.layoutEdit) {
+        await prisma.$transaction((tx) =>
+          ensureSiteVisitScheduleFields(tx, tenantId, req.user!.id),
+        );
+      }
       const customFieldError = await validateObjectCustomFields(
         tenantId,
         'SiteVisit',
@@ -560,13 +576,15 @@ export async function updateSiteVisitRecord(req: AuthRequest, id: string, input:
       if (customFieldError) {
         return { status: 400 as const, error: customFieldError };
       }
-      const storedCustomFields = existing.customFields;
-      data.customFields = {
-        ...(storedCustomFields && typeof storedCustomFields === 'object' && !Array.isArray(storedCustomFields)
-          ? storedCustomFields as Record<string, unknown>
-          : {}),
-        ...data.customFields,
-      };
+      if (!options?.layoutEdit) {
+        const storedCustomFields = existing.customFields;
+        data.customFields = {
+          ...(storedCustomFields && typeof storedCustomFields === 'object' && !Array.isArray(storedCustomFields)
+            ? storedCustomFields as Record<string, unknown>
+            : {}),
+          ...data.customFields,
+        };
+      }
     }
     if (data.status === 'COMPLETED') {
       return { status: 400 as const, error: 'Use the completion action to complete a site visit.' };
@@ -580,7 +598,8 @@ export async function updateSiteVisitRecord(req: AuthRequest, id: string, input:
 
     const updateData: Record<string, unknown> = { ...data };
     if (data.scheduledAt) updateData.scheduledAt = new Date(data.scheduledAt);
-    if (data.customFields) updateData.customFields = data.customFields as Prisma.InputJsonObject;
+    if (data.customFields && !options?.layoutEdit) updateData.customFields = data.customFields as Prisma.InputJsonObject;
+    if (options?.layoutEdit) delete updateData.customFields;
 
     const projectChanged = !!data.projectId && data.projectId !== existing.projectId;
     if (projectChanged) {
@@ -590,10 +609,19 @@ export async function updateSiteVisitRecord(req: AuthRequest, id: string, input:
     }
 
     const siteVisit = await prisma.$transaction(async (tx) => {
-      const updated = await tx.siteVisit.update({
-        where: { id },
-        data: updateData,
-      });
+      if (options?.layoutEdit) {
+        const result = await tx.siteVisit.updateMany({
+          where: { id, tenantId, status: existing.status },
+          data: { ...updateData, updatedAt: new Date() },
+        });
+        if (result.count !== 1) throw new SiteVisitEditConflict();
+        if (data.customFields && Object.keys(data.customFields).length) {
+          await tx.$executeRaw(Prisma.sql`UPDATE "SiteVisit" SET "customFields" = "customFields" || ${JSON.stringify(data.customFields)}::jsonb WHERE "id" = ${id} AND "tenantId" = ${tenantId}`);
+        }
+      }
+      const updated = options?.layoutEdit
+        ? await tx.siteVisit.findUniqueOrThrow({ where: { id } })
+        : await tx.siteVisit.update({ where: { id }, data: updateData });
 
       if (projectChanged && data.projectId) {
         const project = await tx.project.findFirst({
@@ -630,6 +658,7 @@ export async function updateSiteVisitRecord(req: AuthRequest, id: string, input:
             projectId: updated.projectId,
             assigneeId: updated.assigneeId,
             notes: updated.notes,
+            ...(options?.layoutEdit && data.customFields ? { customFieldNames: Object.keys(data.customFields) } : {}),
           },
         },
       });
@@ -678,14 +707,17 @@ export async function updateSiteVisitRecord(req: AuthRequest, id: string, input:
     return { status: 200 as const, data: presentSiteVisitStatus(siteVisit, Boolean(data.scheduledAt)) };
 }
 
-router.put('/:id', authorize('SiteVisit', 'edit'), async (req: AuthRequest, res: Response) => {
+const updateSiteVisitHandler = (layoutEdit: boolean) => async (req: AuthRequest, res: Response) => {
   try {
-    const result = await updateSiteVisitRecord(req, req.params.id, req.body);
+    const result = await updateSiteVisitRecord(req, req.params.id, req.body, { layoutEdit });
     if (result.status !== 200) return res.status(result.status).json({ success: false, error: result.error });
     return res.json({ success: true, data: result.data });
   } catch (error: any) {
     if (error.name === 'ZodError') {
       return res.status(400).json({ success: false, error: error.errors[0].message });
+    }
+    if (error instanceof SiteVisitEditConflict) {
+      return res.status(409).json({ success: false, error: 'Site visit changed while editing. Refresh and try again.' });
     }
     if (error instanceof Error && error.message === 'PROJECT_NOT_AVAILABLE') {
       return res.status(404).json({ success: false, error: 'Project not found' });
@@ -696,7 +728,9 @@ router.put('/:id', authorize('SiteVisit', 'edit'), async (req: AuthRequest, res:
     console.error('Update site visit error:', error);
     res.status(500).json({ success: false, error: 'Failed to update site visit' });
   }
-});
+};
+router.put('/:id', authorize('SiteVisit', 'edit'), updateSiteVisitHandler(false));
+router.put('/:id/layout', authorize('SiteVisit', 'edit'), updateSiteVisitHandler(true));
 
 router.post('/:id/complete', async (req: AuthRequest, res: Response) => {
   if (!req.user?.isAdmin && !req.user?.isSuperAdmin) {

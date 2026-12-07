@@ -6,11 +6,13 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { readHomeProfile, rememberHomeProfile, userHomePath } from "@/lib/user-home-path";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowLeft, Users, Briefcase, FolderKanban, LayoutDashboard, CalendarCheck, Plus, ArrowRight, Pencil, Sparkles } from "lucide-react";
+import { ArrowLeft, Users, Briefcase, Plus, Pencil } from "lucide-react";
 import { analyticsApi, followUpApi, activityApi, homepageApi, profileApi } from "@/lib/api";
 import { useAuth } from "@/contexts/auth-context";
 import { DashboardValuesWidget } from "@/components/crm/dashboard-values-widget";
-import { ActiveUsersCard } from "@/components/crm/active-users-card";
+import { HomePresenceCards, HomeSummaryKpi } from "@/components/crm/home-summary-cards";
+import { HomeHeaderActions } from "@/components/layout/home-header-actions";
+import { HomeWorkMode } from "@/components/layout/home-work-mode";
 
 const profileConfig: Record<string, { title: string; description: string; accent: string; modules: string[] }> = {
   marketing: {
@@ -100,23 +102,6 @@ function responseItems(response: any) {
   return Array.isArray(data) ? data : data?.profiles ?? data?.homepages ?? [];
 }
 
-function getModuleIcon(module: string) {
-  switch (module) {
-    case "Leads":
-      return Users;
-    case "Reports":
-      return FolderKanban;
-    case "Tasks":
-      return Briefcase;
-    case "Dashboard":
-      return LayoutDashboard;
-    case "Site Visits":
-      return CalendarCheck;
-    default:
-      return Users;
-  }
-}
-
 const formatTimeAgo = (value: string) => {
   const diff = Date.now() - new Date(value).getTime();
   const minutes = Math.floor(diff / 60000);
@@ -142,14 +127,6 @@ const profileHomeWidgets = [
   { id: "calls-by-purpose", label: "Calls by Purpose" },
   { id: "my-calls-today", label: "My Calls Today" },
 ];
-
-function getProfileKpiStyle(label: string) {
-  const styles: Record<string, { card: string; icon: string; glow: string }> = {
-    "Total Leads": { card: "border-sky-200 bg-gradient-to-br from-white via-white to-sky-50", icon: "bg-gradient-to-br from-sky-400 to-blue-700 text-white", glow: "bg-sky-100/70" },
-    "Scheduled Follow-ups": { card: "border-blue-200 bg-gradient-to-br from-white via-white to-blue-50", icon: "bg-gradient-to-br from-blue-400 to-indigo-700 text-white", glow: "bg-blue-100/70" },
-  };
-  return styles[label] || { card: "border-sky-100 bg-white", icon: "bg-blue-600 text-white", glow: "bg-sky-100/50" };
-}
 
 const isProfileHomepageWidget = (id: unknown): id is string =>
   typeof id === "string" &&
@@ -343,8 +320,8 @@ export default function ProfileLandingPage() {
         const activitiesData = activitiesRes.status === "fulfilled" ? activitiesRes.value.data?.data : [];
 
         setKpis([
-          { label: "Total Leads", value: String(leadsData?.total ?? 0), icon: Users },
-          { label: "Scheduled Follow-ups", value: String(Array.isArray(tasksData) ? tasksData.length : 0), icon: Briefcase },
+          { label: "Total Leads", value: leadsData?.total ?? null },
+          { label: "Scheduled Follow-ups", value: tasksRes.status === "fulfilled" ? tasksRes.value.data?.pagination?.total ?? null : null },
         ]);
 
         if (Array.isArray(tasksData)) setUpcomingTasks(tasksData.slice(0, 3));
@@ -373,16 +350,16 @@ export default function ProfileLandingPage() {
       return widgetIds[item.label] === id;
     });
     if (kpi) {
-      const Icon = kpi.icon || getModuleIcon(kpi.label);
-      const style = getProfileKpiStyle(kpi.label);
+      const isLeads = kpi.label === "Total Leads";
+      const Icon = isLeads ? Users : Briefcase;
       return (
-        <div className={`relative isolate flex h-full min-h-[136px] items-center justify-between overflow-hidden rounded-xl border p-4 shadow-sm sm:p-5 ${style.card}`}>
-          <div aria-hidden="true" className={`pointer-events-none absolute -bottom-9 right-5 h-24 w-24 rounded-full ${style.glow}`} />
+        <div className={`relative isolate flex h-full min-h-[136px] items-center justify-between overflow-hidden rounded-xl border p-4 shadow-sm sm:p-5 ${isLeads ? "border-sky-200 bg-gradient-to-br from-white via-white to-sky-50" : "border-blue-200 bg-gradient-to-br from-white via-white to-blue-50"}`}>
+          <div aria-hidden="true" className={`pointer-events-none absolute -bottom-9 right-5 h-24 w-24 rounded-full ${isLeads ? "bg-sky-100/70" : "bg-blue-100/70"}`} />
           <div className="relative z-10">
             <div className="text-[13px] font-medium text-slate-700">{kpi.label}</div>
-            <div className="mt-2 text-3xl font-bold leading-none tracking-tight text-slate-900">{kpi.value}</div>
+            <div className="mt-2 text-3xl font-bold leading-none tracking-tight text-slate-900">{kpi.value ?? "—"}</div>
           </div>
-          <div className={`relative z-10 flex h-12 w-12 shrink-0 items-center justify-center rounded-full shadow-md ring-1 ring-white/40 ${style.icon}`}>
+          <div className={`relative z-10 flex h-12 w-12 shrink-0 items-center justify-center rounded-full shadow-md ring-1 ring-white/40 ${isLeads ? "bg-gradient-to-br from-sky-400 to-blue-700" : "bg-gradient-to-br from-blue-400 to-indigo-700"} text-white`}>
             <Icon className="h-5 w-5" />
           </div>
         </div>
@@ -472,79 +449,42 @@ export default function ProfileLandingPage() {
     );
   }
 
-  const welcomeName = [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || localPage.title || "there";
-  const welcomeInitials = welcomeName
-    .split(/\s+/)
-    .map((part) => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase() || "PR";
-
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <HomeHeaderActions>
+        {canEditProfileHome && (
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-9 w-9 shrink-0 border-blue-300 text-blue-700"
+            asChild={Boolean(selectedProfileId)}
+            disabled={!selectedProfileId}
+            aria-label="Edit"
+            title="Edit"
+          >
+            {selectedProfileId ? (
+              <Link href={profileEditHref} aria-label="Edit" title="Edit">
+                <Pencil className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            ) : <Pencil className="h-4 w-4" aria-hidden="true" />}
+          </Button>
+        )}
+        {hasPermission("Lead", "create") && (
+          <Button size="icon" className="h-9 w-9 shrink-0 bg-blue-600 text-white shadow-md hover:bg-blue-700" asChild>
+            <Link href="/leads/new" aria-label="New Lead" title="New Lead">
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </Button>
+        )}
+      </HomeHeaderActions>
+      <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Link href="/home" className="inline-flex items-center gap-2 hover:text-primary">
             <ArrowLeft className="h-4 w-4" />
             Home
           </Link>
         </div>
-      </div>
-
-      {(isAdmin || isSuperAdmin) && <ActiveUsersCard />}
-
-      <div className="relative isolate flex min-h-[120px] items-center justify-between gap-4 overflow-hidden rounded-xl border border-blue-200 bg-gradient-to-r from-[#2145b8] via-[#2865e7] to-[#35b9e8] px-6 py-5 text-white shadow-md">
-        <div aria-hidden="true" className="pointer-events-none absolute -bottom-24 left-[42%] h-56 w-56 rounded-full border-[18px] border-white/10" />
-        <div className="relative z-10 flex items-center gap-4">
-          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border-2 border-white/60 bg-white/90 text-xl font-bold text-blue-700 shadow-sm">
-            {welcomeInitials}
-          </div>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-white">Welcome {welcomeName}</h1>
-            <p className="mt-1 text-sm text-white/85">{localPage.description}</p>
-            <div className="mt-3 h-1 w-9 rounded-full bg-cyan-200" />
-          </div>
-        </div>
-        <div className="relative z-10 flex flex-wrap justify-end gap-2">
-          {canEditProfileHome && (
-            <Button
-              variant="outline"
-              className="border-white/50 bg-white/10 text-white hover:bg-white/20 hover:text-white"
-              asChild={Boolean(selectedProfileId)}
-              disabled={!selectedProfileId}
-            >
-              {selectedProfileId ? (
-                <Link href={profileEditHref}>
-                  <Pencil className="mr-2 h-4 w-4" />
-                  Edit
-                </Link>
-              ) : (
-                <span className="inline-flex items-center">
-                  <Pencil className="mr-2 h-4 w-4" />
-                  Edit
-                </span>
-              )}
-            </Button>
-          )}
-          {hasPermission("Lead", "create") && (
-            <Button className="bg-blue-600 text-white shadow-md hover:bg-blue-700" asChild>
-              <Link href="/leads/new">
-                <Plus className="mr-2 h-4 w-4" />
-                New Lead
-              </Link>
-            </Button>
-          )}
-        </div>
-      </div>
-
-      <div className="mt-2 flex items-center justify-between text-sm text-slate-600">
-        <p className="flex items-center gap-2 font-semibold text-slate-700">
-          <Sparkles className="h-4 w-4 text-blue-500" />
-          Here&apos;s what&apos;s happening today.
-        </p>
-        <div className="rounded-lg border border-sky-100 bg-white px-3 py-2 font-medium text-blue-700 shadow-sm">
-          {welcomeName}&apos;s Home
-        </div>
+        <HomeWorkMode />
       </div>
 
       {editError && (
@@ -559,6 +499,9 @@ export default function ProfileLandingPage() {
           <Skeleton className="h-64 w-full" />
         </div>
       ) : <>
+      {hasSavedHomepage && (isAdmin || isSuperAdmin) && (
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4"><HomePresenceCards key={tenant?.id} /></div>
+      )}
       {hasSavedHomepage && (
       <div className="overflow-x-auto">
         <div
@@ -620,10 +563,10 @@ export default function ProfileLandingPage() {
         </div>
       </div>
       )}
-      {!hasSavedHomepage && selectedComponents.some((id) =>
+      {!hasSavedHomepage && (selectedComponents.some((id) =>
         ["total-leads", "active-tasks"].includes(id),
-      ) && (
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      ) || isAdmin || isSuperAdmin) && (
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         {kpis.length === 0
           ? Array.from({ length: selectedComponents.filter((id) =>
               ["total-leads", "active-tasks"].includes(id),
@@ -640,21 +583,9 @@ export default function ProfileLandingPage() {
               };
               return selectedComponents.includes(widgetIds[kpi.label]);
             }).map((kpi) => {
-              const Icon = kpi.icon || getModuleIcon(kpi.label);
-                const style = getProfileKpiStyle(kpi.label);
-                return (
-                <div key={kpi.label} className={`relative isolate flex min-h-[136px] items-center justify-between overflow-hidden rounded-xl border p-4 shadow-sm sm:p-5 ${style.card}`}>
-                    <div aria-hidden="true" className={`pointer-events-none absolute -bottom-9 right-5 h-24 w-24 rounded-full ${style.glow}`} />
-                    <div className="relative z-10">
-                      <div className="text-[13px] font-medium text-slate-700">{kpi.label}</div>
-                      <div className="mt-2 text-3xl font-bold leading-none tracking-tight text-slate-900">{kpi.value}</div>
-                    </div>
-                    <div className={`relative z-10 flex h-12 w-12 shrink-0 items-center justify-center rounded-full shadow-md ring-1 ring-white/40 ${style.icon}`}>
-                        <Icon className="h-5 w-5" />
-                    </div>
-                </div>
-              );
+              return <HomeSummaryKpi key={kpi.label} kind={kpi.label === "Total Leads" ? "leads" : "follow-ups"} value={kpi.value} />;
             })}
+        {(isAdmin || isSuperAdmin) && <HomePresenceCards key={tenant?.id} />}
       </div>
       )}
 

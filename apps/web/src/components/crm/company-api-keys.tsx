@@ -298,7 +298,8 @@ export function CompanyApiKeys({
     }
   };
 
-  const status = record?.revokedAt || record?.status === "revoked" ? "Revoked" : record ? "Active" : "Not generated";
+  const status = record?.revokedAt || record?.status === "revoked" ? "Revoked"
+    : !record || record.status === "pending_reveal" ? "Not generated" : "Active";
   const canManage = Boolean(record);
 
   return (
@@ -335,7 +336,7 @@ export function CompanyApiKeys({
               {record?.needsRegenerate && activeSuperAdmin && (
                 <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100">
                   <ShieldAlert className="h-4 w-4 shrink-0" />
-                  <span className="flex-1">This legacy key cannot be recovered. Generate a replacement to store it securely.</span>
+                  <span className="flex-1">This key cannot be shown. Generate a replacement to store it securely.</span>
                   <Button type="button" size="sm" onClick={() => void generateKey()} disabled={saving}>
                     <KeyRound className="mr-1.5 h-3.5 w-3.5" /> Generate key
                   </Button>
@@ -344,7 +345,7 @@ export function CompanyApiKeys({
 
               {record && record.needsRegenerate && !activeSuperAdmin && (
                 <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100">
-                  This legacy key cannot be recovered. Ask a Super Admin to generate a replacement.
+                  This key cannot be shown. Ask a Super Admin to generate a replacement.
                 </p>
               )}
 

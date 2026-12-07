@@ -36,6 +36,7 @@ const database = vi.hoisted(() => ({
   auditLogCreate: vi.fn(),
   auditLogFindFirst: vi.fn(),
   userFindUnique: vi.fn(),
+  userFindMany: vi.fn(),
   sequenceUpsert: vi.fn(),
   siteVisitCreate: vi.fn(),
   siteVisitFindUniqueOrThrow: vi.fn(),
@@ -91,7 +92,7 @@ vi.mock('@dct-crm/db', () => ({
     },
     auditLog: { create: database.auditLogCreate, findFirst: database.auditLogFindFirst },
     project: { findFirst: database.projectFindFirst },
-    user: { findUnique: database.userFindUnique },
+    user: { findUnique: database.userFindUnique, findMany: database.userFindMany },
     $transaction: database.transaction,
   },
 }));
@@ -297,6 +298,16 @@ async function getLeadList(query = '', headers: Record<string, string> = {}) {
   return fetch(`http://127.0.0.1:${address.port}/api/leads?page=1&limit=20${query}`, { headers });
 }
 
+async function getFilterOwners(showMe: string, headers: Record<string, string> = {}) {
+  const app = express();
+  app.use('/api/leads', leadsRouter);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/leads/filter-owners?showMe=${showMe}`, { headers });
+}
+
 async function createLead(body: Record<string, unknown>) {
   const app = express();
   app.use(express.json());
@@ -474,6 +485,7 @@ describe('GET /api/leads/:id', () => {
       ownerId: 'svc-a',
       creatorId: null,
       status: 'PROSPECT',
+      followUps: [],
       siteVisits: [],
       auditLogs: [],
     };
@@ -515,6 +527,7 @@ describe('GET /api/leads/:id', () => {
         name: 'Valley',
         project: { id: 'project-a', name: 'DCT Valley', tenantId: 'tenant-a' },
       },
+      followUps: [],
       siteVisits: [],
       auditLogs: [],
     });
@@ -530,6 +543,35 @@ describe('GET /api/leads/:id', () => {
         rrQueue: { id: 'queue-a', name: 'Valley' },
       },
     });
+  });
+});
+
+describe('GET /api/leads/filter-owners', () => {
+  it('limits owner options to leads in the requested team and tenant', async () => {
+    database.userFindMany.mockResolvedValue([{ id: 'tm-a', firstName: 'Team', lastName: 'Owner' }]);
+    const response = await getFilterOwners('team');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ data: [{ id: 'tm-a' }] });
+    expect(database.userFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        tenantId: 'tenant-a',
+        assignedLeads: { some: { tenantId: 'tenant-a', ownerId: { in: ['svc-a', 'tm-a', 'tm-b'] } } },
+      },
+    }));
+  });
+
+  it('rejects all-record access for users without it', async () => {
+    expect((await getFilterOwners('all')).status).toBe(403);
+    expect(database.userFindMany).not.toHaveBeenCalled();
+  });
+
+  it('lets admins see all Lead owners, including inactive users, without a result cap', async () => {
+    database.userFindMany.mockResolvedValue([]);
+    expect((await getFilterOwners('all', { 'x-test-admin': 'true' })).status).toBe(200);
+    expect(database.userFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId: 'tenant-a', assignedLeads: { some: { tenantId: 'tenant-a' } } },
+    }));
+    expect(database.userFindMany.mock.calls[0][0]).not.toHaveProperty('take');
   });
 });
 

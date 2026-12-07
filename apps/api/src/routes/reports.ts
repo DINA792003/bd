@@ -19,7 +19,7 @@ import {
 } from '../reports/report-engine';
 import { sendApiError } from '../middleware/errorResponse';
 import { followUpReportShowMe } from '../services/followUpAccess';
-import { createReportCsv, reportCsvFilename } from '../reports/report-csv-export';
+import { createReportCsv, createReportCsvHeader, createReportCsvLines, reportCsvFilename } from '../reports/report-csv-export';
 import {
   applyScope,
   getReportRecordAccessClause,
@@ -27,6 +27,8 @@ import {
 } from '../services/recordAccess';
 import { getRoleHierarchyUserIds } from '../services/metadata';
 import { hasFolderAccess, loadFolderAccess } from '../reports/folder-access';
+import { getApprovalDataSource, getApprovalObjectAccess } from '../services/approvalObjectAccess';
+import { getAllApprovalObjectRecords } from '../services/approvalObjectRecords';
 
 const router = Router();
 export const reportFolderRouter = Router();
@@ -74,7 +76,7 @@ reportFolderRouter.use(loadEffectivePermissions);
 
 router.get('/metadata', authorize('Report', 'read'), async (req: AuthRequest, res: Response) => {
   try {
-    const registry = await getReportMetadataRegistry(req.tenantId!);
+    const registry = await getReportMetadataRegistry(req.tenantId!, req.user!);
     res.json({ success: true, data: registry.objects });
   } catch (error: any) {
     console.error('Get report metadata error:', error);
@@ -102,6 +104,21 @@ router.get('/field-values', authorize('Report', 'read'), async (req: AuthRequest
           },
         },
       });
+      const source = definition ? getApprovalDataSource(definition.approvalDataSource) : null;
+      if (definition && source) {
+        const access = await getApprovalObjectAccess(req.user!, req.tenantId!, definition, source);
+        if (!access || access.hiddenFields.has(fieldName)) {
+          return res.status(403).json({ success: false, error: 'Insufficient permission to access approval records' });
+        }
+        const customField = definition.fields[0];
+        if (!customField || customField.fieldType.toLowerCase() !== 'picklist') {
+          return res.status(400).json({ success: false, error: 'Invalid picklist field' });
+        }
+        const records = await getAllApprovalObjectRecords(req.tenantId!, source, access.ownerIds);
+        const values = [...new Set(records.map((record) => record.data[fieldName as keyof typeof record.data])
+          .filter((value): value is string => typeof value === 'string' && value !== ''))].sort();
+        return res.json({ success: true, data: values });
+      }
       const customField = definition?.fields[0];
       if (customField) {
         field = {
@@ -147,7 +164,7 @@ router.get('/field-values', authorize('Report', 'read'), async (req: AuthRequest
 
 reportMetadataRouter.get('/', authorize('Report', 'read'), async (req: AuthRequest, res: Response) => {
   try {
-    const registry = await getReportMetadataRegistry(req.tenantId!);
+    const registry = await getReportMetadataRegistry(req.tenantId!, req.user!);
     res.json({ success: true, data: registry.objects });
   } catch (error: any) {
     console.error('Get report metadata registry error:', error);
@@ -157,7 +174,7 @@ reportMetadataRouter.get('/', authorize('Report', 'read'), async (req: AuthReque
 
 reportMetadataRouter.get('/:object', authorize('Report', 'read'), async (req: AuthRequest, res: Response) => {
   try {
-    const registry = await getReportMetadataRegistry(req.tenantId!, req.params.object);
+    const registry = await getReportMetadataRegistry(req.tenantId!, req.user!, req.params.object);
     res.json({ success: true, data: registry });
   } catch (error: any) {
     const message = error instanceof Error ? error.message : 'Failed to fetch report metadata';
@@ -168,13 +185,13 @@ reportMetadataRouter.get('/:object', authorize('Report', 'read'), async (req: Au
 
 router.post('/run', authorize('Report', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { objectName, columns, filters, filterExpression, crossFilter, filterLogic, showMe, aggregates, groupBy, groupColumn, rowGroups, columnGroups, groupOptions, sortBy, sortOrder, sortRules, limit } = req.body;
+    const { objectName, columns, filters, filterExpression, crossFilter, filterLogic, showMe, aggregates, groupBy, groupColumn, rowGroups, columnGroups, groupOptions, sortBy, sortOrder, sortRules, limit, preview } = req.body;
     if (!objectName || !Array.isArray(columns) || columns.length === 0) {
       return res.status(400).json({ success: false, error: 'objectName and at least one column are required' });
     }
     const filterTree = typeof filterExpression === 'string' && filterExpression.trim() ? parseFilterExpression(filterExpression, filters?.length || 0) : undefined;
     const forcedShowMe = followUpReportShowMe(objectName, req.user!, await resolveReportShowMe(req.user!, showMe));
-    const data = await runReport({ tenantId: req.tenantId!, userId: req.user!.id, user: req.user!, objectName, columns, filters, filterTree, showMe: forcedShowMe, crossFilter, filterLogic, aggregates, groupBy, groupColumn, rowGroups, columnGroups, groupOptions, sortBy, sortOrder, sortRules, limit });
+    const data = await runReport({ tenantId: req.tenantId!, userId: req.user!.id, user: req.user!, objectName, columns, filters, filterTree, showMe: forcedShowMe, crossFilter, filterLogic, aggregates, groupBy, groupColumn, rowGroups, columnGroups, groupOptions, sortBy, sortOrder, sortRules, limit, preview: preview === true });
     res.json({ success: true, data });
   } catch (error) {
     if (error instanceof ReportInputError) {
@@ -183,6 +200,10 @@ router.post('/run', authorize('Report', 'read'), async (req: AuthRequest, res: R
         code: 'INVALID_REPORT_REQUEST',
         message: error.message,
       });
+    }
+    console.error('Report run failed:', error instanceof Error ? error.message.slice(-1500) : error, JSON.stringify(req.body).slice(0, 1500));
+    if (error instanceof Error && error.name === 'PrismaClientValidationError') {
+      return sendApiError(req, res, { status: 400, code: 'INVALID_REPORT_REQUEST', message: 'This report could not run with its current filters. Check for filters without a value.' });
     }
     return next(error);
   }
@@ -634,7 +655,7 @@ router.get('/:id/export', authorize('Report', 'read'), async (req: AuthRequest, 
     const savedSortOrder = reportConfig.sortOrder === 'asc' ? 'asc' as const : 'desc' as const;
     const forcedShowMe = followUpReportShowMe(report.objectName, req.user!, await resolveReportShowMe(req.user!, reportConfig.showMe));
 
-    const result = await runReport({
+    const reportInput: Parameters<typeof runReport>[0] = {
       tenantId,
       userId: req.user!.id,
       user: req.user!,
@@ -654,7 +675,42 @@ router.get('/:id/export', authorize('Report', 'read'), async (req: AuthRequest, 
       sortBy: report.sortBy || undefined,
       sortOrder: savedSortOrder,
       limit: 10000,
-    });
+    };
+
+    if (format === 'csv') {
+      // Details Only export: every matching record, streamed in chunks (no row limit, low memory).
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${reportCsvFilename(report.name)}"`);
+      res.setHeader('X-Accel-Buffering', 'no');
+      const writeChunk = async (text: string) => {
+        if (res.destroyed) throw new Error('Report export cancelled by the client');
+        if (!res.write(text)) {
+          await new Promise<void>((resolve) => {
+            const done = () => { res.off('drain', done); res.off('close', done); resolve(); };
+            res.on('drain', done);
+            res.on('close', done);
+          });
+        }
+      };
+      let headerWritten = false;
+      try {
+        await writeChunk('\uFEFF');
+        const exported = await runReport({
+          ...reportInput,
+          streamRows: async (rows, columns) => {
+            if (!headerWritten) { await writeChunk(createReportCsvHeader(columns) + '\r\n'); headerWritten = true; }
+            if (rows.length) await writeChunk(createReportCsvLines(columns, rows) + '\r\n');
+          },
+        });
+        if (!headerWritten) await writeChunk(createReportCsvHeader(exported.columns || []) + '\r\n');
+      } catch (streamError) {
+        console.error('Report export failed:', streamError instanceof Error ? streamError.message : streamError);
+        if (!res.destroyed) res.write('\r\n# Export stopped because of an error. Please try again.\r\n');
+      }
+      return res.end();
+    }
+
+    const result = await runReport(reportInput);
 
     const columns = result.columns || [];
     let rows = result.rows || [];
@@ -703,6 +759,9 @@ router.get('/:id/export', authorize('Report', 'read'), async (req: AuthRequest, 
     res.status(400).json({ success: false, error: 'Unsupported export format' });
   } catch (error) {
     console.error('Export report error:', error);
+    if (typeof error === 'object' && error !== null && 'status' in error && error.status === 403) {
+      return res.status(403).json({ success: false, error: 'Insufficient permission to access approval records' });
+    }
     res.status(500).json({ success: false, error: 'Failed to export report' });
   }
 });
@@ -1034,6 +1093,30 @@ router.post('/:id/execute', authorize('Report', 'read'), async (req: AuthRequest
 
     const model = modelMap[report.objectName];
     if (!model) {
+      const definition = await prisma.objectDefinition.findFirst({
+        where: { tenantId, name: { equals: report.objectName, mode: 'insensitive' }, isActive: true },
+        select: { approvalDataSource: true },
+      });
+      if (definition && getApprovalDataSource(definition.approvalDataSource)) {
+        const config = report.config && typeof report.config === 'object' && !Array.isArray(report.config)
+          ? report.config as Record<string, unknown> : {};
+        const forcedShowMe = await resolveReportShowMe(req.user!, config.showMe);
+        const result = await runReport({
+          tenantId, userId: req.user!.id, user: req.user!, objectName: report.objectName,
+          columns: Array.isArray(report.columns) ? report.columns as string[] : [],
+          filters: Array.isArray(report.filters) ? report.filters as any[] : [],
+          showMe: forcedShowMe,
+          filterLogic: config.filterLogic === 'OR' ? 'OR' : 'AND',
+          groupBy: report.groupBy || undefined,
+          sortBy: report.sortBy || undefined,
+          sortOrder: config.sortOrder === 'asc' ? 'asc' : 'desc',
+          limit: 1000,
+        });
+        const data = result.groups?.length
+          ? result.groups.map((group) => ({ group: Object.values(group.groupValues).join(' / '), count: group.count, items: group.rows }))
+          : result.rows;
+        return res.json({ success: true, data, report });
+      }
       return res.status(400).json({ success: false, error: `Unsupported object type: ${report.objectName}` });
     }
 
@@ -1096,6 +1179,10 @@ router.post('/:id/execute', authorize('Report', 'read'), async (req: AuthRequest
     res.json({ success: true, data: result, report });
   } catch (error) {
     console.error('Execute report error:', error);
+    if (typeof error === 'object' && error !== null && 'status' in error && error.status === 403) {
+      return res.status(403).json({ success: false, error: 'Insufficient permission to access approval records' });
+    }
+    if (error instanceof ReportInputError) return res.status(400).json({ success: false, error: error.message });
     res.status(500).json({ success: false, error: 'Failed to execute report' });
   }
 });

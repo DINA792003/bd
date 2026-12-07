@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
 
 type Applicant = {
   name?: string;
@@ -43,6 +44,7 @@ interface ReceiptBooking {
 interface ReceiptRecord {
   id: string;
   receiptNumber: string;
+  lead?: { id: string; leadNumber?: string | null; firstName?: string; lastName?: string };
   receiptDate: string;
   receivedFrom: string;
   amount: number;
@@ -62,6 +64,8 @@ interface ReceiptRecord {
   financeApprovalNote?: string | null;
   financeReviewedBy?: { firstName: string; lastName: string } | null;
   approvalNote?: string | null;
+  createdBy?: { id: string; firstName: string; lastName: string } | null;
+  reviewedBy?: { id: string; firstName: string; lastName: string } | null;
   booking: {
     id: string;
     bookingNumber: string;
@@ -157,6 +161,7 @@ export function LeadReceipts({
   const [loadError, setLoadError] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const [downloadingId, setDownloadingId] = React.useState<string | null>(null);
+  const [expandedReceiptId, setExpandedReceiptId] = React.useState<string | null>(null);
   const [welcomeCallNotes, setWelcomeCallNotes] = React.useState("");
   const showCreateFlow = !bookingId || createMode;
 
@@ -268,8 +273,8 @@ export function LeadReceipts({
   };
 
   const generatePreview = () => {
-    if (!form.bookingId || !form.receiptDate || !form.receivedDate || !form.receivedFrom.trim() || !form.amount || !form.paymentMode || !form.transactionId.trim()) {
-      toast({ title: "Complete the required fields", description: "Enter the payment details and transaction ID before generating the receipt.", variant: "destructive" });
+    if (!form.bookingId || !form.receiptDate || !form.receivedDate || !form.receivedFrom.trim() || !form.amount || !form.paymentMode) {
+      toast({ title: "Complete the required fields", description: "Enter the payment details before generating the receipt.", variant: "destructive" });
       return;
     }
     const amount = Number(form.amount);
@@ -314,8 +319,8 @@ export function LeadReceipts({
 
   const createCustomerReceipt = async () => {
     if (!selectedBooking || maxReceiptAmount <= 0) return;
-    if (!form.receivedFrom.trim() || !form.receiptDate || !form.receivedDate || !form.paymentMode || !form.transactionId.trim()) {
-      toast({ title: "Complete the required fields", description: "Enter the customer and payment details, including the transaction ID.", variant: "destructive" });
+    if (!form.receivedFrom.trim() || !form.receiptDate || !form.receivedDate || !form.paymentMode) {
+      toast({ title: "Complete the required fields", description: "Enter the customer and payment details.", variant: "destructive" });
       return;
     }
     const amount = Number(form.amount);
@@ -546,8 +551,8 @@ export function LeadReceipts({
                             {paymentModeOptions.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
                           </select>
                         </ReceiptField>
-                        <ReceiptField label="Transaction ID">
-                          <Input required value={form.transactionId} onChange={(event) => updateField("transactionId", event.target.value)} placeholder="Required payment transaction ID" maxLength={120} />
+                        <ReceiptField label="Transaction ID (optional)">
+                          <Input value={form.transactionId} onChange={(event) => updateField("transactionId", event.target.value)} placeholder="Optional payment transaction ID" maxLength={120} />
                         </ReceiptField>
                         <ReceiptField label="Received Date">
                           <Input type="date" value={form.receivedDate} onChange={(event) => updateField("receivedDate", event.target.value)} />
@@ -612,8 +617,8 @@ export function LeadReceipts({
                             {paymentModeOptions.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
                           </select>
                         </ReceiptField>
-                        <ReceiptField label="Transaction ID">
-                          <Input required value={form.transactionId} onChange={(event) => updateField("transactionId", event.target.value)} placeholder="Required payment transaction ID" maxLength={120} />
+                        <ReceiptField label="Transaction ID (optional)">
+                          <Input value={form.transactionId} onChange={(event) => updateField("transactionId", event.target.value)} placeholder="Optional payment transaction ID" maxLength={120} />
                         </ReceiptField>
                         <ReceiptField label="Received Date">
                           <Input type="date" value={form.receivedDate} onChange={(event) => updateField("receivedDate", event.target.value)} />
@@ -782,36 +787,52 @@ export function LeadReceipts({
           ) : (
             <div className="divide-y">
               {receipts.map((receipt) => (
-                <div key={receipt.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-md bg-rose-50 text-rose-700"><Receipt className="h-4 w-4" /></div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold text-slate-900">{receipt.receiptNumber} <span className="font-normal text-slate-500">· {receipt.booking.bookingNumber}</span></p>
-                    <p className="mt-0.5 text-xs text-slate-500">Plot {receipt.booking.unit.number} · {receipt.receivedFrom} · {receipt.purpose === "BOOKING_ADVANCE" ? "Booking Advance · " : ""}{receipt.paymentMode} · {displayDate(receipt.receivedDate)}</p>
-                  </div>
-                  <p className="text-sm font-semibold text-slate-900">{currency(receipt.amount)}</p>
-                  <Badge variant={receipt.approvalStatus === "APPROVED" || receipt.approvalStatus === "ISSUED" ? "default" : "secondary"}>
-                    {receipt.kind === "CRM_PAYMENT" ? "Customer payment" : "MIS submission"} · {
-                      receipt.approvalStage === "MIS" ? "Pending MIS"
-                        : receipt.approvalStage === "FINANCE" ? "Pending Finance"
-                          : receipt.approvalStatus
-                    }
-                  </Badge>
-                  {(receipt.misReviewedAt || receipt.financeReviewedAt) && (
-                    <p className="w-full pl-12 text-xs text-slate-500">
-                      {receipt.misReviewedAt
-                        ? `MIS ${receipt.misApprovalStatus?.toLowerCase()}${receipt.misReviewedBy ? ` by ${receipt.misReviewedBy.firstName} ${receipt.misReviewedBy.lastName}` : ""}`
-                        : ""}
-                      {receipt.misReviewedAt && receipt.financeReviewedAt ? " · " : ""}
-                      {receipt.financeReviewedAt
-                        ? `Finance ${receipt.financeApprovalStatus?.toLowerCase()}${receipt.financeReviewedBy ? ` by ${receipt.financeReviewedBy.firstName} ${receipt.financeReviewedBy.lastName}` : ""}`
-                        : ""}
-                    </p>
-                  )}
-                  {(receipt.approvalStatus === "APPROVED" || receipt.approvalStatus === "ISSUED") && (
-                    <Button type="button" size="sm" variant="outline" disabled={downloadingId === receipt.id} onClick={() => void downloadReceipt(receipt)}>
-                      {downloadingId === receipt.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
-                      PDF
+                <div key={receipt.id}>
+                  <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-md bg-rose-50 text-rose-700"><Receipt className="h-4 w-4" /></div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-slate-900">{receipt.receiptNumber} <span className="font-normal text-slate-500">· {receipt.booking.bookingNumber}</span></p>
+                      <p className="mt-0.5 text-xs text-slate-500">Plot {receipt.booking.unit.number} · {receipt.receivedFrom} · {receipt.purpose === "BOOKING_ADVANCE" ? "Booking Advance · " : ""}{receipt.paymentMode} · {displayDate(receipt.receivedDate)}</p>
+                    </div>
+                    <p className="text-sm font-semibold text-slate-900">{currency(receipt.amount)}</p>
+                    <Badge variant={receipt.approvalStatus === "APPROVED" || receipt.approvalStatus === "ISSUED" ? "default" : "secondary"}>
+                      {receipt.kind === "CRM_PAYMENT" ? "Customer payment" : "MIS submission"} · {
+                        receipt.approvalStage === "MIS" ? "Pending MIS"
+                          : receipt.approvalStage === "FINANCE" ? "Pending Finance"
+                            : receipt.approvalStatus
+                      }
+                    </Badge>
+                    {(receipt.misReviewedAt || receipt.financeReviewedAt) && (
+                      <p className="w-full pl-12 text-xs text-slate-500">
+                        {receipt.misReviewedAt
+                          ? `MIS ${receipt.misApprovalStatus?.toLowerCase()}${receipt.misReviewedBy ? ` by ${receipt.misReviewedBy.firstName} ${receipt.misReviewedBy.lastName}` : ""}`
+                          : ""}
+                        {receipt.misReviewedAt && receipt.financeReviewedAt ? " · " : ""}
+                        {receipt.financeReviewedAt
+                          ? `Finance ${receipt.financeApprovalStatus?.toLowerCase()}${receipt.financeReviewedBy ? ` by ${receipt.financeReviewedBy.firstName} ${receipt.financeReviewedBy.lastName}` : ""}`
+                          : ""}
+                      </p>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-expanded={expandedReceiptId === receipt.id}
+                      onClick={() => setExpandedReceiptId((current) => current === receipt.id ? null : receipt.id)}
+                    >
+                      {expandedReceiptId === receipt.id ? "Hide details" : "View details"}
                     </Button>
+                    {(receipt.approvalStatus === "APPROVED" || receipt.approvalStatus === "ISSUED") && (
+                      <Button type="button" size="sm" variant="outline" disabled={downloadingId === receipt.id} onClick={() => void downloadReceipt(receipt)}>
+                        {downloadingId === receipt.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
+                        PDF
+                      </Button>
+                    )}
+                  </div>
+                  {expandedReceiptId === receipt.id && (
+                    <div className="border-t bg-slate-50/50 px-4 py-4">
+                      <AssignedLayoutDetail objectName="Receipt" data={{ ...receipt, lead: receipt.lead ?? { id: leadId } }} />
+                    </div>
                   )}
                 </div>
               ))}

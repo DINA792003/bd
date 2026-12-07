@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { exportReportCsv } from "@/lib/report-export";
 import { useAuth } from "@/contexts/auth-context";
-import { companyApi } from "@/lib/api";
+import { companyApi, reportApi } from "@/lib/api";
 import { formatDateShort, formatDateTime } from "@/lib/date-format";
 
 type ReportView = "recent" | "createdByMe" | "private" | "public" | "all" | "favorites";
@@ -258,6 +258,29 @@ function ReportsContent() {
     catch (err) { window.alert(err instanceof Error ? err.message : "Unable to delete report"); }
   };
 
+  const exportReport = async (report: Report, format: "csv" | "excel" | "pdf") => {
+    try {
+      setError("");
+      const response = await reportApi.export(report.id, format, report.tenantId);
+      const objectUrl = URL.createObjectURL(response.data);
+      const safeName = report.name.replace(/[^a-z0-9]/gi, "_").toLowerCase() || "report";
+      const extension = format === "excel" ? "xlsx" : format;
+      const disposition = response.headers["content-disposition"];
+      const filename = typeof disposition === "string"
+        ? disposition.match(/filename="?([^";]+)"?/i)?.[1]
+        : undefined;
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = filename || `${safeName}.${extension}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to export report");
+    }
+  };
+
   const cloneReport = async (report: Report) => {
     try {
       const cloned = await readResponse<Report>(await fetch(withTenantId(`/api/proxy/api/reports/${report.id}/clone`, report.tenantId), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) }));
@@ -452,9 +475,9 @@ function ReportsContent() {
                   <MenuItem label="Clone" onClick={() => void cloneReport(report)} />
                   <MenuItem label="Share" onClick={() => setSharingReport(report)} />
                   <MenuItem label={report.isFavorite ? "Remove from Favorites" : "Add to Favorites"} onClick={() => void toggleReportFavorite(report)} />
-                  <MenuItem label="Export CSV" onClick={() => window.open(withTenantId(`/api/proxy/api/reports/${report.id}/export?format=csv`, report.tenantId), "_blank")} />
-                  <MenuItem label="Export Excel" onClick={() => window.open(withTenantId(`/api/proxy/api/reports/${report.id}/export?format=excel`, report.tenantId), "_blank")} />
-                  <MenuItem label="Export PDF" onClick={() => window.open(withTenantId(`/api/proxy/api/reports/${report.id}/export?format=pdf`, report.tenantId), "_blank")} />
+                  <MenuItem label="Export CSV" onClick={() => void exportReport(report, "csv")} />
+                  <MenuItem label="Export Excel" onClick={() => void exportReport(report, "excel")} />
+                  <MenuItem label="Export PDF" onClick={() => void exportReport(report, "pdf")} />
                   <MenuItem label="Delete" danger onClick={() => void deleteReport(report)} />
                   <MenuItem label="Move" onClick={() => { setMoveFolderSearch(""); setMoveFolders([]); setMoveError(""); setMovingReport(report); setShowMoveModal(true); }} />
                 </DropdownMenuContent>

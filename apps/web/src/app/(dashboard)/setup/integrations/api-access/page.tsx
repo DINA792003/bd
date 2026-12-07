@@ -11,16 +11,16 @@ import { CompanyApiKeys } from "@/components/crm/company-api-keys";
 export default function ApiAccessPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { isLoading, isAuthenticated, isAdmin, isSuperAdmin, tenant } = useAuth();
-  const tenantId = isSuperAdmin ? (searchParams.get("tenantId") || tenant?.id || "") : (tenant?.id || "");
+  const { isLoading, isAuthenticated, isSuperAdmin, tenant } = useAuth();
+  const tenantId = searchParams.get("tenantId") || tenant?.id || "";
 
   React.useEffect(() => {
-    if (!isLoading && (!isAuthenticated || !isAdmin)) {
+    if (!isLoading && (!isAuthenticated || !isSuperAdmin)) {
       router.replace(isAuthenticated ? "/home" : "/login?redirect=/setup/integrations/api-access");
     }
-  }, [isAuthenticated, isAdmin, isLoading, router]);
+  }, [isAuthenticated, isSuperAdmin, isLoading, router]);
 
-  if (isLoading || !isAuthenticated || !isAdmin) return null;
+  if (isLoading || !isAuthenticated || !isSuperAdmin) return null;
 
   return (
     <div className="space-y-6">
@@ -32,7 +32,7 @@ export default function ApiAccessPage() {
         </Button>
         <div>
           <h1 className="text-xl font-semibold">API access</h1>
-          <p className="text-sm text-muted-foreground">One lifetime key for this company. Company Admins see it once; Super Admins can reveal it again after password verification.</p>
+          <p className="text-sm text-muted-foreground">Manage this company&apos;s API key. Super Admins can reveal it after password verification.</p>
         </div>
       </div>
       {tenantId ? <CompanyApiKeys tenantId={tenantId} /> : (

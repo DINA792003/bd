@@ -66,6 +66,18 @@ function isBizcallEventName(value: unknown): value is BizcallEventName {
   return typeof value === "string" && (BIZCALL_EVENTS as readonly string[]).includes(value);
 }
 
+// Shared short-lived cache: effect re-runs and page navigations reuse one client-config request.
+let clientConfigCache: { at: number; promise: ReturnType<typeof telephonyDialpadApi.clientConfig> } | null = null;
+const CLIENT_CONFIG_CACHE_MS = 10_000;
+function getClientConfigCached() {
+  const now = Date.now();
+  if (clientConfigCache && now - clientConfigCache.at < CLIENT_CONFIG_CACHE_MS) return clientConfigCache.promise;
+  const promise = telephonyDialpadApi.clientConfig();
+  clientConfigCache = { at: now, promise };
+  promise.catch(() => { if (clientConfigCache?.promise === promise) clientConfigCache = null; });
+  return promise;
+}
+
 const LOCK_HEARTBEAT_MS = 2_000;
 const LOCK_STALE_MS = 5_000;
 
@@ -445,7 +457,7 @@ export function BizcallDialpadDock() {
     let active = true;
     const load = async () => {
       try {
-        const response = await telephonyDialpadApi.clientConfig();
+        const response = await getClientConfigCached();
         if (!active) return;
         const data = response.data.data as DialpadConfig & { reasonCode?: string; permissionGranted?: boolean };
         if (data?.permissionGranted && !allowed && !permissionRefreshRequestedRef.current) {
@@ -485,7 +497,7 @@ export function BizcallDialpadDock() {
     };
     void load();
     const isLeadPage = pathname === "/leads" || pathname.startsWith("/leads/");
-    const refreshInterval = isLeadPage && (!allowed || reasonCode === "PERMISSION_UNAVAILABLE") ? 5_000 : 30_000;
+    const refreshInterval = isLeadPage && (!allowed || reasonCode === "PERMISSION_UNAVAILABLE") ? 15_000 : 60_000;
     const refreshTimer = window.setInterval(() => void load(), refreshInterval);
     return () => {
       active = false;

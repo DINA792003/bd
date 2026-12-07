@@ -124,6 +124,20 @@ router.get('/:id', authorize('Activity', 'read'), async (req: AuthRequest, res: 
   }
 });
 
+// Retries a transaction when PostgreSQL reports a deadlock (40P01) or Prisma a write conflict (P2034).
+async function runTxWithDeadlockRetry<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      const err = error as { code?: string; message?: string };
+      const retryable = err?.code === 'P2034' || /40P01|deadlock detected/i.test(String(err?.message ?? ''));
+      if (!retryable || attempt >= attempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt + Math.floor(Math.random() * 50)));
+    }
+  }
+}
+
 export async function createCallDetailRecord(req: AuthRequest, input: unknown) {
     const data = callDetailSchema.parse(input);
     const [callTypeConfig, statusConfig] = await Promise.all([
@@ -163,7 +177,11 @@ export async function createCallDetailRecord(req: AuthRequest, input: unknown) {
     if (data.caseId && (!caseLead || !(await canAccessLeadId(req.user!, data.caseId)))) {
       return { status: 400 as const, error: 'Case must reference a lead you can access' };
     }
-    const call = await prisma.$transaction(async (tx) => {
+    const call = await runTxWithDeadlockRetry(() => prisma.$transaction(async (tx) => {
+      // Lock the lead first, in the same order as the other lead writes, to avoid deadlocks.
+      if (data.leadId) {
+        await tx.$queryRaw`SELECT "id" FROM "Lead" WHERE "id" = ${data.leadId} AND "tenantId" = ${req.tenantId!} FOR UPDATE`;
+      }
       const callId = randomUUID();
       // Salesforce CallDetailTriggerHandler.handleBeforeInsert: owner / Owner's TL / Owner's Manager
       const { ruleIds: insertRuleIds, ...insertRuleData } = await callDetailInsertData(tx, {
@@ -288,7 +306,7 @@ export async function createCallDetailRecord(req: AuthRequest, input: unknown) {
         callLogId: created.id,
       });
       return { ...created, leadStatus: leadStatus.status, leadStatusChanged: leadStatus.changed };
-    });
+    }));
 
     return { status: 201 as const, data: call };
 }

@@ -7,9 +7,18 @@ import { randomBytes } from 'node:crypto';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { authorize } from '../middleware/authorization';
 import { resolveUserPhoneChange } from '../services/userPhone';
-import { endAllUserSessions, liveOnlineUserIds, rejectManagedUserFields } from '../services/userPresence';
+import {
+  endAllUserSessions,
+  liveOnlineUserIds,
+  newSessionSecret,
+  openUserSession,
+  rejectManagedUserFields,
+  REFRESH_TOKEN_TTL_MS,
+} from '../services/userPresence';
 import { getRecordScope } from '../services/recordAccess';
 import { getRoleHierarchyUserIds } from '../services/metadata';
+import { setBrowserSessionCookie, setParentSessionCookie, setRefreshTokenCookie } from '../services/sessionTokens';
+import { setUserRRAvailabilityInTransaction } from '../services/salesforceUserRules';
 
 const router = Router();
 
@@ -160,6 +169,7 @@ router.get('/', authorize('User', 'read'), async (req: AuthRequest, res: Respons
           phone: true,
           avatar: true,
           isActive: true,
+          workMode: true,
           isLoggedIn: true,
           lastLoginAt: true,
           lastSeenAt: true,
@@ -195,6 +205,20 @@ router.get('/', authorize('User', 'read'), async (req: AuthRequest, res: Respons
   } catch (error) {
     console.error('Get users error:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch users' });
+  }
+});
+
+router.get('/me/work-mode', async (req: AuthRequest, res: Response) => {
+  try {
+    const user = await prisma.user.findFirst({
+      where: { id: req.user!.id, tenantId: req.tenantId! },
+      select: { workMode: true },
+    });
+    if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+    return res.json({ success: true, data: user });
+  } catch (error) {
+    console.error('Get WorkMode error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to fetch WorkMode' });
   }
 });
 
@@ -252,6 +276,7 @@ router.get('/:id', authorize('User', 'read'), async (req: AuthRequest, res: Resp
         phone: true,
         avatar: true,
         isActive: true,
+        workMode: true,
         lastLoginAt: true,
         createdAt: true,
         profileId: true,
@@ -276,8 +301,49 @@ router.get('/:id', authorize('User', 'read'), async (req: AuthRequest, res: Resp
   }
 });
 
+router.put('/:id/work-mode', authorize('User', 'edit'), async (req: AuthRequest, res: Response) => {
+  const parsed = z.object({ workMode: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, error: 'WorkMode must be true or false.' });
+  try {
+    const user = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${req.params.id} AND "tenantId" = ${req.tenantId!} FOR NO KEY UPDATE`;
+      const current = await tx.user.findFirst({
+        where: { id: req.params.id, tenantId: req.tenantId! },
+        select: { id: true, workMode: true },
+      });
+      if (!current) return null;
+      const actor = await tx.user.findFirst({
+        where: { id: req.user!.id, tenantId: req.tenantId! },
+        select: { firstName: true, lastName: true },
+      });
+      if (!actor) throw new Error('WorkMode actor not found');
+      await setUserRRAvailabilityInTransaction(tx, {
+        tenantId: req.tenantId!,
+        userId: current.id,
+        isAvailable: parsed.data.workMode,
+        history: { userId: req.user!.id, userName: `${actor.firstName} ${actor.lastName}`.trim() },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!, userId: req.user!.id, action: 'UPDATE', objectType: 'User', objectId: current.id,
+          oldValues: { workMode: current.workMode }, newValues: { workMode: parsed.data.workMode },
+        },
+      });
+      return { id: current.id, workMode: parsed.data.workMode };
+    });
+    if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+    return res.json({ success: true, data: user });
+  } catch (error) {
+    console.error('Update WorkMode error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to update WorkMode' });
+  }
+});
+
 router.post('/:id/impersonate', authorize('User', 'edit'), async (req: AuthRequest, res: Response) => {
   try {
+    if (req.user?.impersonatedBy) {
+      return res.status(403).json({ success: false, error: 'Cannot start another impersonation from this session' });
+    }
     const administrator = await prisma.user.findFirst({
       where: { id: req.user!.id, tenantId: req.tenantId! },
       select: { isSuperAdmin: true, profile: { select: { isAdmin: true } } },
@@ -296,14 +362,35 @@ router.post('/:id/impersonate', authorize('User', 'edit'), async (req: AuthReque
       return res.status(403).json({ success: false, error: 'Only a Super Admin can log in as another Super Admin' });
     }
 
+    const sessionSecret = newSessionSecret();
+    const refreshToken = newSessionSecret();
+    const refreshTokenExpiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
+    await openUserSession({
+      userId: target.id,
+      tenantId: target.tenantId,
+      sessionSecret,
+      refreshTokenSecret: refreshToken,
+      refreshTokenExpiresAt,
+      impersonatedById: req.user!.impersonatedBy || req.user!.id,
+      req,
+      isImpersonation: false,
+    });
     const { generateToken } = await import('../middleware/auth');
+    const token = generateToken({
+      ...target,
+      impersonatedBy: req.user!.impersonatedBy || req.user!.id,
+      sessionId: sessionSecret,
+    });
+    if (req.sessionSecret) setParentSessionCookie(res, req.sessionSecret);
+    setBrowserSessionCookie(res, sessionSecret, refreshTokenExpiresAt);
+    setRefreshTokenCookie(res, sessionSecret, refreshToken, refreshTokenExpiresAt);
     res.json({
       success: true,
       data: {
         id: target.id,
         name: `${target.firstName} ${target.lastName}`.trim(),
         email: target.email,
-        token: generateToken({ ...target, impersonatedBy: req.user!.impersonatedBy || req.user!.id }),
+        token,
       },
     });
   } catch (error) {

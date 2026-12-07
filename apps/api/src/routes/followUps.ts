@@ -19,6 +19,8 @@ import { tagLeadFollowUpEvents } from '../services/leadEventTagging';
 import { followUpStatusChangeData, logFollowUpStatusChangeRules } from '../services/salesforceFollowUpRules';
 import { appendLeadProcessNote } from '../services/leadNotes';
 import { getTenantTimezone } from '../services/tenantTimezone';
+import { omitFollowUpAuditCustomFields, redactFollowUpCustomFields, validateFollowUpLayoutWrite } from '../services/followUpLayoutWrite';
+import { Prisma } from '@prisma/client';
 
 const router = Router();
 
@@ -101,7 +103,7 @@ router.get('/', authorize('FollowUp', 'read'), async (req: AuthRequest, res: Res
 
     res.json({
       success: true,
-      data: followUps.map((followUp) => presentFollowUp(followUp)),
+      data: (await redactFollowUpCustomFields(req, followUps)).map((followUp) => presentFollowUp(followUp)),
       pagination: {
         page: Number(page),
         limit: Number(limit),
@@ -147,7 +149,7 @@ router.get('/my', authorize('FollowUp', 'read'), async (req: AuthRequest, res: R
 
     res.json({
       success: true,
-      data: followUps.map((followUp) => presentFollowUp(followUp)),
+      data: (await redactFollowUpCustomFields(req, followUps)).map((followUp) => presentFollowUp(followUp)),
       pagination: {
         page: Number(page),
         limit: Number(limit),
@@ -214,10 +216,15 @@ router.get('/:id', authorize('FollowUp', 'read'), async (req: AuthRequest, res: 
           select: { followUpNumber: true, dueDate: true, status: true, title: true },
         })
       : [];
+    const [visibleFollowUp] = await redactFollowUpCustomFields(req, [followUp]);
     res.json({
       success: true,
       data: presentFollowUp(
-        { ...followUp, history },
+        { ...visibleFollowUp, history: history.map((entry) => ({
+          ...entry,
+          oldValues: omitFollowUpAuditCustomFields(entry.oldValues),
+          newValues: omitFollowUpAuditCustomFields(entry.newValues),
+        })) },
         {
           followupDateBefore: earlier[0]?.dueDate || null,
           pastScheduleFollowUps: earlier.length
@@ -274,6 +281,10 @@ export async function createFollowUpRecord(req: AuthRequest, input: unknown) {
     const status = data.status || 'SCHEDULED';
 
     const followUp = await prisma.$transaction(async (tx) => {
+      // Lock the lead first, in the same order as the other lead writes, to avoid deadlocks.
+      if (links.leadId) {
+        await tx.$queryRaw`SELECT "id" FROM "Lead" WHERE "id" = ${links.leadId} AND "tenantId" = ${req.tenantId!} FOR UPDATE`;
+      }
       if (links.leadId && status === 'SCHEDULED') {
         await ensureNoDuplicateScheduledFollowUp(tx, {
           tenantId: req.tenantId!,
@@ -371,7 +382,7 @@ router.post('/', authorize('FollowUp', 'create'), async (req: AuthRequest, res: 
   }
 });
 
-export async function updateFollowUpRecord(req: AuthRequest, id: string, input: unknown) {
+export async function updateFollowUpRecord(req: AuthRequest, id: string, input: unknown, customValues?: Record<string, unknown>) {
     const existingFollowUp = await prisma.followUp.findFirst({
       where: { id, ...followUpWriteAccessWhere(req.user!, req.tenantId!) },
     });
@@ -470,6 +481,9 @@ export async function updateFollowUpRecord(req: AuthRequest, id: string, input: 
         nextStatus: resultingStatus,
       });
       Object.assign(updateData, statusRuleData);
+      if (customValues && Object.keys(customValues).length) {
+        await tx.$executeRaw(Prisma.sql`UPDATE "FollowUp" SET "customFields" = "customFields" || ${JSON.stringify(customValues)}::jsonb WHERE "id" = ${id} AND "tenantId" = ${req.tenantId!}`);
+      }
       const updated = await tx.followUp.update({
         where: { id },
         data: updateData,
@@ -494,8 +508,8 @@ export async function updateFollowUpRecord(req: AuthRequest, id: string, input: 
           action: 'UPDATE',
           objectType: 'FollowUp',
           objectId: updated.id,
-          oldValues: existingFollowUp,
-          newValues: data,
+          oldValues: (() => { const { customFields: _customFields, ...values } = existingFollowUp; return values; })(),
+          newValues: { ...data, ...(customValues && Object.keys(customValues).length ? { customFieldNames: Object.keys(customValues) } : {}) },
         },
       });
       if (existingFollowUp.leadId || updated.leadId) {
@@ -521,9 +535,17 @@ export async function updateFollowUpRecord(req: AuthRequest, id: string, input: 
 
 router.put('/:id', authorize('FollowUp', 'edit'), async (req: AuthRequest, res: Response) => {
   try {
-    const result = await updateFollowUpRecord(req, req.params.id, req.body);
+    const existing = await prisma.followUp.findFirst({
+      where: { id: req.params.id, ...followUpWriteAccessWhere(req.user!, req.tenantId!) },
+      select: { id: true },
+    });
+    if (!existing) return res.status(404).json({ success: false, error: 'Follow-up not found' });
+    const validation = await validateFollowUpLayoutWrite(req, req.body);
+    if ('error' in validation) return res.status(400).json({ success: false, error: validation.error });
+    const result = await updateFollowUpRecord(req, req.params.id, req.body, validation.customValues);
     if (result.status !== 200) return res.status(result.status).json({ success: false, error: result.error });
-    return res.json({ success: true, data: result.data });
+    const { customFields: _customFields, ...visibleFollowUp } = result.data;
+    return res.json({ success: true, data: visibleFollowUp });
   } catch (error: any) {
     if (error.name === 'ZodError') {
       return res.status(400).json({ success: false, error: error.errors[0].message });
@@ -556,7 +578,7 @@ router.delete('/:id', authorize('FollowUp', 'delete'), async (req: AuthRequest, 
           action: 'DELETE',
           objectType: 'FollowUp',
           objectId: req.params.id,
-          oldValues: followUp,
+          oldValues: (() => { const { customFields: _customFields, ...values } = followUp; return values; })(),
         },
       });
       if (followUp.leadId) {
@@ -577,6 +599,20 @@ router.delete('/:id', authorize('FollowUp', 'delete'), async (req: AuthRequest, 
   }
 });
 
+// Retries a transaction when PostgreSQL reports a deadlock (40P01) or Prisma a write conflict (P2034).
+async function runTxWithDeadlockRetry<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      const err = error as { code?: string; message?: string };
+      const retryable = err?.code === 'P2034' || /40P01|deadlock detected/i.test(String(err?.message ?? ''));
+      if (!retryable || attempt >= attempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt + Math.floor(Math.random() * 50)));
+    }
+  }
+}
+
 router.put('/:id/complete', authorize('FollowUp', 'edit'), async (req: AuthRequest, res: Response) => {
   try {
     const followUp = await prisma.followUp.findFirst({
@@ -591,7 +627,11 @@ router.put('/:id/complete', authorize('FollowUp', 'edit'), async (req: AuthReque
       return res.status(400).json({ success: false, error: 'Follow-up is already completed' });
     }
 
-    const updatedFollowUp = await prisma.$transaction(async (tx) => {
+    const updatedFollowUp = await runTxWithDeadlockRetry(() => prisma.$transaction(async (tx) => {
+      // Lock the lead first, in the same order as the other lead writes, to avoid deadlocks.
+      if (followUp.leadId) {
+        await tx.$queryRaw`SELECT "id" FROM "Lead" WHERE "id" = ${followUp.leadId} AND "tenantId" = ${req.tenantId!} FOR UPDATE`;
+      }
       // Salesforce FollowUpTrigger before update (status -> Completed): reset Is_System_Cancelled__c, fill Owner's TL / Manager
       const statusRuleData = await followUpStatusChangeData(tx, {
         tenantId: req.tenantId!,
@@ -632,9 +672,10 @@ router.put('/:id/complete', authorize('FollowUp', 'edit'), async (req: AuthReque
         await tagLeadFollowUpEvents(tx, req.tenantId!, followUp.leadId);
       }
       return updated;
-    });
+    }));
 
-    res.json({ success: true, data: updatedFollowUp });
+    const { customFields: _customFields, ...visibleFollowUp } = updatedFollowUp;
+    res.json({ success: true, data: visibleFollowUp });
   } catch (error) {
     console.error('Complete follow-up error:', error);
     res.status(500).json({ success: false, error: 'Failed to complete follow-up' });
@@ -701,7 +742,8 @@ router.put('/:id/reopen', authorize('FollowUp', 'edit'), async (req: AuthRequest
       return updated;
     });
 
-    res.json({ success: true, data: updatedFollowUp });
+    const { customFields: _customFields, ...visibleFollowUp } = updatedFollowUp;
+    res.json({ success: true, data: visibleFollowUp });
   } catch (error) {
     console.error('Reopen follow-up error:', error);
     res.status(500).json({ success: false, error: 'Failed to reopen follow-up' });

@@ -1,7 +1,7 @@
 "use client";
 
 import { formatDate, formatDateTime } from "@/lib/date-format";
-import { crmLocalDateTimeToDate, SITE_VISIT_FUTURE_TIME_ERROR, SITE_VISIT_TYPE_OPTIONS } from "@dct-crm/shared";
+import { crmLocalDateTimeToDate, SITE_VISIT_FUTURE_TIME_ERROR, SITE_VISIT_LAYOUT_EDITABLE_FIELDS, SITE_VISIT_TYPE_OPTIONS, siteVisitFieldSource } from "@dct-crm/shared";
 
 import * as React from "react";
 
@@ -17,6 +17,7 @@ import { formatLeadName } from "@/lib/lead-name";
 import { useRecordView } from "@/components/crm/list-view-control";
 
 import { useToast } from "@/hooks/use-toast";
+import { useSiteVisitStatusOptions } from "@/hooks/use-site-visit-status-options";
 
 import { Badge } from "@/components/ui/badge";
 
@@ -52,11 +53,16 @@ import {
   StickyNote,
   MessageSquare,
   CheckCircle2,
+  Pencil,
+  Save,
+  X,
 } from "lucide-react";
 import { CompleteSiteVisitDialog, emptyCompleteSiteVisitForm, type CompleteSiteVisitForm } from "@/components/crm/complete-site-visit-dialog";
 import { AssignedLayoutDetail } from "@/components/dynamic/assigned-layout-detail";
+import type { FieldDefinition } from "@/components/dynamic/field-renderer";
 
 interface SiteVisitData {
+  [key: string]: unknown;
   id: string;
   siteVisitNumber?: string | null;
   status: string;
@@ -74,6 +80,7 @@ interface SiteVisitData {
   visitType?: string | null;
   transportRequired?: boolean | null;
   customFields?: Record<string, any> | null;
+  mappedFields?: { values: Record<string, unknown>; readOnly: string[] };
   createdAt: string;
   updatedAt: string;
   lead?: { id: string; leadNumber?: string | null; firstName: string | null; lastName: string; phone?: string | null; company?: string | null; email?: string | null; status?: string; customFields?: Record<string, any> | null; owner?: { firstName: string; lastName: string; email?: string | null; profile?: { name: string } | null } | null };
@@ -94,14 +101,6 @@ const STATUS_VARIANT: Record<string, "default" | "secondary" | "destructive" | "
   CANCELLED: "destructive",
   MISSED: "destructive",
   RESCHEDULED: "secondary",
-};
-
-const STATUS_LABEL: Record<string, string> = {
-  SCHEDULED: "Scheduled",
-  COMPLETED: "Completed",
-  CANCELLED: "Cancelled",
-  MISSED: "Missed",
-  RESCHEDULED: "Rescheduled",
 };
 
 const normalizeStatus = (status: string) => {
@@ -125,12 +124,30 @@ const deriveAssignedTo = (sv: SiteVisitData) =>
 const deriveVisitDate = (sv: SiteVisitData) =>
   sv.visitDate || sv.scheduledAt || sv.createdAt;
 
+const nativeEditFields = new Set<string>(SITE_VISIT_LAYOUT_EDITABLE_FIELDS);
+
+function prepareSiteVisitFields(fields: FieldDefinition[], readOnly: string[] = []) {
+  return fields.map((field) => {
+    const editableCustom = field.isCustomField === true && field.isStandardField !== true
+      && !["lookup", "relationship", "formula"].includes(field.fieldType);
+    const hasOptions = field.fieldType !== "picklist" || Boolean(field.picklistValues?.length);
+    return {
+      ...field,
+      visible: field.visible !== false && field.isActive !== false,
+      editable: field.editable !== false && hasOptions && !readOnly.includes(field.name)
+        && (!siteVisitFieldSource(field.validationRules) || siteVisitFieldSource(field.validationRules)?.writable)
+        && (nativeEditFields.has(field.name) || editableCustom),
+    };
+  });
+}
+
 export default function SiteVisitDetailPage() {
   const params = useParams();
   const { isAdmin } = useAuth();
   useRecordView("SITE_VISIT", typeof params.id === "string" ? params.id : "");
   const router = useRouter();
   const { toast } = useToast();
+  const { labels: statusLabels, error: statusOptionsError } = useSiteVisitStatusOptions();
   const [siteVisit, setSiteVisit] = React.useState<SiteVisitData | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [activeTab, setActiveTab] = React.useState("details");
@@ -141,6 +158,8 @@ export default function SiteVisitDetailPage() {
   const [completeDialogOpen, setCompleteDialogOpen] = React.useState(false);
   const [completeForm, setCompleteForm] = React.useState<CompleteSiteVisitForm>(emptyCompleteSiteVisitForm());
   const [historyRefreshKey, setHistoryRefreshKey] = React.useState(0);
+  const [editing, setEditing] = React.useState(false);
+  const [changes, setChanges] = React.useState<Record<string, unknown>>({});
   const [revisitForm, setRevisitForm] = React.useState<SiteVisitScheduleFormValue>(emptySiteVisitScheduleFormValue);
 
   const fetchSiteVisit = React.useCallback(async (options?: { silent?: boolean }) => {
@@ -166,7 +185,7 @@ export default function SiteVisitDetailPage() {
     void fetchSiteVisit();
   }, [fetchSiteVisit]);
 
-  const pauseStatusRefresh = isActionLoading || cancelDialogOpen || revisitDialogOpen || completeDialogOpen;
+  const pauseStatusRefresh = isActionLoading || editing || cancelDialogOpen || revisitDialogOpen || completeDialogOpen;
   React.useEffect(() => {
     if (pauseStatusRefresh) return undefined;
     const refreshTimer = window.setInterval(() => {
@@ -174,6 +193,34 @@ export default function SiteVisitDetailPage() {
     }, 60_000);
     return () => window.clearInterval(refreshTimer);
   }, [fetchSiteVisit, pauseStatusRefresh]);
+
+  const saveLayoutChanges = async () => {
+    if (!siteVisit || isActionLoading) return;
+    if (!Object.keys(changes).length) {
+      setEditing(false);
+      return;
+    }
+    const native = Object.fromEntries(Object.entries(changes).filter(([name]) => nativeEditFields.has(name)));
+    const customFields = Object.fromEntries(Object.entries(changes).filter(([name]) => !nativeEditFields.has(name)));
+    setIsActionLoading(true);
+    try {
+      const response = await siteVisitApi.updateLayout(siteVisit.id, {
+        ...native,
+        ...(Object.keys(customFields).length ? { customFields } : {}),
+      });
+      if (!response.data.success) throw new Error(response.data.error || "Site visit could not be saved.");
+      setEditing(false);
+      setChanges({});
+      setHistoryRefreshKey((current) => current + 1);
+      notifySiteVisitListUpdated();
+      await fetchSiteVisit();
+      toast({ title: "Site visit saved" });
+    } catch (error: any) {
+      toast({ title: "Unable to save site visit", description: error?.response?.data?.error || error?.message || "Please try again.", variant: "destructive" });
+    } finally {
+      setIsActionLoading(false);
+    }
+  };
 
   const handleCancel = async () => {
     if (!cancelReason.trim()) {
@@ -353,6 +400,7 @@ export default function SiteVisitDetailPage() {
   const projectName = deriveProjectName(siteVisit);
   const assignedTo = deriveAssignedTo(siteVisit);
   const visitDate = deriveVisitDate(siteVisit);
+  const canEditLayout = ["SCHEDULED", "RESCHEDULED"].includes(status) || isAdmin;
   return (
     <div className="space-y-6">
       <RecordPageHeader
@@ -361,13 +409,13 @@ export default function SiteVisitDetailPage() {
         subtitle={`Lead: ${leadName} · Project: ${projectName}`}
         backHref="/site-visits"
         icon={<MapPin className="h-5 w-5" aria-hidden="true" />}
-        badges={<Badge variant={STATUS_VARIANT[status] || "default"}>{STATUS_LABEL[status] || status}</Badge>}
+        badges={<Badge variant={STATUS_VARIANT[status] || "default"}>{statusLabels[status] || status}</Badge>}
         actions={
           <>
           {isAdmin && ["SCHEDULED", "RESCHEDULED"].includes(status) && (
             <Button
               onClick={openCompleteDialog}
-              disabled={isActionLoading}
+              disabled={isActionLoading || editing}
               className="bg-emerald-600 text-white hover:bg-emerald-700"
             >
               <CheckCircle2 className="mr-2 h-4 w-4" />
@@ -376,11 +424,11 @@ export default function SiteVisitDetailPage() {
           )}
           {["SCHEDULED", "RESCHEDULED"].includes(status) && (
             <>
-              <Button variant="outline" onClick={openRevisitDialog} disabled={isActionLoading}>
+              <Button variant="outline" onClick={openRevisitDialog} disabled={isActionLoading || editing}>
                 <Clock className="mr-2 h-4 w-4" />
                 Reschedule
               </Button>
-              <Button variant="destructive" onClick={() => setCancelDialogOpen(true)} disabled={isActionLoading}>
+              <Button variant="destructive" onClick={() => setCancelDialogOpen(true)} disabled={isActionLoading || editing}>
                 Cancel Site Visit
               </Button>
             </>
@@ -389,6 +437,7 @@ export default function SiteVisitDetailPage() {
         }
       />
 
+      {statusOptionsError && <p role="alert" className="text-sm text-destructive">{statusOptionsError}</p>}
       <div className="border-b">
         <div className="inline-flex items-center gap-2 border-b-2 border-primary px-3 py-2 text-sm font-medium">
           <FileText className="h-4 w-4" />
@@ -398,16 +447,46 @@ export default function SiteVisitDetailPage() {
 
       <div className="grid items-start gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
+          {canEditLayout && (
+            <div className="flex justify-end gap-2">
+              {editing ? <>
+                <Button variant="outline" size="sm" onClick={() => { setEditing(false); setChanges({}); }} disabled={isActionLoading}>
+                  <X className="mr-1 h-4 w-4" />Cancel
+                </Button>
+                <Button size="sm" onClick={() => void saveLayoutChanges()} disabled={isActionLoading}>
+                  <Save className="mr-1 h-4 w-4" />{isActionLoading ? "Saving..." : "Save"}
+                </Button>
+              </> : (
+                <Button variant="outline" size="sm" onClick={() => { setChanges({}); setEditing(true); }}>
+                  <Pencil className="mr-1 h-4 w-4" />Edit
+                </Button>
+              )}
+            </div>
+          )}
           <AssignedLayoutDetail
             objectName="SiteVisit"
+            editing={editing}
+            prepareFields={(fields) => prepareSiteVisitFields(fields, siteVisit.mappedFields?.readOnly)}
+            onFieldChange={(name, value) => setChanges((previous) => {
+              const original = siteVisit.mappedFields && name in siteVisit.mappedFields.values
+                ? siteVisit.mappedFields.values[name]
+                : nativeEditFields.has(name) ? siteVisit[name] : siteVisit.customFields?.[name];
+              if (JSON.stringify(value ?? null) === JSON.stringify(original ?? null)) {
+                const next = { ...previous };
+                delete next[name];
+                return next;
+              }
+              return { ...previous, [name]: value };
+            })}
             data={{
               ...siteVisit,
-              ...(siteVisit.customFields || {}),
+              ...siteVisit.mappedFields?.values,
               leadName,
               leadNumber: siteVisit.lead?.leadNumber,
               projectName,
               assignedTo,
               scheduledAt: visitDate,
+              ...changes,
             }}
           />
 

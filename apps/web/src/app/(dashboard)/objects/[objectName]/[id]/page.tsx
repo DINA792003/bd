@@ -25,6 +25,7 @@ interface ObjectMetadata {
   pluralLabel: string;
   icon?: string;
   objectType: string;
+  approvalDataSource?: "MIS" | "FINANCE" | null;
   fields: FieldDefinition[];
   layouts: any[];
   assignedLayout?: any;
@@ -124,8 +125,8 @@ export default function ObjectDetailPage() {
         isLoading={isRecordLoading}
         onEdit={handleEdit}
         onDelete={() => setShowDeleteDialog(true)}
-        canUpdate={hasPermission(metadata.name, "edit")}
-        canDelete={hasPermission(metadata.name, "delete")}
+        canUpdate={!metadata.approvalDataSource && hasPermission(metadata.name, "edit")}
+        canDelete={!metadata.approvalDataSource && hasPermission(metadata.name, "delete")}
         basePath={`/objects/${objectName}`}
       />
 

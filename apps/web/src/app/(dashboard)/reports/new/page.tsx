@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { isSiteVisitStatusColumn, reportStatusCell, siteVisitStatusLabel } from "@/components/crm/site-visit-status-badge";
 import { useAuth } from "@/contexts/auth-context";
 import { dateKey, formatDateOnly, formatDateShort } from "@/lib/date-format";
+import { formatReportDate, formatReportDateGroup } from "@/lib/report-date-format";
 
 interface Field {
   key: string;
@@ -66,11 +67,12 @@ interface BuilderSnapshot {
 }
 interface Result {
   columns: string[];
+  columnTypes?: Record<string, string>;
   rows: Record<string, unknown>[];
   totalRows: number;
   summary?: Record<string, number>;
   groups?: { key?: string; group: string; groupValues?: Record<string, string>; count: number; summary: Record<string, number>; rows?: Record<string, unknown>[] }[];
-  columnGroups?: { group: string; count: number }[];
+  columnGroups?: { group: string; groupValues?: Record<string, string>; count: number }[];
   pivot?: {
     columns: string[];
     columnValues?: Record<string, Record<string, string>>;
@@ -997,17 +999,21 @@ export default function NewReportPage() {
     return counts;
   }, [result?.groups, rowGroups]);
 
-  const formatGroupedValue = (field: string, value: string) => {
-    const label = selectedObject === "Lead" && field === "status"
+  const reportFieldType = (field: string) =>
+    result?.columnTypes?.[field] || object?.fields.find((item) => item.key === field)?.type;
+  const formatGroupLabel = (field: string, value: string) =>
+    selectedObject === "Lead" && field === "status"
       ? getLeadStatusLabel(value)
-      : isSiteVisitStatusColumn(selectedObject, field) ? siteVisitStatusLabel(value) : value;
+      : isSiteVisitStatusColumn(selectedObject, field) ? siteVisitStatusLabel(value) : formatReportDateGroup(value, reportFieldType(field));
+  const formatGroupedValue = (field: string, value: string) => {
+    const label = formatGroupLabel(field, value);
     const count = groupCountByField[field]?.[value] || 0;
     return showRowCounts && count > 0 ? `${label} (${count})` : label;
   };
   const formatReportCell = (objectName: string, field: string, value: unknown) =>
     objectName === "Lead" && field === "status"
       ? getLeadStatusLabel(String(value ?? ""))
-      : reportStatusCell(objectName, field, value);
+      : formatReportDate(value, reportFieldType(field)) ?? reportStatusCell(objectName, field, value);
   const formatFilterValue = (field: string, value: unknown) =>
     selectedObject === "Lead" && field === "status" && typeof value === "string"
       ? getLeadStatusLabel(value)
@@ -1041,6 +1047,7 @@ export default function NewReportPage() {
           sortOrder,
           sortRules: [sortBy && { field: sortBy, order: sortOrder }, secondarySortBy && { field: secondarySortBy, order: secondarySortOrder }].filter(Boolean),
           limit: preview ? Math.min(rowLimit, 20) : rowLimit,
+          preview: preview,
           aggregates: [...validAggregates, ...selectedFields.filter((field) => !hiddenColumns.includes(field) && columnAggregations[field] && columnAggregations[field] !== "none").map((field) => ({ function: columnAggregations[field] === "uniqueCount" ? "uniqueCount" : columnAggregations[field], field, label: columnLabel(field) }))],
         }),
       });
@@ -1127,11 +1134,10 @@ export default function NewReportPage() {
 
   const runAndPreviewReport = async () => {
     setAutoPreview(false);
-    const previewResult = await runReport();
-    if (!previewResult) return;
+    // The report page runs the report itself; a full result is too big for sessionStorage.
     const previewId = editingReportId || "new";
     sessionStorage.setItem(`report-preview:${previewId}`, JSON.stringify({
-      result: previewResult,
+      result: null,
       report: {
         id: previewId,
         name: reportName || "Untitled Report",
@@ -1201,8 +1207,8 @@ export default function NewReportPage() {
     folders.find((folder) => folder.id === selectedFolderId)?.name || "Private Reports";
   const pivotColumnHeaders = result?.pivot?.columns.map((column) => ({
     label: column,
-    primary: result.pivot?.columnValues?.[column]?.[columnGroups[0]] || column,
-    secondary: columnGroups.length > 1 ? result.pivot?.columnValues?.[column]?.[columnGroups[1]] || "(Blank)" : "",
+    primary: formatGroupLabel(columnGroups[0], result.pivot?.columnValues?.[column]?.[columnGroups[0]] || column),
+    secondary: columnGroups.length > 1 ? formatGroupLabel(columnGroups[1], result.pivot?.columnValues?.[column]?.[columnGroups[1]] || "(Blank)") : "",
   })) || [];
   const displayGroups = React.useMemo(() => {
     if (!result || !rowGroups.length) return [];
@@ -1253,7 +1259,7 @@ export default function NewReportPage() {
     return [
       <tr key={`${node.key}-header`} className="border-b border-slate-300 bg-primary/5 hover:bg-primary/10">
         {rowGroups.map((field, index) => <td key={field} className="border-r border-slate-200 px-3 py-2 font-semibold text-primary">
-          {index === node.depth && <><button type="button" onClick={() => setCollapsedGroups((current) => ({ ...current, [node.key]: !collapsed }))} className="mr-2 text-[11px]" aria-label={`${collapsed ? "Expand" : "Collapse"} ${node.value}`}>{collapsed ? "▶" : "▼"}</button>{isSiteVisitStatusColumn(selectedObject, field) ? siteVisitStatusLabel(node.value) : node.value}{showRowCounts && <span className="ml-1 font-normal text-muted-foreground">({node.count})</span>}</>}
+          {index === node.depth && <><button type="button" onClick={() => setCollapsedGroups((current) => ({ ...current, [node.key]: !collapsed }))} className="mr-2 text-[11px]" aria-label={`${collapsed ? "Expand" : "Collapse"} ${node.value}`}>{collapsed ? "▶" : "▼"}</button>{formatGroupLabel(field, node.value)}{showRowCounts && <span className="ml-1 font-normal text-muted-foreground">({node.count})</span>}</>}
         </td>)}
         {(result?.columns || []).map((column) => <td key={column} className="border-r border-slate-200 px-3 py-2" />)}
       </tr>,
@@ -1269,7 +1275,7 @@ export default function NewReportPage() {
     if (node.children.length) return renderSummaryGroupRows(node.children);
     return [
       <tr key={`${node.key}-summary`} className="border-b border-slate-200 hover:bg-muted/50">
-        {rowGroups.map((field) => <td key={field} className="border-r border-slate-200 px-3 py-2 text-primary">{node.values[field] ? (isSiteVisitStatusColumn(selectedObject, field) ? siteVisitStatusLabel(node.values[field]) : node.values[field]) : "(Blank)"}</td>)}
+        {rowGroups.map((field) => <td key={field} className="border-r border-slate-200 px-3 py-2 text-primary">{node.values[field] ? formatGroupLabel(field, node.values[field]) : "(Blank)"}</td>)}
         {showRowCounts && <td className="border-r border-slate-200 px-3 py-2 text-center">{node.count}</td>}
       </tr>,
     ];
@@ -1876,7 +1882,7 @@ export default function NewReportPage() {
                           <tr className="border-b bg-muted/80">{pivotColumnHeaders.map((column) => <th key={column.label} className="whitespace-nowrap border-l px-3 py-1.5 text-center text-xs font-medium text-muted-foreground">{column.secondary}</th>)}</tr>
                         </> : <tr className="border-b bg-muted/50">
                           <th className="whitespace-nowrap px-3 py-2 font-semibold">{rowGroups.map(fieldLabel).join(" / ") || "Group"}</th>
-                          {result.pivot.columns.map((column) => <th key={column} className="whitespace-nowrap px-3 py-2 text-center font-semibold">{column}</th>)}
+                          {result.pivot.columns.map((column) => <th key={column} className="whitespace-nowrap px-3 py-2 text-center font-semibold">{formatGroupLabel(columnGroups[0], result.pivot?.columnValues?.[column]?.[columnGroups[0]] || column)}</th>)}
                           {showSubtotals && <th className="whitespace-nowrap px-3 py-2 text-center font-semibold">Total</th>}
                         </tr>}
                       </thead>
@@ -1885,7 +1891,7 @@ export default function NewReportPage() {
                           const total = result.pivot!.columns.reduce((sum, column) => sum + Number(row.values[column] || 0), 0);
                           const rowKey = `pivot-${row.group}-${rowIndex}`;
                           const collapsed = Boolean(collapsedGroups[rowKey]);
-                          return <React.Fragment key={rowKey}><tr className="border-b hover:bg-muted/50"><td className="px-3 py-2 font-medium text-primary"><button type="button" onClick={() => setCollapsedGroups((current) => ({ ...current, [rowKey]: !collapsed }))} className="mr-1 text-[11px]" aria-label={`${collapsed ? "Expand" : "Collapse"} ${row.group}`}>{collapsed ? "▶" : "▼"}</button>{rowGroups.map((field) => row.groupValues?.[field] || "(Blank)").join(" / ") || row.group}{showRowCounts && <span className="ml-1 font-normal text-muted-foreground">({total})</span>}</td>{result.pivot!.columns.map((column) => <td key={column} className="px-3 py-2 text-center">{row.values[column] || 0}</td>)}{showSubtotals && <td className="px-3 py-2 text-center font-semibold">{total}</td>}</tr></React.Fragment>;
+                          return <React.Fragment key={rowKey}><tr className="border-b hover:bg-muted/50"><td className="px-3 py-2 font-medium text-primary"><button type="button" onClick={() => setCollapsedGroups((current) => ({ ...current, [rowKey]: !collapsed }))} className="mr-1 text-[11px]" aria-label={`${collapsed ? "Expand" : "Collapse"} ${row.group}`}>{collapsed ? "▶" : "▼"}</button>{rowGroups.map((field) => formatGroupLabel(field, row.groupValues?.[field] || "(Blank)")).join(" / ") || row.group}{showRowCounts && <span className="ml-1 font-normal text-muted-foreground">({total})</span>}</td>{result.pivot!.columns.map((column) => <td key={column} className="px-3 py-2 text-center">{row.values[column] || 0}</td>)}{showSubtotals && <td className="px-3 py-2 text-center font-semibold">{total}</td>}</tr></React.Fragment>;
                         })}
                         {showGrandTotal && <tr className="bg-muted/50 font-semibold">
                           <td className="px-3 py-2">Total</td>
@@ -1963,7 +1969,7 @@ export default function NewReportPage() {
           {result?.columnGroups && result.columnGroups.length > 0 && (
             <div className="flex flex-wrap gap-2 border-t bg-muted/50 p-4">
               <span className="w-full text-xs font-semibold uppercase tracking-wide text-muted-foreground">Group Columns</span>
-              {result.columnGroups.map((group) => <Badge key={group.group} variant="outline">{group.group}: {group.count}</Badge>)}
+              {result.columnGroups.map((group) => <Badge key={group.group} variant="outline">{group.groupValues ? columnGroups.map((field) => formatGroupLabel(field, group.groupValues?.[field] || "(Blank)")).join(" / ") : group.group}: {group.count}</Badge>)}
             </div>
           )}
         </main>

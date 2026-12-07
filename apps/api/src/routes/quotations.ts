@@ -121,6 +121,8 @@ router.get(
       const quotations = await prisma.quotation.findMany({
         where: { tenantId, leadId: lead.id },
         include: {
+          lead: { select: { id: true, leadNumber: true, firstName: true, lastName: true } },
+          siteVisit: { select: { id: true, siteVisitNumber: true } },
           createdBy: { select: { id: true, firstName: true, lastName: true } },
           booking: { select: { id: true, bookingNumber: true, status: true, profession: true } },
           unit: { select: { id: true, number: true, type: true, block: true, floor: true, area: true } },

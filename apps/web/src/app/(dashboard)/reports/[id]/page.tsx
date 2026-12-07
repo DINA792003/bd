@@ -19,6 +19,7 @@ import { isSiteVisitStatusColumn, reportStatusCell, siteVisitStatusLabel, SiteVi
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { crmDateToUtcStart } from "@dct-crm/shared";
 import { useAuth } from "@/contexts/auth-context";
+import { formatReportDate, formatReportDateGroup } from "@/lib/report-date-format";
 
 interface Report {
   id: string;
@@ -84,6 +85,7 @@ interface ReportFilter {
 interface AvailableReportField {
   key: string;
   label: string;
+  type?: string;
 }
 
 const reportDetailPaths: Record<string, string> = {
@@ -150,16 +152,18 @@ export default function ReportDetailsPage() {
   ]));
   const filterFieldLabel = (field: string) => availableFields.find((item) => item.key === field)?.label || field;
   const filterOperators = ["equals", "notEquals", "contains", "startsWith", "endsWith", "gt", "gte", "lt", "lte", "isBlank", "isNotBlank"];
+  const reportFieldType = (field: string) =>
+    result?.columnTypes?.[field] || availableFields.find((item) => item.key === field)?.type;
   const formatReportCell = (objectName: string | undefined, field: string, value: unknown) =>
     objectName === "Lead" && field === "status"
       ? getLeadStatusLabel(String(value ?? ""))
-      : reportStatusCell(objectName, field, value);
+      : formatReportDate(value, reportFieldType(field)) ?? reportStatusCell(objectName, field, value);
   const formatGroupedField = (objectName: string | undefined, field: string, value: string) =>
     objectName === "Lead" && field === "status"
       ? getLeadStatusLabel(value)
-      : isSiteVisitStatusColumn(objectName, field) ? siteVisitStatusLabel(value) : value;
+      : isSiteVisitStatusColumn(objectName, field) ? siteVisitStatusLabel(value) : formatReportDateGroup(value, reportFieldType(field));
   const resultDateFields =
-    result?.columns.filter((column) => result.columnTypes?.[column] === "date") || [];
+    result?.columns.filter((column) => reportFieldType(column) === "date") || [];
   const activeResultDateField = resultDateField || resultDateFields[0] || "";
   const fromTimestamp = resultFrom
     ? crmDateToUtcStart(resultFrom).getTime()
@@ -242,8 +246,8 @@ export default function ReportDetailsPage() {
   const savedRowGroups = savedRowGroupsFromReport.filter((field) => !savedColumnGroups.includes(field));
   const pivotColumnHeaders = result?.pivot?.columns.map((column) => ({
     label: column,
-    primary: result.pivot?.columnValues?.[column]?.[savedColumnGroups[0]] || column,
-    secondary: savedColumnGroups.length > 1 ? result.pivot?.columnValues?.[column]?.[savedColumnGroups[1]] || "(Blank)" : "",
+    primary: formatGroupedField(report?.objectName, savedColumnGroups[0], result.pivot?.columnValues?.[column]?.[savedColumnGroups[0]] || column),
+    secondary: savedColumnGroups.length > 1 ? formatGroupedField(report?.objectName, savedColumnGroups[1], result.pivot?.columnValues?.[column]?.[savedColumnGroups[1]] || "(Blank)") : "",
   })) || [];
 
   const loadReport = React.useCallback(async () => {
@@ -307,7 +311,7 @@ export default function ReportDetailsPage() {
       if (metadataResponse.ok) {
         const metadataBody = await metadataResponse.json();
         const metadataFields = metadataBody.data?.fields || metadataBody.data?.object?.fields || [];
-        setAvailableFields((Array.isArray(metadataFields) ? metadataFields : []).map((field: any) => ({ key: field.key || field.name, label: field.label || field.key || field.name })).filter((field: AvailableReportField) => field.key));
+        setAvailableFields((Array.isArray(metadataFields) ? metadataFields : []).map((field: any) => ({ key: field.key || field.name, label: field.label || field.key || field.name, type: field.type })).filter((field: AvailableReportField) => field.key));
       }
       const config = loadedReport?.config || {};
       setShowRowCounts(config.showRowCounts !== false);
@@ -674,7 +678,7 @@ export default function ReportDetailsPage() {
                               ? savedRowGroups.map((field) => {
                                   const value = row.groupValues?.[field];
                                   if (!value) return "(Blank)";
-                                  return isSiteVisitStatusColumn(report?.objectName, field) ? siteVisitStatusLabel(value) : value;
+                                  return formatGroupedField(report?.objectName, field, value);
                                 }).join(" / ")
                               : row.group)}{showRowCounts && <span className="ml-1 font-normal text-muted-foreground">({total})</span>}
                           </td>
@@ -748,7 +752,7 @@ export default function ReportDetailsPage() {
                       if (!showDetailRows) {
                         return [
                           <tr key={`group-${groupKey}-summary`} className="border-b hover:bg-sky-50/60">
-                            {savedRowGroups.map((groupField) => <td key={groupField} className="border-r px-3 py-2 text-[#075d91]">{group.groupValues?.[groupField] ? (isSiteVisitStatusColumn(report?.objectName, groupField) ? <SiteVisitStatusBadge status={group.groupValues[groupField]} /> : group.groupValues[groupField]) : "(Blank)"}</td>)}
+                            {savedRowGroups.map((groupField) => <td key={groupField} className="border-r px-3 py-2 text-[#075d91]">{group.groupValues?.[groupField] ? (isSiteVisitStatusColumn(report?.objectName, groupField) ? <SiteVisitStatusBadge status={group.groupValues[groupField]} /> : formatGroupedField(report?.objectName, groupField, group.groupValues[groupField])) : "(Blank)"}</td>)}
                             {showRowCounts && <td className="border-r px-3 py-2 text-center">{group.count}</td>}
                           </tr>,
                           ...(showSubtotals ? [<tr key={`${groupKey}-subtotal`} className="border-b bg-sky-50 font-semibold"><td colSpan={savedRowGroups.length + (showRowCounts ? 1 : 0)} className="px-3 py-2 text-right">Subtotal: {group.count}</td></tr>] : []),

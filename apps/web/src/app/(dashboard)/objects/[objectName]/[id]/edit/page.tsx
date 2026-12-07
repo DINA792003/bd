@@ -113,6 +113,7 @@ export default function ObjectEditPage() {
         <CardContent>
           <DynamicForm
             fields={metadata.fields}
+            relatedRecordLookups={["finance", "mis"].includes(objectName.toLowerCase())}
             layout={metadata.assignedLayout}
             initialData={record.data}
             onSubmit={handleSubmit}

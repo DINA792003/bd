@@ -2224,7 +2224,7 @@ function WidgetCard({
         </div>
       </div>
       {!widget.minimized && (
-        <div className={`min-h-0 flex-1 px-4 pb-3 pt-1 ${chartType === "pie" || chartType === "donut" ? "overflow-hidden" : "overflow-auto"}`}>
+        <div className={`min-h-0 flex-1 px-4 pb-3 pt-1 ${chartType === "table" || widget.type === "text" || widget.type === "image" ? "overflow-auto [scrollbar-gutter:stable]" : "overflow-hidden"}`}>
           {widget.type === "text" ? (
             <div className="prose prose-sm">
               <h3>{widget.config?.title || "Text widget"}</h3>

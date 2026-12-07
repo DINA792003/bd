@@ -14,7 +14,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { layoutSectionsForForm } from "@dct-crm/shared";
+import { layoutSectionsForForm, type LayoutFormItem, type LayoutFormSection } from "@dct-crm/shared";
 
 interface PageLayout {
   name: string;
@@ -64,7 +64,7 @@ export function PageLayoutSections({
     ? layoutSectionsForForm(layout.sections, layout.name)
       .filter((section) => editing ? section.showOnEdit : section.showOnDetail)
     : [];
-  const sections = configuredSections.length > 0
+  const sections: LayoutFormSection[] = layout
     ? configuredSections
     : [{
         name: "Details",
@@ -74,6 +74,8 @@ export function PageLayoutSections({
         showOnEdit: true,
         readOnly: {},
         required: {},
+        items: [],
+        tabOrder: "left-right",
       }];
   const fieldsByName = new Map(displayFields.map((field) => [field.name, field]));
   const recordData = {
@@ -85,10 +87,25 @@ export function PageLayoutSections({
   return (
     <div className="space-y-6">
       {sections.map((section) => {
-        const sectionFields = section.fields
-          .map((name) => fieldsByName.get(name))
-          .filter((field): field is FieldDefinition => field !== undefined && (!customFieldsOnly || field.isCustomField === true));
-        if (!sectionFields.length) return null;
+        const items: LayoutFormItem[] = section.items.length
+          ? section.items
+          : section.fields.map((fieldApiName, index) => ({
+              id: `${section.name}-${fieldApiName}`,
+              type: "field" as const,
+              fieldApiName,
+              column: section.columns === 1 ? 1 as const : ((index % 2) + 1) as 1 | 2,
+              row: section.columns === 1 ? index : Math.floor(index / 2),
+              readOnly: section.readOnly[fieldApiName] === true,
+              required: section.required[fieldApiName] === true,
+            }));
+        const sectionItems = items.flatMap<{ item: LayoutFormItem; field: FieldDefinition | null }>((item) => {
+          if (item.type === "blank") return [{ item, field: null }];
+          const field = item.fieldApiName ? fieldsByName.get(item.fieldApiName) : undefined;
+          if (!field || (customFieldsOnly && field.isCustomField !== true)) return [];
+          return [{ item, field }];
+        });
+        const hasVisibleField = sectionItems.some(({ field }) => field !== null);
+        if (!hasVisibleField) return null;
         return (
           <Card key={section.name}>
             <CardHeader>
@@ -97,39 +114,48 @@ export function PageLayoutSections({
               </CardTitle>
             </CardHeader>
             <CardContent className="pt-0">
-              <div className={section.columns === 1 ? "grid gap-x-8" : "grid gap-x-8 md:grid-cols-2"}>
-                {sectionFields.map((field) => (
+              <div className={section.columns === 1 ? "grid gap-x-8" : "grid grid-cols-2 gap-x-8"}>
+                {sectionItems.map(({ item, field }) => (
                   <div
-                    key={field.id}
-                    className={`flex min-w-0 items-start justify-between gap-3 border-b py-2 ${
-                      field.fieldType === "longText" || field.fieldType === "richText"
-                        ? "md:col-span-2"
-                        : ""
-                    }`}
+                    key={item.id}
+                    data-layout-field={field?.name}
+                    aria-hidden={field ? undefined : true}
+                    className={field ? "flex min-w-0 items-start justify-between gap-3 border-b py-2" : "min-h-8"}
+                    style={{
+                      gridColumnStart: section.columns === 1 ? 1 : item.column,
+                      gridRowStart: item.row + 1,
+                    }}
                   >
-                    <div className="min-w-0 flex-1">
-                      {editing && onFieldChange && field.editable !== false && !field.isSystemField && !section.readOnly[field.name] ? (
-                        <FieldRenderer
-                          field={{ ...field, required: section.required[field.name] || field.required }}
-                          value={recordData[field.name]}
-                          onChange={(value) => onFieldChange(field.name, value)}
-                          lookupSearchFn={lookupSearchFn ? (query) => lookupSearchFn(field.name, query) : undefined}
-                        />
-                      ) : (
-                        <FieldDisplay field={field} value={recordData[field.name]} />
-                      )}
-                    </div>
-                    {canUpdate && onEdit && field.editable !== false && !section.readOnly[field.name] && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 shrink-0 text-muted-foreground"
-                        aria-label={`Edit ${field.label}`}
-                        onClick={onEdit}
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                      </Button>
+                    {field && (
+                      <>
+                        <div className="min-w-0 flex-1">
+                          {editing && onFieldChange && field.editable !== false && !field.isSystemField && !section.readOnly[field.name] ? (
+                            <FieldRenderer
+                              field={{ ...field, required: section.required[field.name] || field.required }}
+                              value={recordData[field.name]}
+                              onChange={(value) => onFieldChange(field.name, value)}
+                              lookupSearchFn={lookupSearchFn ? (query) => lookupSearchFn(field.name, query) : undefined}
+                            />
+                          ) : (
+                            <FieldDisplay
+                              field={field}
+                              value={resolveLookupValue(field, recordData[field.name], recordData)}
+                            />
+                          )}
+                        </div>
+                        {canUpdate && onEdit && field.editable !== false && !section.readOnly[field.name] && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 shrink-0 text-muted-foreground"
+                            aria-label={`Edit ${field.label}`}
+                            onClick={onEdit}
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        )}
+                      </>
                     )}
                   </div>
                 ))}
@@ -140,6 +166,26 @@ export function PageLayoutSections({
       })}
     </div>
   );
+}
+
+function resolveLookupValue(field: FieldDefinition, value: unknown, record: Record<string, any>) {
+  if (field.fieldType !== "lookup" && field.fieldType !== "relationship") return value;
+  if (value && typeof value === "object") return value;
+
+  const fieldRelationName = field.name.replace(/(?:Id|__c)$/i, "");
+  const objectRelationName = field.lookupObject?.replace(/__c$/i, "") || "";
+  const candidates = new Set([
+    fieldRelationName,
+    fieldRelationName ? fieldRelationName[0].toLowerCase() + fieldRelationName.slice(1) : "",
+    objectRelationName,
+    objectRelationName ? objectRelationName[0].toLowerCase() + objectRelationName.slice(1) : "",
+  ]);
+  for (const candidate of candidates) {
+    const related = record[candidate];
+    if (!related || typeof related !== "object") continue;
+    if (!related.id || value == null || String(related.id) === String(value)) return related;
+  }
+  return value;
 }
 
 export function DynamicDetail({

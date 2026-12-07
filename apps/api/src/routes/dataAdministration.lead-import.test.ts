@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Prisma } from '@prisma/client';
 import { bulkImportRecords, listRecords } from '../services/dynamicCrud';
 import { EffectivePermissionService } from '../services/effectivePermissions';
 import * as projectLocation from '../services/projectLocation';
@@ -22,6 +23,9 @@ const mocks = vi.hoisted(() => ({
   getUserObjectPermissions: vi.fn(),
   getUserFieldPermissions: vi.fn(),
   findProject: vi.fn(),
+  findObjectDefinition: vi.fn(),
+  findPicklistField: vi.fn(),
+  getPicklistFieldConfiguration: vi.fn(),
   updateProject: vi.fn(),
   createProject: vi.fn(),
   createProjects: vi.fn(),
@@ -48,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   canAccessSiteVisit: vi.fn(),
   findActivity: vi.fn(),
   findActivities: vi.fn(),
+  findCallDetails: vi.fn(),
   findTaskLinks: vi.fn(),
   findTaskLink: vi.fn(),
   deleteTaskLinks: vi.fn(),
@@ -59,6 +64,7 @@ const mocks = vi.hoisted(() => ({
   updateActivity: vi.fn(),
   findCallDetail: vi.fn(),
   createCallDetail: vi.fn(),
+  countCallDetails: vi.fn(),
   updateCallDetail: vi.fn(),
   canAccessActivity: vi.fn(),
   canAccessLeadId: vi.fn(),
@@ -83,6 +89,10 @@ const mocks = vi.hoisted(() => ({
   canAccessLead: vi.fn(),
   createLeadImportJob: vi.fn(),
   updateLeadImportJob: vi.fn(),
+  findLeadImportJob: vi.fn(),
+  createLeadImportBatches: vi.fn(),
+  findLeadImportBatches: vi.fn(),
+  countLeadImportBatches: vi.fn(),
   findLeadImportProfiles: vi.fn(),
   findBookedBucketSetting: vi.fn(),
   createAuditLog: vi.fn(),
@@ -92,6 +102,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@dct-crm/db', () => ({
   prisma: {
+    objectDefinition: { findFirst: mocks.findObjectDefinition },
+    fieldDefinition: { findFirst: mocks.findPicklistField },
     project: { findFirst: mocks.findProject, update: mocks.updateProject, create: mocks.createProject, createMany: mocks.createProjects },
     unit: { create: mocks.createUnit, findFirst: mocks.findUnit, update: mocks.updateUnit },
     booking: { findFirst: mocks.findBooking },
@@ -101,14 +113,15 @@ vi.mock('@dct-crm/db', () => ({
     siteVisit: { findFirst: mocks.findSiteVisit },
     activity: { findFirst: mocks.findActivity, findMany: mocks.findActivities, update: mocks.updateActivity },
     activityTaskLink: { findMany: mocks.findTaskLinks, findFirst: mocks.findTaskLink },
-    callDetail: { findFirst: mocks.findCallDetail },
+    callDetail: { findFirst: mocks.findCallDetail, findMany: mocks.findCallDetails, count: mocks.countCallDetails },
     user: { findFirst: mocks.findUser, update: mocks.updateUser, create: mocks.createUser, count: mocks.countUser },
     profile: { findFirst: mocks.findProfile, findUnique: mocks.findUniqueProfile },
     role: { count: mocks.countRole },
     tenant: { findUnique: mocks.findTenant },
     lead: { findFirst: mocks.findLead, update: mocks.updateLead },
     enquiry: { findFirst: mocks.findEnquiry, update: mocks.updateEnquiry },
-    leadImportJob: { create: mocks.createLeadImportJob, update: mocks.updateLeadImportJob },
+    leadImportJob: { create: mocks.createLeadImportJob, update: mocks.updateLeadImportJob, findFirst: mocks.findLeadImportJob },
+    leadImportBatch: { createMany: mocks.createLeadImportBatches, findMany: mocks.findLeadImportBatches, count: mocks.countLeadImportBatches },
     leadImportStatusProfile: { findMany: mocks.findLeadImportProfiles, upsert: mocks.upsertLeadImportProfile },
     bookedBucketSetting: { findUnique: mocks.findBookedBucketSetting },
     auditLog: { create: mocks.createAuditLog },
@@ -131,7 +144,9 @@ vi.mock('@dct-crm/db', () => ({
           sequence: { upsert: mocks.nextFollowUpNumber },
           $executeRaw: mocks.lockFollowUp,
           siteVisit: { update: mocks.updateSiteVisit, create: mocks.createSiteVisit, findUniqueOrThrow: mocks.getSiteVisit },
-          callDetail: { create: mocks.createCallDetail, update: mocks.updateCallDetail },
+          callDetail: { create: mocks.createCallDetail, update: mocks.updateCallDetail, count: mocks.countCallDetails, findMany: mocks.findCallDetails },
+          leadImportJob: { update: mocks.updateLeadImportJob },
+          leadImportBatch: { count: mocks.countLeadImportBatches },
         })
       : Promise.all(operations),
   },
@@ -164,6 +179,7 @@ vi.mock('./leads', () => ({
 }));
 vi.mock('../services/metadata', async (importOriginal) => ({
   validateFieldValue: (await importOriginal<typeof import('../services/metadata')>()).validateFieldValue,
+  getPicklistFieldConfiguration: mocks.getPicklistFieldConfiguration,
   getObjectDefinition: mocks.getObjectDefinition,
   getFieldDefinitions: mocks.getFieldDefinitions,
   getAllFieldDefinitions: mocks.getAllFieldDefinitions,
@@ -275,7 +291,14 @@ const persistedCustomRecord = {
   updatedAt: new Date('2026-01-01T00:00:00.000Z'),
 };
 
-async function importLeads(csv: string, fields = ['firstName', 'lastName', 'phone', 'source']) {
+async function importLeads(
+  csv: string,
+  fields = ['firstName', 'lastName', 'phone', 'source'],
+  asyncMode = false,
+  fileName?: string,
+  rowKeys?: string[],
+  jobOptions?: { batchSize?: number; threads?: number },
+) {
   const app = express();
   app.use(express.json({ limit: '100mb' }));
   app.use('/api/data', dataAdministrationRoutes);
@@ -290,8 +313,32 @@ async function importLeads(csv: string, fields = ['firstName', 'lastName', 'phon
       objectName: 'Lead',
       fields,
       csv,
+      ...(asyncMode ? { async: true } : {}),
+      ...(fileName ? { fileName } : {}),
+      ...(rowKeys ? { rowKeys } : {}),
+      ...(asyncMode && jobOptions ? jobOptions : {}),
     }),
   });
+}
+
+async function getLeadImportJob(jobId: string, since?: string) {
+  const app = express();
+  app.use('/api/data', dataAdministrationRoutes);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/data/import/lead-jobs/${jobId}${since ? `?since=${encodeURIComponent(since)}` : ''}`);
+}
+
+async function cancelLeadImportJob(jobId: string) {
+  const app = express();
+  app.use('/api/data', dataAdministrationRoutes);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/data/import/lead-jobs/${jobId}/cancel`, { method: 'POST' });
 }
 
 async function requestLeadImportProfiles(method: 'GET' | 'PUT', body?: unknown) {
@@ -394,6 +441,20 @@ beforeEach(() => {
   mocks.isAdmin = true;
   mocks.getObjectDefinition.mockResolvedValue({ id: 'lead-object' });
   mocks.findProject.mockResolvedValue({ id: 'project-a' });
+  mocks.findObjectDefinition.mockResolvedValue({ id: 'unit-object' });
+  mocks.findPicklistField.mockImplementation(async ({ where }: { where: { name: string } }) =>
+    where.name === 'Unit_Type__c'
+      ? { label: 'Unit Type', defaultValue: null, picklistValues: [{ value: 'Plot', isDefault: true }] }
+      : { label: 'Status', defaultValue: 'AVAILABLE', picklistValues: [{ value: 'AVAILABLE', isDefault: true }, { value: 'BOOKED' }] },
+  );
+  mocks.countCallDetails.mockResolvedValue(0);
+  mocks.findCallDetails.mockResolvedValue([]);
+  mocks.getPicklistFieldConfiguration.mockImplementation(async (_tenantId: string, objectName: string, fieldName: string) => ({
+    defaultValue: objectName === 'Unit' ? 'AVAILABLE' : fieldName === 'status' ? 'COMPLETED' : null,
+    values: objectName === 'Unit'
+      ? [{ value: 'AVAILABLE' }, { value: 'BOOKED' }]
+      : [{ value: fieldName === 'status' ? 'COMPLETED' : 'OUTBOUND' }],
+  }));
   mocks.findUser.mockResolvedValue({ id: 'admin-a' });
   mocks.createUser.mockResolvedValue({ id: 'user-created' });
   mocks.countUser.mockResolvedValue(0);
@@ -407,6 +468,10 @@ beforeEach(() => {
   mocks.findBookedBucketSetting.mockResolvedValue(null);
   mocks.createLeadImportJob.mockResolvedValue({ id: 'import-job-a' });
   mocks.updateLeadImportJob.mockResolvedValue({ id: 'import-job-a' });
+  mocks.createLeadImportBatches.mockResolvedValue({ count: 1 });
+  mocks.findLeadImportJob.mockResolvedValue(null);
+  mocks.findLeadImportBatches.mockResolvedValue([]);
+  mocks.countLeadImportBatches.mockResolvedValue(0);
   mocks.createAuditLog.mockResolvedValue({ id: 'audit-a' });
   mocks.upsertLeadImportProfile.mockResolvedValue({ id: 'profile-a' });
   mocks.getFieldDefinitions.mockResolvedValue(
@@ -493,6 +558,37 @@ afterEach(async () => {
 });
 
 describe('POST /api/data/import Lead batching', () => {
+  it('returns structured 400 errors for missing files, unsupported file types, and unmapped fields', async () => {
+    const missingFile = await importLeads('');
+    expect(missingFile.status).toBe(400);
+    await expect(missingFile.json()).resolves.toMatchObject({
+      error: 'Select a CSV or TSV file, or paste CSV data.',
+      details: { field: 'csv' },
+    });
+
+    const unsupportedFile = await importLeads(
+      'firstName,lastName,phone,source\nValid,Lead,9876543210,WEBSITE',
+      undefined,
+      false,
+      'leads.xlsx',
+    );
+    expect(unsupportedFile.status).toBe(400);
+    await expect(unsupportedFile.json()).resolves.toMatchObject({
+      error: 'Unsupported file type. Choose a .csv or .tsv file.',
+      details: { field: 'fileName', acceptedTypes: ['.csv', '.tsv'] },
+    });
+
+    const missingMapping = await importLeads(
+      'firstName,lastName,phone,source\nValid,Lead,9876543210,WEBSITE',
+      [],
+    );
+    expect(missingMapping.status).toBe(400);
+    await expect(missingMapping.json()).resolves.toMatchObject({
+      error: 'Map at least one CSV column to a CRM field.',
+      details: { field: 'fields' },
+    });
+  });
+
   it('restricts Lead imports to tenant administrators', async () => {
     mocks.isAdmin = false;
     const response = await importLeads('firstName,lastName,phone,source\nNew,Lead,9876543210,WEBSITE');
@@ -520,6 +616,72 @@ describe('POST /api/data/import Lead batching', () => {
       where: { tenantId_status: { tenantId: 'tenant-a', status: 'NEW' } },
       create: expect.objectContaining({ tenantId: 'tenant-a', updatedById: 'import-user' }),
     }));
+  });
+
+  it('cancels unstarted job batches and leaves in-progress batches to finish', async () => {
+    mocks.lockTenant
+      .mockResolvedValueOnce([{ id: 'import-job-a', status: 'RUNNING' }])
+      .mockResolvedValueOnce([{ count: 2 }]);
+    mocks.countLeadImportBatches.mockResolvedValueOnce(1);
+    const response = await cancelLeadImportJob('import-job-a');
+    expect(await response.json()).toMatchObject({ success: true, data: { status: 'CANCELLING', cancelled: 2 } });
+    expect(mocks.updateLeadImportJob).toHaveBeenCalledWith({
+      where: { id: 'import-job-a' }, data: { status: 'CANCELLING' },
+    });
+    const [lockQuery, ...lockValues] = mocks.lockTenant.mock.calls[0];
+    expect(lockQuery.join('')).toContain('"tenantId"');
+    expect(lockValues).toContain('tenant-a');
+    const [cancelQuery] = mocks.lockTenant.mock.calls[1];
+    expect(cancelQuery.join('')).toContain('batch."attempts" = 0');
+  });
+
+  it('finishes cancellation immediately when no batches remain', async () => {
+    mocks.lockTenant
+      .mockResolvedValueOnce([{ id: 'import-job-a', status: 'QUEUED' }])
+      .mockResolvedValueOnce([{ count: 3 }]);
+    const response = await cancelLeadImportJob('import-job-a');
+    expect(await response.json()).toMatchObject({ data: { status: 'CANCELLED', cancelled: 3 } });
+    expect(mocks.updateLeadImportJob).toHaveBeenCalledWith(expect.objectContaining({
+      data: { status: 'CANCELLED', completedAt: expect.any(Date) },
+    }));
+  });
+
+  it('counts cancelled rows across the whole job while reporting incremental progress', async () => {
+    mocks.findLeadImportJob.mockResolvedValue({
+      id: 'import-job-a', status: 'CANCELLING', totalRows: 10, processedCount: 3,
+      createdCount: 3, linkedCount: 0, failedCount: 0, skippedCount: 0, rowResults: [],
+    });
+    mocks.findLeadImportBatches
+      .mockResolvedValueOnce([{ result: [{ index: 8, status: 'cancelled' }], updatedAt: new Date() }])
+      .mockResolvedValueOnce([{ payload: [{ index: 3 }, { index: 4 }] }]);
+    mocks.queryRaw.mockResolvedValueOnce([{ count: 5n }]);
+    const response = await getLeadImportJob('import-job-a', '2026-12-03T09:59:00.000Z');
+    expect(await response.json()).toMatchObject({
+      data: { progress: { cancelled: 5, processing: 2, queued: 0 }, rowResults: [{ index: 8, status: 'cancelled' }] },
+    });
+  });
+
+  it('refuses cancellation without administrator access or for a missing tenant job', async () => {
+    mocks.isAdmin = false;
+    expect((await cancelLeadImportJob('import-job-a')).status).toBe(403);
+    mocks.isAdmin = true;
+    mocks.lockTenant.mockResolvedValueOnce([]);
+    expect((await cancelLeadImportJob('other-tenant-job')).status).toBe(404);
+    expect(mocks.updateLeadImportJob).not.toHaveBeenCalled();
+  });
+
+  it('reports pending round-robin assignments on successfully imported rows', async () => {
+    mocks.processLeadEnquiryBatch.mockResolvedValue([{
+      action: 'NEW_LEAD',
+      leadId: 'lead-a',
+      lead: { leadNumber: 'LN000001', status: 'NEW' },
+      assignmentWarning: 'No eligible member; assignment is pending.',
+    }]);
+    const response = await importLeads('firstName,lastName,phone,source\nNew,Unique,9876543210,WEBSITE');
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({
+      data: { rowResults: [{ status: 'success', warning: 'No eligible member; assignment is pending.' }] },
+    });
   });
 
   it('submits all rows to one transactional batch operation and reports linked enquiries', async () => {
@@ -640,27 +802,429 @@ describe('POST /api/data/import Lead batching', () => {
     });
   });
 
-  it('accepts 50,000 lead rows and processes them in bounded batches', async () => {
-    mocks.processLeadEnquiryBatch.mockImplementation(async (inputs: unknown[]) =>
-      inputs.map(() => ({ action: 'NEW_LEAD' })),
+  it('queues durable Lead batches when asynchronous import is requested', async () => {
+    const response = await importLeads(
+      'firstName,lastName,phone,source\nNew,Queued,9876543210,WEBSITE',
+      ['firstName', 'lastName', 'phone', 'source'],
+      true,
     );
+
+    expect(response.status).toBe(202);
+    expect(mocks.createLeadImportBatches).toHaveBeenCalledOnce();
+    expect(mocks.createLeadImportBatches.mock.calls[0][0].data).toHaveLength(1);
+    expect(mocks.createLeadImportBatches.mock.calls[0][0].data[0]).toMatchObject({
+      jobId: 'import-job-a',
+      batchNumber: 0,
+      payload: [{
+        index: 0,
+        input: {
+          tenantId: 'tenant-a',
+          userId: 'import-user',
+          importAssignment: { importJobId: 'import-job-a' },
+          enquiry: { originalSubmissionId: 'IMPORT:import-job-a:0' },
+        },
+      }],
+    });
+    expect(mocks.processLeadEnquiryBatch).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      data: { job: { id: 'import-job-a', status: 'QUEUED', totalRows: 1 } },
+    });
+  });
+
+  it('uses stable client row keys as Lead submission IDs', async () => {
+    const response = await importLeads(
+      'firstName,lastName,phone,source\nRetry,Safe,9876543210,WEBSITE',
+      ['firstName', 'lastName', 'phone', 'source'],
+      false,
+      undefined,
+      ['import-run-7:2'],
+    );
+
+    expect(response.status).toBe(201);
+    expect(mocks.processLeadEnquiryBatch).toHaveBeenCalledWith(
+      [expect.objectContaining({
+        enquiry: expect.objectContaining({ originalSubmissionId: 'import-run-7:2' }),
+      })],
+      { rejectDuplicates: true },
+    );
+  });
+
+  it('rejects malformed Lead row keys before processing rows', async () => {
+    const response = await importLeads(
+      'firstName,lastName,phone,source\nRetry,Safe,9876543210,WEBSITE',
+      ['firstName', 'lastName', 'phone', 'source'],
+      false,
+      undefined,
+      [],
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: 'Lead import row keys must contain one non-empty key per CSV row.',
+    });
+    expect(mocks.processLeadEnquiryBatch).not.toHaveBeenCalled();
+  });
+
+  it('returns job status only within the authenticated tenant', async () => {
+    mocks.findLeadImportJob.mockResolvedValue({
+      id: 'import-job-a',
+      status: 'RUNNING',
+      totalRows: 10,
+      createdCount: 4,
+      linkedCount: 0,
+      failedCount: 1,
+      rowResults: [{ index: 0, row: 2, status: 'success', id: 'lead-a' }],
+      startedAt: new Date('2026-12-02T00:00:00.000Z'),
+      completedAt: null,
+    });
+
+    const response = await getLeadImportJob('import-job-a');
+
+    expect(response.status).toBe(200);
+    expect(mocks.findLeadImportJob).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'import-job-a', tenantId: 'tenant-a' },
+    }));
+    expect(mocks.findLeadImportBatches).toHaveBeenCalledTimes(2);
+    expect(mocks.findLeadImportBatches).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ jobId: 'import-job-a', status: 'PROCESSING' }),
+      select: { payload: true },
+    }));
+    await expect(response.json()).resolves.toMatchObject({
+      data: { job: { id: 'import-job-a', status: 'RUNNING', createdCount: 4 } },
+    });
+  });
+
+  it('assembles completed job row reports from bounded batch results', async () => {
+    mocks.findLeadImportJob.mockResolvedValue({
+      id: 'import-job-a',
+      status: 'PARTIAL',
+      totalRows: 3,
+      createdCount: 1,
+      linkedCount: 0,
+      failedCount: 1,
+      rowResults: [{ index: 1, row: 3, status: 'failed', error: 'Invalid phone' }],
+    });
+    mocks.findLeadImportBatches.mockResolvedValue([{
+      result: [
+        { index: 0, row: 2, status: 'success', id: 'lead-a' },
+        { index: 2, row: 4, status: 'skipped', error: 'Duplicate phone' },
+      ],
+    }]);
+
+    const response = await getLeadImportJob('import-job-a');
+
+    expect(response.status).toBe(200);
+    expect(mocks.findLeadImportBatches).toHaveBeenCalledWith({
+      where: { jobId: 'import-job-a', status: { in: ['COMPLETED', 'FAILED'] } },
+      select: { result: true, updatedAt: true },
+    });
+    await expect(response.json()).resolves.toMatchObject({
+      data: {
+        rowResults: [
+          { index: 0, status: 'success' },
+          { index: 1, status: 'failed', row: 3, error: 'Invalid phone' },
+          { index: 2, status: 'skipped' },
+        ],
+        summary: {
+          total: 3,
+          imported: 1,
+          skipped: 1,
+          failed: [{ row: 3, error: 'Invalid phone' }],
+        },
+      },
+    });
+  });
+
+  it('returns cancelled rows and terminal progress without marking them processed', async () => {
+    mocks.findLeadImportJob.mockResolvedValue({
+      id: 'import-job-a', status: 'CANCELLED', totalRows: 3, batchSize: 2, threads: 1,
+      createdCount: 0, linkedCount: 0, processedCount: 1, failedCount: 0,
+      skippedCount: 1, rowResults: [],
+    });
+    mocks.findLeadImportBatches.mockResolvedValue([
+      { result: [{ index: 0, status: 'skipped' }] },
+      { result: [{ index: 1, status: 'cancelled' }, { index: 2, status: 'cancelled' }] },
+    ]);
+
+    const response = await getLeadImportJob('import-job-a');
+
+    expect(mocks.findLeadImportBatches).toHaveBeenCalledWith({
+      where: { jobId: 'import-job-a', status: { in: ['COMPLETED', 'FAILED', 'CANCELLED'] } },
+      select: { result: true, updatedAt: true },
+    });
+    await expect(response.json()).resolves.toMatchObject({
+      data: {
+        rowResults: [{ index: 0, status: 'skipped' }, { index: 1, status: 'cancelled' }, { index: 2, status: 'cancelled' }],
+        progress: { processed: 1, skipped: 1, cancelled: 2, processing: 0, queued: 0 },
+        summary: { total: 3, imported: 0, skipped: 1, cancelled: 2, failed: [] },
+      },
+    });
+  });
+
+  it('returns completed row deltas and processing indexes while a job is running', async () => {
+    const updatedAt = new Date('2026-12-03T10:00:00.000Z');
+    mocks.findLeadImportJob.mockResolvedValue({
+      id: 'import-job-a',
+      status: 'RUNNING',
+      totalRows: 400,
+      batchSize: 200,
+      threads: 2,
+      createdCount: 200,
+      linkedCount: 0,
+      processedCount: 200,
+      failedCount: 0,
+      skippedCount: 0,
+      rowResults: [],
+    });
+
+    mocks.findLeadImportBatches
+      .mockResolvedValueOnce([{
+        result: [{ index: 0, row: 2, status: 'success', id: 'lead-a' }],
+        updatedAt,
+      }])
+      .mockResolvedValueOnce([{
+        payload: [{ index: 200 }, { index: 201 }],
+      }]);
+
+    const response = await getLeadImportJob('import-job-a', '2026-12-03T09:59:00.000Z');
+
+    expect(mocks.findLeadImportBatches).toHaveBeenNthCalledWith(1, {
+      where: {
+        jobId: 'import-job-a',
+        status: { in: ['COMPLETED', 'FAILED'] },
+        updatedAt: { gte: new Date('2026-12-03T09:59:00.000Z') },
+      },
+      select: { result: true, updatedAt: true },
+      orderBy: { updatedAt: 'asc' },
+    });
+    await expect(response.json()).resolves.toMatchObject({
+      data: {
+        rowResults: [{ index: 0, status: 'success' }],
+        processingRows: [200, 201],
+        progress: {
+          total: 400,
+          processed: 200,
+          succeeded: 200,
+          processing: 2,
+          queued: 198,
+        },
+        cursor: updatedAt.toISOString(),
+      },
+    });
+  });
+
+  it('reports recent worker activity for queued jobs', async () => {
+    mocks.findLeadImportJob.mockResolvedValue({
+      id: 'import-job-a',
+      status: 'QUEUED',
+      totalRows: 400,
+      batchSize: 200,
+      threads: 2,
+      createdCount: 0,
+      linkedCount: 0,
+      processedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      rowResults: [],
+    });
+    mocks.findLeadImportBatches.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    mocks.countLeadImportBatches.mockResolvedValue(2);
+
+    const response = await getLeadImportJob('import-job-a');
+
+    expect(mocks.countLeadImportBatches).toHaveBeenCalledWith({
+      where: {
+        status: 'PROCESSING',
+        lockedAt: { gte: expect.any(Date) },
+        job: { is: { tenantId: 'tenant-a' } },
+      },
+    });
+    await expect(response.json()).resolves.toMatchObject({
+      data: { hasActiveWorkerBatch: true },
+    });
+  });
+
+  it.each([
+    { batchSize: 200, threads: 2, expectedBatches: 250 },
+    { batchSize: 500, threads: 4, expectedBatches: 100 },
+  ])('stages 50,000 Lead rows with batch size $batchSize / $threads threads', async ({ batchSize, threads, expectedBatches }) => {
     const csv = [
       'firstName,lastName,phone,source',
       ...Array.from({ length: 50_000 }, (_, index) =>
         `Lead${index},Upload,98765${String(index).padStart(5, '0')},WEBSITE`,
       ),
     ].join('\n');
+    const rowKeys = Array.from({ length: 50_000 }, (_, index) => `bulk-run:${index + 2}`);
+
+    const response = await importLeads(
+      csv,
+      ['firstName', 'lastName', 'phone', 'source'],
+      true,
+      undefined,
+      rowKeys,
+      { batchSize, threads },
+    );
+
+    expect(response.status).toBe(202);
+    expect(mocks.processLeadEnquiryBatch).not.toHaveBeenCalled();
+    expect(mocks.findLeadDuplicatesBatch).not.toHaveBeenCalled();
+    expect(mocks.createLeadImportBatches).toHaveBeenCalledOnce();
+    const batches = mocks.createLeadImportBatches.mock.calls[0][0].data;
+    expect(batches).toHaveLength(expectedBatches);
+    expect(batches.every((batch: { payload: unknown[] }) => batch.payload.length <= batchSize)).toBe(true);
+    expect(mocks.createLeadImportJob).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ batchSize, threads }),
+    }));
+    expect(batches[0].payload[0].input.enquiry.originalSubmissionId).toBe('bulk-run:2');
+    expect(batches[batches.length - 1].payload[batches[batches.length - 1].payload.length - 1].input.enquiry.originalSubmissionId)
+      .toBe('bulk-run:50001');
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      data: { job: { status: 'QUEUED', totalRows: 50_000 } },
+    });
+  }, 30_000);
+
+  it('uses the requested batch size and thread count for durable jobs', async () => {
+    const rows = [
+      'firstName,lastName,phone,source',
+      ...Array.from({ length: 401 }, (_, index) =>
+        `Lead${index},Upload,98765${String(index).padStart(5, '0')},WEBSITE`,
+      ),
+    ].join('\n');
+
+    const response = await importLeads(
+      rows,
+      ['firstName', 'lastName', 'phone', 'source'],
+      true,
+      undefined,
+      undefined,
+      { batchSize: 200, threads: 2 },
+    );
+
+    expect(response.status).toBe(202);
+    expect(mocks.createLeadImportJob).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ batchSize: 200, threads: 2 }),
+    }));
+    const stagedBatches = mocks.createLeadImportBatches.mock.calls[0][0].data;
+    expect(stagedBatches.map((batch: { payload: unknown[] }) => batch.payload.length)).toEqual([200, 200, 1]);
+  });
+
+  it('summarizes 503 imported rows, keeps owner rotation through failures, and reports spreadsheet rows', async () => {
+    const invalidIndexes = new Set([17, 250, 502]);
+    const owners = ['Owner A', 'Owner B', 'Owner C'];
+    let inputIndex = 0;
+    let assignmentIndex = 0;
+    mocks.processLeadEnquiryBatch.mockImplementation(async (inputs: unknown[]) =>
+      inputs.map(() => {
+        const index = inputIndex++;
+        if (invalidIndexes.has(index)) return { action: 'FAILED', error: 'INTENTIONALLY_BAD_ROW' };
+        const owner = owners[assignmentIndex++ % owners.length];
+        return {
+          action: 'NEW_LEAD',
+          leadId: `lead-${index}`,
+          lead: {
+            id: `lead-${index}`,
+            leadNumber: `LN${String(index + 1).padStart(6, '0')}`,
+            status: 'NEW',
+            owner: { firstName: owner, lastName: '' },
+          },
+        };
+      }),
+    );
+    const csv = [
+      'firstName,lastName,phone,source',
+      ...Array.from({ length: 503 }, (_, index) =>
+        `Lead${index},Upload,${String(9000000000 + index)},WEBSITE`,
+      ),
+    ].join('\n');
 
     const response = await importLeads(csv);
 
     expect(response.status).toBe(201);
-    expect(mocks.processLeadEnquiryBatch).toHaveBeenCalledTimes(100);
-    expect(mocks.processLeadEnquiryBatch.mock.calls.every(([batch]) => batch.length <= 500)).toBe(true);
+    const body = await response.json() as {
+      data: {
+        summary: { total: number; imported: number; skipped: number; failed: Array<{ row: number; error: string }> };
+        rowResults: Array<Record<string, unknown>>;
+      };
+    };
+    expect(body.data.summary).toEqual({
+      total: 503,
+      imported: 500,
+      skipped: 0,
+      failed: [
+        { row: 19, error: 'INTENTIONALLY_BAD_ROW' },
+        { row: 252, error: 'INTENTIONALLY_BAD_ROW' },
+        { row: 504, error: 'INTENTIONALLY_BAD_ROW' },
+      ],
+    });
+    expect(body.data.rowResults.slice(0, 4)).toMatchObject([
+      { row: 2, status: 'success', assignedOwner: 'Owner A' },
+      { row: 3, status: 'success', assignedOwner: 'Owner B' },
+      { row: 4, status: 'success', assignedOwner: 'Owner C' },
+      { row: 5, status: 'success', assignedOwner: 'Owner A' },
+    ]);
+    expect(body.data.rowResults[18]).toMatchObject({ row: 20, status: 'success', assignedOwner: 'Owner C' });
+  });
+
+  it('skips duplicate conflicts without counting them as failures', async () => {
+    mocks.processLeadEnquiryBatch.mockResolvedValue([
+      { action: 'NEW_LEAD', leadId: 'lead-a', lead: { id: 'lead-a' } },
+      { action: 'DUPLICATE_CONFLICT', leadIds: ['existing-lead'], duplicateFields: ['phone'] },
+    ]);
+
+    const response = await importLeads(
+      'firstName,lastName,phone,source\nNew,Lead,9876543210,WEBSITE\nDuplicate,Lead,9876543211,WEBSITE',
+    );
+
+    expect(response.status).toBe(201);
     await expect(response.json()).resolves.toMatchObject({
       success: true,
-      data: { count: 50_000, linkedEnquiries: 0 },
+      data: {
+        count: 1,
+        linkedEnquiries: 0,
+        errors: [],
+        rowResults: [
+          { index: 0, status: 'success', id: 'lead-a' },
+          { index: 1, row: 3, status: 'skipped', duplicateFields: ['phone'] },
+        ],
+        summary: { total: 2, imported: 1, skipped: 1, failed: [] },
+        job: { status: 'COMPLETED', createdCount: 1, failedCount: 0 },
+      },
     });
-  }, 30_000);
+  });
+
+  it('reports a bad row and continues to import later rows', async () => {
+    mocks.processLeadEnquiryBatch.mockResolvedValue([
+      { action: 'NEW_LEAD', leadId: 'lead-a', lead: { id: 'lead-a' } },
+      { action: 'FAILED', error: 'PHONE_REQUIRED' },
+      { action: 'NEW_LEAD', leadId: 'lead-c', lead: { id: 'lead-c' } },
+    ]);
+
+    const response = await importLeads(
+      'firstName,lastName,phone,source\nFirst,Good,9876543210,WEBSITE\nSecond,Bad,9876543211,WEBSITE\nThird,Good,9876543212,REFERRAL',
+    );
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      data: {
+        count: 2,
+        summary: {
+          total: 3,
+          imported: 2,
+          skipped: 0,
+          failed: [{ row: 3, error: 'PHONE_REQUIRED' }],
+        },
+        rowResults: [
+          { row: 2, status: 'success' },
+          { row: 3, status: 'failed', error: 'PHONE_REQUIRED' },
+          { row: 4, status: 'success' },
+        ],
+      },
+    });
+  });
 
   it('normalizes display labels for lead statuses before validation and import', async () => {
     mocks.getFieldDefinitions.mockResolvedValue([
@@ -721,8 +1285,9 @@ describe('POST /api/data/import Lead batching', () => {
       ['firstName', 'lastName', 'phone', 'source', 'ownerId'],
     );
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(201);
     await expect(response.json()).resolves.toMatchObject({
+      success: true,
       data: { rowResults: [{ row: 2, status: 'failed', error: expect.stringContaining('Mapped owner was not found or is inactive') }] },
     });
     expect(mocks.processLeadEnquiryBatch).not.toHaveBeenCalled();
@@ -734,9 +1299,9 @@ describe('POST /api/data/import Lead batching', () => {
       ['firstName', 'lastName', 'phone', 'source', 'status'],
     );
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(201);
     await expect(response.json()).resolves.toMatchObject({
-      success: false,
+      success: true,
       data: { rowResults: [{ index: 0, row: 2, status: 'failed', safeToRetry: true, error: expect.stringContaining('Invalid Lead status') }] },
     });
     expect(mocks.processLeadEnquiryBatch).not.toHaveBeenCalled();
@@ -774,6 +1339,77 @@ describe('POST /api/data/import Lead batching', () => {
         ],
       },
     });
+  });
+
+  it('returns a completed job report instead of HTTP 400 when every Lead row is invalid', async () => {
+    const response = await importLeads('firstName,lastName,phone,source\nMissing,,9876543210,WEBSITE');
+
+    expect(response.status).toBe(201);
+    expect(mocks.processLeadEnquiryBatch).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      data: {
+        summary: {
+          total: 1,
+          imported: 0,
+          skipped: 0,
+          failed: [{ row: 2 }],
+        },
+        job: { id: 'import-job-a', status: 'FAILED', failedCount: 1 },
+      },
+    });
+    expect(mocks.updateLeadImportJob).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        status: 'FAILED',
+        failedCount: 1,
+        rowResults: [{ index: 0, row: 2, status: 'failed', error: expect.any(String), safeToRetry: true }],
+      }),
+    }));
+  });
+
+  it('returns HTTP 500 and records job failures when the database batch fails', async () => {
+    const failure = new Error('Database connection lost.');
+    mocks.processLeadEnquiryBatch.mockRejectedValue(failure);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await importLeads('firstName,lastName,phone,source\nValid,Lead,9876543210,WEBSITE');
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'The import failed because of a server error.',
+      details: { jobId: 'import-job-a', message: 'Database connection lost.' },
+    });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('import-job-a'), failure);
+    expect(mocks.updateLeadImportJob).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        status: 'FAILED',
+        failedCount: 1,
+        rowResults: [expect.objectContaining({ row: 2, status: 'failed' })],
+      }),
+    }));
+    log.mockRestore();
+  });
+
+  it('returns the Prisma code when an import fails because the database schema is outdated', async () => {
+    const failure = new Prisma.PrismaClientKnownRequestError(
+      'The column `batchSize` does not exist in the current database.',
+      { code: 'P2022', clientVersion: 'test' },
+    );
+    mocks.processLeadEnquiryBatch.mockRejectedValue(failure);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await importLeads('firstName,lastName,phone,source\nValid,Lead,9876543210,WEBSITE');
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'The import failed because of a server error.',
+      details: {
+        jobId: 'import-job-a',
+        code: 'P2022',
+        message: 'The column `batchSize` does not exist in the current database.',
+      },
+    });
+    log.mockRestore();
   });
 
   it('maps supported custom Lead fields into customFields while preserving standard fields', async () => {
@@ -851,15 +1487,15 @@ describe('POST /api/data/import Lead batching', () => {
       ['firstName', 'lastName', 'phone', 'source', 'sf_allocated_project__c'],
     );
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(201);
     await expect(response.json()).resolves.toMatchObject({
-      success: false,
-      error: 'Import failed on row 2: Project "Other Company Project" was not found for this company.',
+      success: true,
+      data: { rowResults: [{ row: 2, status: 'failed', error: 'Import failed on row 2: Project "Other Company Project" was not found for this company.' }] },
     });
     expect(mocks.processLeadEnquiryBatch).not.toHaveBeenCalled();
   });
 
-  it('reports a conflicting row as rolled back rather than claiming earlier rows persisted', async () => {
+  it('reports an unexpected batch failure without labeling a guessed row as the cause', async () => {
     mocks.processLeadEnquiryBatch.mockRejectedValue(
       Object.assign(new Error('DUPLICATE_CONFLICT'), { rowIndex: 1, leadIds: ['lead-a', 'lead-b'] }),
     );
@@ -867,19 +1503,15 @@ describe('POST /api/data/import Lead batching', () => {
       'firstName,lastName,phone,source\nFirst,Unique,9876543210,WEBSITE\nOther,Ambiguous,9876543211,REFERRAL',
     );
 
-    expect(response.status).toBe(409);
+    expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({
       success: false,
-      action: 'DUPLICATE_CONFLICT',
-      row: 3,
-      importedCount: 0,
-      data: {
-        rowResults: [
-          { index: 0, status: 'failed' },
-          { index: 1, status: 'failed', error: 'Import stopped at row 3: Multiple or changed duplicate matches require review.' },
-        ],
-      },
+      error: 'The import failed because of a server error.',
+      details: { jobId: 'import-job-a' },
     });
+    expect(mocks.updateLeadImportJob).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'FAILED', failedCount: 2 }),
+    }));
   });
 
   it('reports duplicate contact rows within the uploaded file and retains spreadsheet row numbers', async () => {
@@ -892,15 +1524,12 @@ describe('POST /api/data/import Lead batching', () => {
       success: true,
       data: {
         count: 1,
-        errors: [{
-          row: 3,
-          duplicateFields: ['phone', 'email'],
-          error: 'This phone number and email already exist in your tenant. Duplicate also appears in this upload.',
-        }],
+        errors: [],
         rowResults: [
           { row: 2, status: 'success' },
-          { row: 3, status: 'failed', duplicateFields: ['phone', 'email'] },
+          { row: 3, status: 'skipped', duplicateFields: ['phone', 'email'] },
         ],
+        summary: { total: 2, imported: 1, skipped: 1, failed: [] },
       },
     });
     expect(mocks.processLeadEnquiryBatch).toHaveBeenCalledOnce();
@@ -921,18 +1550,14 @@ describe('POST /api/data/import Lead batching', () => {
       'firstName,lastName,phone,email,source\nNew,Lead,9876543210,sales@example.com,WEBSITE',
       ['firstName', 'lastName', 'phone', 'email', 'source'],
     );
-    expect(response.status).toBe(409);
+    expect(response.status).toBe(201);
     await expect(response.json()).resolves.toMatchObject({
-      success: false,
-      code: 'DUPLICATE_LEAD',
+      success: true,
       data: {
         count: 0,
-        errors: [{
-          row: 2,
-          duplicateFields: ['phone', 'email'],
-          error: 'This phone number and email already exist in your tenant.',
-        }],
-        rowResults: [{ row: 2, status: 'failed' }],
+        errors: [],
+        rowResults: [{ row: 2, status: 'skipped', duplicateFields: ['phone', 'email'] }],
+        summary: { total: 1, imported: 0, skipped: 1, failed: [] },
       },
     });
     expect(mocks.processLeadEnquiryBatch).not.toHaveBeenCalled();
@@ -944,6 +1569,12 @@ describe('POST /api/data/import Lead batching', () => {
 
     beforeEach(() => {
       mocks.getObjectDefinition.mockResolvedValue({ id: 'unit-object', objectType: 'standard', name: 'Unit' });
+      mocks.findObjectDefinition.mockResolvedValue({ id: 'unit-object' });
+      mocks.findPicklistField.mockImplementation(async ({ where }: { where: { name: string } }) =>
+        where.name === 'Unit_Type__c'
+          ? { label: 'Unit Type', defaultValue: null, picklistValues: [{ value: 'Plot', isDefault: true }] }
+          : { label: 'Status', defaultValue: 'AVAILABLE', picklistValues: [{ value: 'AVAILABLE', isDefault: true }] },
+      );
       mocks.getFieldDefinitions.mockResolvedValue(fields.map((name) => ({
         name, required: false, isActive: true, isSystemField: false, editable: true, fieldType: 'text',
       })));
@@ -982,16 +1613,17 @@ describe('POST /api/data/import Lead batching', () => {
       vi.restoreAllMocks();
     });
 
-    it('rejects invalid rows and marks uncertain writes unsafe to retry', async () => {
+    it('returns HTTP 500 for an uncertain Unit write', async () => {
       vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
         { name: 'UNIT_CREATE', module: 'UNIT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
       ]);
       mocks.createUnit.mockRejectedValueOnce(new Error('Connection lost'));
       const response = await importUnits(`${csv}\nproject-a,A-102,Plot,invalid`, fields);
-      await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [
-        { status: 'failed', safeToRetry: false },
-        { status: 'failed', safeToRetry: true },
-      ] } });
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toMatchObject({
+        error: 'The import failed because of a server error.',
+        details: { jobId: null },
+      });
       expect(mocks.createUnit).toHaveBeenCalledTimes(1);
       vi.restoreAllMocks();
     });
@@ -1053,13 +1685,17 @@ describe('POST /api/data/import Lead batching', () => {
         vi.restoreAllMocks();
       });
 
-      it('does not retry a User after an uncertain post-creation audit failure', async () => {
+      it('returns HTTP 500 after an uncertain post-creation audit failure', async () => {
         vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
           { name: 'USER_CREATE', module: 'USER', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
         ]);
         mocks.createAuditLog.mockRejectedValueOnce(new Error('Audit unavailable'));
         const response = await importCustomObject(csv, 'User', fields);
-        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toMatchObject({
+          error: 'The import failed because of a server error.',
+          details: { jobId: null },
+        });
         expect(mocks.createUser).toHaveBeenCalledTimes(1);
         vi.restoreAllMocks();
       });
@@ -1141,12 +1777,13 @@ describe('POST /api/data/import Lead batching', () => {
         expect(mocks.createCallDetail).not.toHaveBeenCalled();
       });
 
-      it('requires both creation permissions and does not retry uncertain writes', async () => {
+      it('requires both creation permissions and returns HTTP 500 for uncertain writes', async () => {
         vi.mocked(EffectivePermissionService.getEffectivePermissionsCached).mockResolvedValueOnce([]);
         expect((await importCustomObject(csv, 'CallDetail', fields)).status).toBe(403);
         mocks.createCallDetail.mockRejectedValueOnce(new Error('Connection lost'));
         const response = await importCustomObject(csv, 'CallDetail', fields);
-        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toMatchObject({ error: 'The import failed because of a server error.' });
       });
     });
 
@@ -1228,13 +1865,12 @@ describe('POST /api/data/import Lead batching', () => {
         expect(mocks.createActivity).not.toHaveBeenCalled();
       });
 
-      it('reports the pending migration before writing a Project-linked Task', async () => {
+      it('returns HTTP 500 when the Task-link database migration is missing', async () => {
         mocks.findProject.mockResolvedValue({ id: 'related-a' });
         mocks.queryRaw.mockResolvedValueOnce([{ available: false }]);
         const response = await importCustomObject(csv, 'Task', fields);
-        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{
-          status: 'failed', error: expect.stringContaining('migration'), safeToRetry: true,
-        }] } });
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toMatchObject({ error: 'The import failed because of a server error.' });
         expect(mocks.createActivity).not.toHaveBeenCalled();
       });
 
@@ -1258,7 +1894,7 @@ describe('POST /api/data/import Lead batching', () => {
         expect(mocks.createActivity).not.toHaveBeenCalled();
       });
 
-      it('rejects fields without persistent backing and marks uncertain writes unsafe', async () => {
+      it('rejects fields without persistent backing and returns HTTP 500 for uncertain writes', async () => {
         mocks.getAllFieldDefinitions.mockResolvedValueOnce([...fields, 'sf_IsRecurrence'].map((name) => ({
           name, visible: true, isActive: true, editable: true, isSystemField: false,
         })));
@@ -1267,7 +1903,8 @@ describe('POST /api/data/import Lead batching', () => {
         mocks.findProject.mockResolvedValue({ id: 'related-a' });
         mocks.createActivity.mockRejectedValueOnce(new Error('Connection lost'));
         const response = await importCustomObject(csv, 'Task', fields);
-        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toMatchObject({ error: 'The import failed because of a server error.' });
       });
     });
 
@@ -1368,13 +2005,14 @@ describe('POST /api/data/import Lead batching', () => {
         expect(mocks.createSiteVisit).not.toHaveBeenCalled();
       });
 
-      it('reports assignment rollback as safe but uncertain failures as unsafe to retry', async () => {
+      it('reports assignment conflicts as row failures and database errors as HTTP 500', async () => {
         mocks.assignSiteVisit.mockRejectedValueOnce(new Error('SVC_QUEUE_NOT_CONFIGURED'));
         let response = await importCustomObject(csv, 'SiteVisit', fields);
         await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', error: expect.stringContaining('SVC'), safeToRetry: true }] } });
         mocks.txAudit.mockRejectedValueOnce(new Error('Connection lost'));
         response = await importCustomObject(csv, 'SiteVisit', fields);
-        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toMatchObject({ error: 'The import failed because of a server error.' });
       });
 
       it('preserves the regular SiteVisit POST response', async () => {
@@ -1474,10 +2112,11 @@ describe('POST /api/data/import Lead batching', () => {
         expect(mocks.createFollowUp).not.toHaveBeenCalled();
       });
 
-      it('does not retry after an uncertain transaction failure', async () => {
+      it('returns HTTP 500 after an uncertain transaction failure', async () => {
         mocks.txAudit.mockRejectedValueOnce(new Error('Connection lost'));
         const response = await importCustomObject(csv, 'FollowUp', fields);
-        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toMatchObject({ error: 'The import failed because of a server error.' });
       });
 
       it('preserves the regular FollowUp POST response', async () => {
@@ -1552,13 +2191,14 @@ describe('POST /api/data/import Lead batching', () => {
         vi.restoreAllMocks();
       });
 
-      it('does not retry after an uncertain Activity write', async () => {
+      it('returns HTTP 500 after an uncertain Activity write', async () => {
         vi.spyOn(EffectivePermissionService, 'getEffectivePermissionsCached').mockResolvedValue([
           { name: 'ACTIVITY_CREATE', module: 'ACTIVITY', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' },
         ]);
         mocks.createActivity.mockRejectedValueOnce(new Error('Connection lost'));
         const response = await importCustomObject(csv, 'Activity', fields);
-        await expect(response.json()).resolves.toMatchObject({ data: { rowResults: [{ status: 'failed', safeToRetry: false }] } });
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toMatchObject({ error: 'The import failed because of a server error.' });
         expect(mocks.createActivity).toHaveBeenCalledTimes(1);
         vi.restoreAllMocks();
       });
@@ -1623,7 +2263,7 @@ describe('POST /api/data/import Lead batching', () => {
       permissions.mockResolvedValue([{ name: 'PROJECT_CREATE', module: 'PROJECT', action: 'CREATE', source: 'PROFILE', sourceName: 'Profile' }]);
       const invalid = await importCustomObject('name,latitude\nTower,12', 'Project', ['name', 'latitude']);
       await expect(invalid.json()).resolves.toMatchObject({
-        success: false, data: { rowResults: [{ status: 'failed', error: 'Latitude and longitude must be provided together', safeToRetry: true }] },
+        success: true, data: { rowResults: [{ status: 'failed', error: 'Latitude and longitude must be provided together', safeToRetry: true }] },
       });
       mocks.getUserFieldPermissions.mockResolvedValueOnce([{ fieldName: 'name', canEdit: false }]);
       expect((await importCustomObject('name\nTower', 'Project')).status).toBe(403);
@@ -1631,7 +2271,7 @@ describe('POST /api/data/import Lead batching', () => {
       vi.restoreAllMocks();
     });
 
-    it('reports saved Project warnings and does not retry uncertain writes', async () => {
+    it('reports saved Project warnings and returns HTTP 500 for uncertain writes', async () => {
       mocks.getObjectDefinition.mockResolvedValue({ id: 'project-object', name: 'Project', objectType: 'standard' });
       mocks.getFieldDefinitions.mockResolvedValue([
         { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
@@ -1645,17 +2285,15 @@ describe('POST /api/data/import Lead batching', () => {
       mocks.createProject.mockResolvedValueOnce({ id: 'project-1', latitude: null, longitude: null })
         .mockRejectedValueOnce(new Error('Connection lost'));
       const response = await importCustomObject('name\nFirst\nSecond', 'Project');
+      expect(response.status).toBe(500);
       await expect(response.json()).resolves.toMatchObject({
-        success: true, data: { count: 1, rowResults: [
-          { index: 0, status: 'success', id: 'project-1', warning: 'Location could not be refreshed.' },
-          { index: 1, status: 'failed', safeToRetry: false },
-        ] },
+        error: 'The import failed because of a server error.',
       });
       expect(mocks.createProject).toHaveBeenCalledTimes(2);
       vi.restoreAllMocks();
     });
 
-    it('returns row-specific required-field failures without importing any rows', async () => {
+    it('reports invalid custom rows and imports the valid rows in the same request', async () => {
       mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', objectType: 'custom' });
       mocks.getFieldDefinitions.mockResolvedValue([
         { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
@@ -1663,20 +2301,38 @@ describe('POST /api/data/import Lead batching', () => {
 
       const response = await importCustomObject('name\n""\nValid row');
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(201);
       await expect(response.json()).resolves.toMatchObject({
-        success: false,
-        notProcessed: true,
+        success: true,
         data: {
-          count: 0,
-          errors: [{ index: 0, error: 'Import failed on row 2: Empty required fields: name' }],
+          errors: [{ index: 0, error: 'name is required' }],
           rowResults: [
-            { index: 0, status: 'failed', error: 'Import failed on row 2: Empty required fields: name' },
-            { index: 1, status: 'failed', error: 'Not imported because validation failed on row 2.' },
+            { index: 0, status: 'failed', error: 'name is required' },
+            { index: 1, status: 'success' },
           ],
         },
       });
-      expect(bulkImportRecords).not.toHaveBeenCalled();
+      expect(bulkImportRecords).toHaveBeenCalledOnce();
+    });
+
+    it('returns HTTP 500 for a custom-record database failure', async () => {
+      mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', objectType: 'custom' });
+      mocks.getFieldDefinitions.mockResolvedValue([
+        { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
+      ]);
+      const failure = new Error('Database connection lost.');
+      mocks.bulkImportRecords.mockRejectedValueOnce(failure);
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const response = await importCustomObject('name\nValid');
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toMatchObject({
+        error: 'The import failed because of a server error.',
+        details: { jobId: null },
+      });
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('not-created'), failure);
+      log.mockRestore();
     });
 
     it('converts custom fields and reports invalid rows using their original indexes', async () => {
@@ -2444,7 +3100,7 @@ describe('POST /api/data/import Lead batching', () => {
       );
     });
 
-    it('does not return a success response when every custom row failed', async () => {
+    it('returns a completed request when every custom row has a validation failure', async () => {
       mocks.getObjectDefinition.mockResolvedValue({ id: 'custom-object', objectType: 'custom' });
       mocks.getFieldDefinitions.mockResolvedValue([
         { name: 'name', required: true, isActive: true, isSystemField: false, fieldType: 'text' },
@@ -2457,10 +3113,9 @@ describe('POST /api/data/import Lead batching', () => {
 
       const response = await importCustomObject('name\nAttempt');
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(201);
       await expect(response.json()).resolves.toMatchObject({
-        success: false,
-        error: 'No records were imported. Name is required',
+        success: true,
         data: {
           created: 0,
           errors: [{ index: 0, error: 'Name is required' }],

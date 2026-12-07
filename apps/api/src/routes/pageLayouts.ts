@@ -3,7 +3,12 @@ import { prisma } from '@dct-crm/db';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/permissions';
 import { getAllFieldDefinitions, getPageLayout, invalidateCache } from '../services/metadata';
-import { countLayoutAssignments, validateIncomingSections, writeLayoutAudit } from '../services/layoutAccess';
+import {
+  countLayoutAssignments,
+  ensureDefaultPageLayout,
+  validateIncomingSections,
+  writeLayoutAudit,
+} from '../services/layoutAccess';
 import { denyUnlessUserObjectAdmin } from '../services/userObjectAccess';
 
 const router = Router();
@@ -22,10 +27,17 @@ router.get('/:objectName', async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, error: 'Object not found' });
     }
 
-    const layouts = await prisma.pageLayout.findMany({
+    let layouts = await prisma.pageLayout.findMany({
       where: { tenantId: req.tenantId!, objectId: object.id },
       orderBy: { name: 'asc' },
     });
+    if (!layouts.length) {
+      await ensureDefaultPageLayout(req.tenantId!, object);
+      layouts = await prisma.pageLayout.findMany({
+        where: { tenantId: req.tenantId!, objectId: object.id },
+        orderBy: { name: 'asc' },
+      });
+    }
 
     res.json({ success: true, data: layouts });
   } catch (error) {
@@ -43,7 +55,11 @@ router.get('/:objectName/default', async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, error: 'Object not found' });
     }
 
-    const layout = await getPageLayout(req.tenantId!, object.id);
+    let layout = await getPageLayout(req.tenantId!, object.id);
+    if (!layout) {
+      await ensureDefaultPageLayout(req.tenantId!, object);
+      layout = await getPageLayout(req.tenantId!, object.id);
+    }
     if (!layout) {
       return res.status(404).json({ success: false, error: 'No layout found' });
     }

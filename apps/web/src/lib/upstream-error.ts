@@ -6,6 +6,20 @@ const TIMEOUT_CODES = new Set([
   'UND_ERR_BODY_TIMEOUT',
 ]);
 
+export function getUpstreamFailureCode(error: unknown): string | undefined {
+  const visited = new Set<object>();
+  let current = error;
+
+  while (typeof current === 'object' && current !== null && !visited.has(current)) {
+    visited.add(current);
+    const candidate = current as { code?: unknown; cause?: unknown };
+    if (typeof candidate.code === 'string') return candidate.code;
+    current = candidate.cause;
+  }
+
+  return undefined;
+}
+
 export function getUpstreamFailureStatus(error: unknown): 502 | 504 {
   const visited = new Set<object>();
   let current = error;

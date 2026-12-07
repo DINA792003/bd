@@ -18,7 +18,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { X, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { formatDate as formatTenantDate, formatDateTime as formatTenantDateTime } from "@/lib/date-format";
+import { dateTimeInputValue, getTenantTimezone, formatDate as formatTenantDate, formatDateTime as formatTenantDateTime } from "@/lib/date-format";
+import { crmLocalDateTimeToDate } from "@dct-crm/shared";
 import {
   Popover,
   PopoverContent,
@@ -38,9 +39,11 @@ export interface FieldDefinition {
   sortable?: boolean;
   filterable?: boolean;
   visible?: boolean;
+  isActive?: boolean;
   editable?: boolean;
   isSystemField?: boolean;
   isCustomField?: boolean;
+  isStandardField?: boolean;
   displayOrder?: number;
   lookupObject?: string;
   lookupField?: string;
@@ -107,43 +110,63 @@ function LookupField({
   const [isLoading, setIsLoading] = React.useState(false);
   const [isOpen, setIsOpen] = React.useState(false);
   const [selectedLabel, setSelectedLabel] = React.useState("");
+  const [lookupError, setLookupError] = React.useState("");
+  const selectedId = React.useRef<string | null>(null);
+  const searchVersion = React.useRef(0);
 
   React.useEffect(() => {
     if (!value) {
       setSelectedLabel("");
+      selectedId.current = null;
       return;
     }
-    if (selectedLabel && String(value) === selectedLabel) return;
+    if (selectedId.current === String(value)) return;
+    let active = true;
     if (lookupSearchFn) {
       lookupSearchFn(String(value)).then((results) => {
+        if (!active) return;
         const match = results.find((r) => r.id === String(value));
         if (match) setSelectedLabel(match.label);
         else setSelectedLabel(String(value));
-      }).catch(() => setSelectedLabel(String(value)));
+        selectedId.current = String(value);
+      }).catch((error) => {
+        if (!active) return;
+        console.error("Unable to resolve related record label:", error);
+        setSelectedLabel(String(value));
+      });
     } else {
       setSelectedLabel(String(value));
     }
+    return () => { active = false; };
   }, [value]);
 
   const handleSearch = async (query: string) => {
     setSearchQuery(query);
     if (!lookupSearchFn) return;
+    const version = ++searchVersion.current;
     setIsLoading(true);
+    setLookupError("");
     try {
       const results = await lookupSearchFn(query);
-      setOptions(results);
-    } catch {
+      if (searchVersion.current === version) setOptions(results);
+    } catch (error) {
+      if (searchVersion.current !== version) return;
       setOptions([]);
+      setLookupError(error instanceof Error ? error.message : "Unable to search related records.");
     } finally {
-      setIsLoading(false);
+      if (searchVersion.current === version) setIsLoading(false);
     }
   };
 
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={(open) => {
+      setIsOpen(open);
+      if (open) void handleSearch("");
+    }}>
       <PopoverTrigger asChild>
         <div className="flex items-center">
           <Button
+            type="button"
             variant="outline"
             className="h-9 flex-1 justify-start rounded-r-none text-left font-normal"
             disabled={disabled}
@@ -184,6 +207,8 @@ function LookupField({
             <div className="p-4 text-center text-sm text-muted-foreground">
               Searching...
             </div>
+          ) : lookupError ? (
+            <div role="alert" className="p-4 text-sm text-destructive">{lookupError}</div>
           ) : options.length === 0 ? (
             <div className="p-4 text-center text-sm text-muted-foreground">
               No results found
@@ -192,9 +217,11 @@ function LookupField({
             options.map((option) => (
               <button
                 key={option.id}
+                type="button"
                 className="flex w-full items-center px-3 py-2 text-[13px] hover:bg-accent hover:text-accent-foreground"
                 onClick={() => {
                   onChange(option.id);
+                  selectedId.current = option.id;
                   setSelectedLabel(option.label);
                   setIsOpen(false);
                 }}
@@ -387,8 +414,11 @@ export function FieldRenderer({
         return (
           <Input
             type="datetime-local"
-            value={value ? new Date(value).toISOString().slice(0, 16) : ""}
-            onChange={(e) => onChange(e.target.value ? new Date(e.target.value).toISOString() : null)}
+            value={value && !Number.isNaN(new Date(value).getTime()) ? dateTimeInputValue(new Date(value)) : ""}
+            onChange={(e) => {
+              const next = e.target.value;
+              onChange(next ? crmLocalDateTimeToDate(next.slice(0, 10), next.slice(11), getTenantTimezone()).toISOString() : null);
+            }}
             disabled={isDisabled}
           />
         );
@@ -589,17 +619,33 @@ export function FieldDisplay({
   value: any;
 }) {
   const formatDisplayValue = (val: any): string => {
-    if (val === null || val === undefined) return "—";
+    if (
+      val === null ||
+      val === undefined ||
+      (typeof val === "string" && !val.trim()) ||
+      (Array.isArray(val) && val.length === 0)
+    ) return "—";
     switch (field.fieldType) {
       case "currency":
-        return formatCurrency(Number(val));
+        return Number.isFinite(Number(val)) ? formatCurrency(Number(val)) : String(val);
+      case "integer":
+        return Number.isFinite(Number(val))
+          ? new Intl.NumberFormat().format(Number(val))
+          : String(val);
+      case "number":
+      case "decimal":
+        return Number.isFinite(Number(val))
+          ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(Number(val))
+          : String(val);
       case "percentage":
         return `${val}%`;
       case "boolean":
-        return val ? "Yes" : "No";
+      case "checkbox":
+        return val === true || val === 1 || val === "1" || val === "true" ? "Yes" : "No";
       case "date":
         return formatDate(String(val));
       case "dateTime":
+      case "datetime":
         return formatDateTime(String(val));
       case "picklist": {
         const pv = field.picklistValues?.find((p) => p.value === val);
@@ -615,7 +661,21 @@ export function FieldDisplay({
             .join(", ");
         }
         return String(val);
+      case "lookup":
+      case "relationship": {
+        if (typeof val !== "object") return String(val);
+        const relation = val as Record<string, unknown>;
+        const person = [relation.firstName, relation.lastName].filter(Boolean).join(" ").trim();
+        const configuredField = field.lookupField ? relation[field.lookupField] : undefined;
+        const label = configuredField || person || relation.name || relation.label || relation.displayName || relation.title || relation.recordNumber || relation.id;
+        return label == null ? "—" : String(label);
+      }
       default:
+        if (typeof val === "object") {
+          const relation = val as Record<string, unknown>;
+          const person = [relation.firstName, relation.lastName].filter(Boolean).join(" ").trim();
+          return String(person || relation.name || relation.label || relation.displayName || relation.title || relation.id || "—");
+        }
         return String(val);
     }
   };
@@ -644,7 +704,7 @@ export function FieldDisplay({
       <Label className="text-xs font-medium text-muted-foreground">
         {field.label}
       </Label>
-      <div className="min-w-0 break-words py-1 text-[13px] font-medium">
+      <div className={`min-w-0 break-words py-1 text-[13px] font-medium ${["longText", "richText"].includes(field.fieldType) ? "whitespace-pre-wrap" : ""}`}>
         {badge || formatDisplayValue(value)}
       </div>
     </div>

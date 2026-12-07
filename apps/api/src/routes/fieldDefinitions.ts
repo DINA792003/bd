@@ -4,13 +4,53 @@ import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/permissions';
 import { getAllFieldDefinitions, getUserFieldPermissions, invalidateCache } from '../services/metadata';
 import { denyUnlessUserObjectAdmin, isUserObjectName } from '../services/userObjectAccess';
+import { addFieldToAllLayouts } from '../services/layoutAccess';
 import { isHiddenUserField } from '../services/userObject';
 import { isSiteVisitImportField, withSiteVisitImportFields } from '../services/siteVisitImportFields';
 import { withCallDetailImportFields } from '../services/callDetailImportFields';
-import { canConfigureNativeField, canConfigureNativePicklist } from '@dct-crm/shared';
+import { canConfigureNativeField, canConfigureNativePicklist, isSiteVisitStatusPicklist, SITE_VISIT_STATUS_VALUES, siteVisitFieldSource, siteVisitSourceSupportsFieldType } from '@dct-crm/shared';
 
 const router = Router();
 router.use(authenticate);
+router.put('/visibility/all', requirePermission('PROFILE_PERMISSION_MANAGE'), async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await prisma.$transaction(async (transaction) => {
+      const hiddenFields = await transaction.fieldDefinition.findMany({
+        where: { tenantId: req.tenantId!, visible: false },
+        select: { id: true },
+      });
+      if (hiddenFields.length === 0) return { updatedCount: 0 };
+
+      const update = await transaction.fieldDefinition.updateMany({
+        where: { tenantId: req.tenantId!, visible: false },
+        data: { visible: true, updatedBy: req.user!.id },
+      });
+      if (update.count !== hiddenFields.length) {
+        throw new Error('Field visibility changed during the bulk update; no changes were saved.');
+      }
+
+      await transaction.auditLog.createMany({
+        data: hiddenFields.map((field) => ({
+          tenantId: req.tenantId!,
+          userId: req.user!.id,
+          action: 'FIELD_UPDATED',
+          objectType: 'FieldDefinition',
+          objectId: field.id,
+          oldValues: { visible: false },
+          newValues: { visible: true },
+        })),
+      });
+
+      return { updatedCount: update.count };
+    });
+
+    invalidateCache(req.tenantId!);
+    res.json({ success: true, data: result });
+  } catch (error) {
+    console.error('Enable field visibility error:', error);
+    res.status(500).json({ success: false, error: 'Unable to enable field visibility. Please try again.' });
+  }
+});
 router.use('/:objectName', (req: AuthRequest, res: Response, next) => {
   if (denyUnlessUserObjectAdmin(req, res)) return;
   next();
@@ -49,6 +89,34 @@ function generateApiName(label: string): string {
     .split(/\s+/)
     .map((word, i) => i === 0 ? word.toLowerCase() : word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
     .join('');
+}
+
+function validSiteVisitMapping(objectName: string, fieldType: string, rules: unknown): boolean {
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return true;
+  const source = (rules as Record<string, unknown>).siteVisitSource;
+  if (source === undefined || source === null || source === '') return true;
+  return objectName.toLowerCase() === 'sitevisit'
+    && Boolean(siteVisitFieldSource(rules) && typeof source === 'string' && siteVisitSourceSupportsFieldType(source, fieldType));
+}
+
+class SiteVisitStatusChoicesConflict extends Error {}
+
+function parseStatusChoices(input: unknown, expected: boolean): { value: string; label: string; displayOrder?: number }[] | null {
+  if (!Array.isArray(input) || input.length !== SITE_VISIT_STATUS_VALUES.length) return null;
+  const choices: { value: string; label: string; displayOrder?: number }[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const option = item as Record<string, unknown>;
+    if (Object.keys(option).some((key) => !['value', 'label', ...(expected ? ['displayOrder'] : [])].includes(key))
+      || typeof option.value !== 'string' || !(SITE_VISIT_STATUS_VALUES as readonly string[]).includes(option.value)
+      || typeof option.label !== 'string' || !option.label.trim() || option.label.trim().length > 255
+      || (expected && !Number.isInteger(option.displayOrder))) return null;
+    choices.push({ value: option.value, label: expected ? option.label : option.label.trim(),
+      ...(expected ? { displayOrder: option.displayOrder as number } : {}) });
+  }
+  if (new Set(choices.map((option) => option.value)).size !== SITE_VISIT_STATUS_VALUES.length
+    || (!expected && new Set(choices.map((option) => option.label.toLocaleLowerCase())).size !== choices.length)) return null;
+  return choices;
 }
 
 router.get('/:objectName', async (req: AuthRequest, res: Response) => {
@@ -139,6 +207,9 @@ router.post('/:objectName', requirePermission('PROFILE_PERMISSION_MANAGE'), asyn
     if (!VALID_FIELD_TYPES.includes(fieldType)) {
       return res.status(400).json({ success: false, error: `Invalid field type. Supported types: ${VALID_FIELD_TYPES.join(', ')}` });
     }
+    if (!validSiteVisitMapping(object.name, fieldType, validationRules)) {
+      return res.status(400).json({ success: false, error: 'Invalid Site Visit field source or incompatible field type' });
+    }
 
     if ((fieldType === 'lookup' || fieldType === 'relationship') && !lookupObject) {
       return res.status(400).json({ success: false, error: 'Related object is required for lookup/relationship fields' });
@@ -211,33 +282,20 @@ router.post('/:objectName', requirePermission('PROFILE_PERMISSION_MANAGE'), asyn
       }
     }
 
-    const defaultLayout = await prisma.pageLayout.findFirst({
-      where: { tenantId: req.tenantId!, objectId: object.id, isDefault: true },
-    });
-    if (defaultLayout) {
-      const storedSections = defaultLayout.sections;
-      const sections = typeof storedSections === 'string' ? JSON.parse(storedSections) : storedSections;
-      if (!Array.isArray(sections)) {
-        throw new Error('Default layout sections must be an array');
-      }
-      const fieldExists = sections.some((section: any) =>
-        section.fields && Array.isArray(section.fields) && section.fields.includes(fieldName)
+    if (field.visible && field.isActive) {
+      await addFieldToAllLayouts(
+        req.tenantId!,
+        req.user!.id,
+        object.id,
+        object.name,
+        {
+          name: field.name,
+          label: field.label,
+          required: field.required,
+          isSystemField: field.isSystemField,
+          editable: field.editable,
+        },
       );
-      if (!fieldExists) {
-        if (sections.length === 0) {
-          sections.push({ name: 'More Information', fields: [fieldName] });
-        } else {
-          const lastSection = sections[sections.length - 1];
-          if (!lastSection.fields || !Array.isArray(lastSection.fields)) {
-            lastSection.fields = [];
-          }
-          lastSection.fields.push(fieldName);
-        }
-        await prisma.pageLayout.update({
-          where: { id: defaultLayout.id },
-          data: { sections: JSON.stringify(sections) },
-        });
-      }
     }
 
     await prisma.auditLog.create({
@@ -301,6 +359,79 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
       return res.status(404).json({ success: false, error: 'Field not found' });
     }
 
+    if (object.objectType === 'standard' && isSiteVisitStatusPicklist(object.name, existingField)) {
+      if (Object.keys(req.body).some((key) => !['picklistValues', 'expectedPicklistValues', 'settings', 'expectedSettings'].includes(key))) {
+        return res.status(400).json({ success: false, error: 'Unsupported Site Visit status settings.' });
+      }
+      const choices = parseStatusChoices(req.body.picklistValues, false);
+      const expected = parseStatusChoices(req.body.expectedPicklistValues, true);
+      if (!choices || !expected) {
+        return res.status(400).json({ success: false, error: 'Provide unique labels for all five existing status values.' });
+      }
+      const settings = req.body.settings;
+      const expectedSettings = req.body.expectedSettings;
+      const validSettings = (value: unknown) => {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+        const record = value as Record<string, unknown>;
+        return (Object.keys(record).length === 3 || Object.keys(record).length === 4)
+          && Object.keys(record).every((key) => ['label', 'description', 'helpText', 'visible'].includes(key))
+          && typeof record.label === 'string' && Boolean(record.label.trim()) && record.label.length <= 255
+          && (record.description === null || typeof record.description === 'string')
+          && (record.helpText === null || typeof record.helpText === 'string')
+          && (record.visible === undefined || typeof record.visible === 'boolean');
+      };
+      if ((settings !== undefined || expectedSettings !== undefined)
+        && (!validSettings(settings) || !validSettings(expectedSettings)
+          || ('visible' in settings) !== ('visible' in expectedSettings))) {
+        return res.status(400).json({ success: false, error: 'Enter valid status field settings.' });
+      }
+      try {
+        await prisma.$transaction(async (transaction) => {
+          const current = await transaction.picklistValue.findMany({
+            where: { tenantId: req.tenantId!, fieldId: existingField.id },
+            orderBy: { displayOrder: 'asc' },
+          });
+          if (current.length !== SITE_VISIT_STATUS_VALUES.length || current.some((option) => {
+            const original = expected.find((entry) => entry.value === option.value);
+            return !original || !option.isActive || original.label !== option.label || original.displayOrder !== option.displayOrder;
+          })) throw new SiteVisitStatusChoicesConflict();
+          for (const [displayOrder, option] of choices.entries()) {
+            const previous = current.find((entry) => entry.value === option.value);
+            if (!previous) throw new SiteVisitStatusChoicesConflict();
+            const updated = await transaction.picklistValue.updateMany({
+              where: { id: previous.id, tenantId: req.tenantId!, fieldId: existingField.id,
+                label: previous.label, displayOrder: previous.displayOrder, isActive: true, isDefault: previous.isDefault },
+              data: { label: option.label, displayOrder },
+            });
+            if (updated.count !== 1) throw new SiteVisitStatusChoicesConflict();
+          }
+          if (settings !== undefined) {
+            const updated = await transaction.fieldDefinition.updateMany({
+              where: { id: existingField.id, tenantId: req.tenantId!, objectId: object.id, ...expectedSettings },
+              data: { label: settings.label.trim(), description: settings.description, helpText: settings.helpText,
+                ...(settings.visible !== undefined ? { visible: settings.visible } : {}), updatedBy: req.user!.id },
+            });
+            if (updated.count !== 1) throw new SiteVisitStatusChoicesConflict();
+          } else {
+            await transaction.fieldDefinition.update({ where: { id: existingField.id }, data: { updatedBy: req.user!.id } });
+          }
+          await transaction.auditLog.create({ data: {
+            tenantId: req.tenantId!, userId: req.user!.id, action: 'FIELD_UPDATED',
+            objectType: 'FieldDefinition', objectId: existingField.id,
+            oldValues: { picklistValues: current.map(({ value, label, displayOrder }) => ({ value, label, displayOrder })), ...(settings !== undefined ? { settings: expectedSettings } : {}) },
+            newValues: { picklistValues: choices.map(({ value, label }, displayOrder) => ({ value, label, displayOrder })), ...(settings !== undefined ? { settings: { ...settings, label: settings.label.trim() } } : {}) },
+          } });
+        });
+      } catch (error) {
+        if (error instanceof SiteVisitStatusChoicesConflict) {
+          return res.status(409).json({ success: false, error: 'Status settings or choices changed. Reload the page and try again.' });
+        }
+        throw error;
+      }
+      invalidateCache(req.tenantId!, object.name);
+      return res.json({ success: true });
+    }
+
     const configurableLeadInterest =
       object.name.toLowerCase() === 'lead' &&
       existingField.name === 'leadInterest' &&
@@ -330,6 +461,7 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
         label, description, helpText, required, defaultValue,
         searchable, sortable, filterable, visible, editable,
       } = req.body;
+
       if ((label !== undefined && (typeof label !== 'string' || !label.trim()))
         || (description !== undefined && description !== null && typeof description !== 'string')
         || (helpText !== undefined && helpText !== null && typeof helpText !== 'string')
@@ -461,6 +593,21 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
         });
       });
       if (!field) throw new Error('Failed to reload the updated field');
+      if (field.visible && field.isActive) {
+        await addFieldToAllLayouts(
+          req.tenantId!,
+          req.user!.id,
+          object.id,
+          object.name,
+          {
+            name: field.name,
+            label: field.label,
+            required: field.required,
+            isSystemField: field.isSystemField,
+            editable: field.editable,
+          },
+        );
+      }
       invalidateCache(req.tenantId!, object.name);
       return res.json({ success: true, data: field });
     }
@@ -483,6 +630,10 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
       minLength, maxLength, minValue, maxValue, precision, scale,
       picklistValues,
     } = req.body;
+
+    if (validationRules !== undefined && !validSiteVisitMapping(object.name, existingField.fieldType, validationRules)) {
+      return res.status(400).json({ success: false, error: 'Invalid Site Visit field source or incompatible field type' });
+    }
 
     let normalizedPicklistValues:
       | { label: string; value: string; isActive: boolean; isDefault: boolean; displayOrder: number }[]
@@ -600,6 +751,7 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
           required: existingField.required,
           lookupObject: existingField.lookupObject,
           lookupField: existingField.lookupField,
+          validationRules: existingField.validationRules,
         },
         newValues: {
           label: field.label,
@@ -607,6 +759,7 @@ router.put('/:objectName/:fieldId', requirePermission('PROFILE_PERMISSION_MANAGE
           required: field.required,
           lookupObject: field.lookupObject,
           lookupField: field.lookupField,
+          validationRules: field.validationRules,
         },
       },
     });

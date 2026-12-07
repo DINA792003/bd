@@ -6,7 +6,7 @@ import { useAuth } from "@/contexts/auth-context";
 
 import { useRouter } from "next/navigation";
 
-import { impersonationMeta, leadApi, userApi } from "@/lib/api";
+import { impersonationMeta, leadApi, objectDefinitionApi } from "@/lib/api";
 import { dialpadCallToast } from "@/lib/telephony-call";
 import { requestLeadCall } from "@/lib/telephony-client";
 import { maskTelephonyNumber, useTelephonyActive, useTelephonyNumberMasking, useTelephonyReasonCode } from "@/lib/telephony-client";
@@ -24,15 +24,11 @@ import { useListView } from "@/components/crm/list-view-control";
 import { subscribeToLeadListUpdates } from "@/lib/lead-list-events";
 import { ListPageHeader, listPageActionClassName } from "@/components/crm/list-page-header";
 
-const SOURCE_OPTIONS = [
-  { label: "Website", value: "WEBSITE" },
-  { label: "Referral", value: "REFERRAL" },
-  { label: "Cold Call", value: "COLD_CALL" },
-  { label: "Advertisement", value: "ADVERTISEMENT" },
-  { label: "Instagram", value: "INSTAGRAM" },
-  { label: "WhatsApp", value: "WHATSAPP" },
-  { label: "Walk-in", value: "WALK_IN" },
-];
+type LeadPicklistField = {
+  name: string;
+  fieldType: string;
+  picklistValues?: { label: string; value: string; isActive?: boolean }[];
+};
 
 function mapApiLeadToLead(apiLead: any, maskNumbers: boolean): Lead {
   const statusLower = (apiLead.status || "NEW").toLowerCase();
@@ -65,7 +61,7 @@ function mapApiLeadToLead(apiLead: any, maskNumbers: boolean): Lead {
 }
 
 export default function LeadsPage() {
-  const { leadStatuses, hasPermission, hasEffectivePermission, isAdmin, isSuperAdmin, user, tenant } = useAuth();
+  const { hasPermission, hasEffectivePermission, isAdmin, isSuperAdmin, user, tenant } = useAuth();
   const { toast } = useToast();
   const router = useRouter();
   const listViews = useListView("LEAD");
@@ -80,11 +76,15 @@ export default function LeadsPage() {
   const [search, setSearch] = React.useState("");
   const [debouncedSearch, setDebouncedSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
+  const [statusOptions, setStatusOptions] = React.useState<{ label: string; value: string }[]>([]);
   const [sourceFilter, setSourceFilter] = React.useState("");
+  const [sourceOptions, setSourceOptions] = React.useState<{ label: string; value: string }[]>([]);
+  const [filterOptionsError, setFilterOptionsError] = React.useState("");
   const [recordScope, setRecordScope] = React.useState<"mine" | "team" | "all">("team");
   const canViewAllLeads = Boolean(isAdmin || isSuperAdmin);
   const [ownerFilter, setOwnerFilter] = React.useState("");
   const [visibleOwners, setVisibleOwners] = React.useState<{ id: string; label: string }[]>([]);
+  const [ownerOptionsError, setOwnerOptionsError] = React.useState("");
   const [dateFrom, setDateFrom] = React.useState("");
   const [dateTo, setDateTo] = React.useState("");
   React.useEffect(() => {
@@ -95,21 +95,51 @@ export default function LeadsPage() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  const allowedStatuses = leadStatuses.filter((status) => status.enabled);
-
   React.useEffect(() => {
     setRecordScope(canViewAllLeads ? "all" : "team");
   }, [canViewAllLeads]);
 
   React.useEffect(() => {
     let active = true;
-    userApi.list({
-      ...(canViewAllLeads ? {} : { scope: "team" }),
-      isActive: true,
-      limit: 500,
-    })
+    setStatusOptions([]);
+    setSourceOptions([]);
+    setFilterOptionsError("");
+    setStatusFilter("");
+    setSourceFilter("");
+    objectDefinitionApi.fields("Lead")
       .then((response) => {
-        const users = Array.isArray(response.data.data) ? response.data.data : [];
+        if (!Array.isArray(response.data.data)) throw new Error("Unable to load Lead filter options.");
+        const fields: LeadPicklistField[] = response.data.data;
+        const status = fields.find((field) => field.name === "status" && field.fieldType === "picklist");
+        const source = fields.find((field) => field.name === "source" && field.fieldType === "picklist");
+        if (active) {
+          setStatusOptions((status?.picklistValues || [])
+            .filter((option) => option.isActive !== false)
+            .map((option) => ({ label: option.label, value: option.value })));
+          setSourceOptions((source?.picklistValues || [])
+            .filter((option) => option.isActive !== false)
+            .map((option) => ({ label: option.label, value: option.value })));
+          if (!status || !source) {
+            setFilterOptionsError(`Lead ${[!status && "Status", !source && "Source"].filter(Boolean).join(" and ")} field is unavailable for this account.`);
+          }
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) setFilterOptionsError(cause instanceof Error ? cause.message : "Unable to load Lead filter options.");
+      });
+    return () => { active = false; };
+  }, [tenant?.id, user?.id]);
+
+  React.useEffect(() => {
+    let active = true;
+    setVisibleOwners([]);
+    setOwnerOptionsError("");
+    setOwnerFilter("");
+    if (recordScope === "mine") return () => { active = false; };
+    leadApi.filterOwners(recordScope)
+      .then((response) => {
+        if (!Array.isArray(response.data.data)) throw new Error("Unable to load Lead owners.");
+        const users = response.data.data;
         if (active) {
           setVisibleOwners(users.map((item: any) => ({
             id: item.id,
@@ -117,11 +147,11 @@ export default function LeadsPage() {
           })));
         }
       })
-      .catch(() => {
-        if (active) setVisibleOwners([]);
+      .catch((cause: unknown) => {
+        if (active) setOwnerOptionsError(cause instanceof Error ? cause.message : "Unable to load Lead owners.");
       });
     return () => { active = false; };
-  }, [canViewAllLeads]);
+  }, [recordScope, tenant?.id, user?.id]);
 
   const canCreateLead = React.useMemo(() => hasPermission("Lead", "create"), [hasPermission]);
   const canDeleteLead = React.useMemo(() => hasPermission("Lead", "delete"), [hasPermission]);
@@ -236,6 +266,18 @@ export default function LeadsPage() {
           <span>{error}</span>
         </div>
       )}
+      {filterOptionsError && (
+        <div role="alert" className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{filterOptionsError}</span>
+        </div>
+      )}
+      {ownerOptionsError && (
+        <div role="alert" className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{ownerOptionsError}</span>
+        </div>
+      )}
 
       <CommonFilterPanel
         className="crm-filter-panel-inline"
@@ -290,7 +332,7 @@ export default function LeadsPage() {
           }}
           options={[
             { label: "All Statuses", value: "" },
-            ...allowedStatuses.map((status) => ({ label: status.label, value: status.statusId })),
+            ...statusOptions,
           ]}
         />
         <FilterSelect
@@ -303,7 +345,7 @@ export default function LeadsPage() {
           }}
           options={[
             { label: "All Sources", value: "" },
-            ...SOURCE_OPTIONS,
+            ...sourceOptions,
           ]}
         />
         <FilterDate

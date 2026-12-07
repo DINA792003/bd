@@ -10,6 +10,8 @@ import { leadRoutes } from '../routes/leads';
 const integrationEnabled = process.env.LEAD_DUPLICATE_INTEGRATION === '1';
 const createdPhones: Array<{ tenantId: string; phone: string }> = [];
 const createdAuditIds: string[] = [];
+const createdRRQueueIds: string[] = [];
+const createdImportJobIds: string[] = [];
 const servers: Array<import('http').Server> = [];
 
 afterAll(async () => {
@@ -20,21 +22,31 @@ afterAll(async () => {
   if (createdAuditIds.length) {
     await prisma.auditLog.deleteMany({ where: { id: { in: createdAuditIds } } });
   }
+  const phonesByTenant = new Map<string, Set<string>>();
   for (const item of createdPhones) {
+    const phones = phonesByTenant.get(item.tenantId) ?? new Set<string>();
+    phones.add(item.phone);
+    phonesByTenant.set(item.tenantId, phones);
+  }
+  for (const [tenantId, phones] of phonesByTenant) {
     const leads = await prisma.lead.findMany({
-      where: { tenantId: item.tenantId, phone: item.phone },
+      where: { tenantId, phone: { in: [...phones] } },
       select: { id: true },
     });
     const leadIds = leads.map((lead) => lead.id);
     if (!leadIds.length) continue;
-    await prisma.$transaction(async (tx) => {
-      await tx.auditLog.deleteMany({ where: { leadId: { in: leadIds } } });
-      await tx.enquiry.deleteMany({ where: { leadId: { in: leadIds } } });
-      await tx.lead.deleteMany({ where: { id: { in: leadIds } } });
-    });
+    await prisma.auditLog.deleteMany({ where: { leadId: { in: leadIds } } });
+    await prisma.enquiry.deleteMany({ where: { leadId: { in: leadIds } } });
+    await prisma.lead.deleteMany({ where: { id: { in: leadIds } } });
+  }
+  if (createdRRQueueIds.length) {
+    await prisma.rRQueue.deleteMany({ where: { id: { in: createdRRQueueIds } } });
+  }
+  if (createdImportJobIds.length) {
+    await prisma.leadImportJob.deleteMany({ where: { id: { in: createdImportJobIds } } });
   }
   await prisma.$disconnect();
-});
+}, 120000);
 
 describe.skipIf(!integrationEnabled)('live Lead duplicate integration', () => {
   async function getSalesUser() {
@@ -268,14 +280,183 @@ describe.skipIf(!integrationEnabled)('live Lead duplicate integration', () => {
     ]);
 
     expect(results.map((result) => result.action)).toEqual(['NEW_LEAD', 'EXISTING_ACTIVE']);
-    expect(results[1].leadId).toBe(anchor.leadId);
+    const linkedResult = results[1];
+    if (linkedResult.action === 'FAILED') throw new Error(linkedResult.error);
+    expect(linkedResult.leadId).toBe(anchor.leadId);
     expect(await prisma.lead.count({
       where: { tenantId: salesUser.tenantId, phone: { in: [`+91${anchorPhone}`, `+91${uniquePhone}`] } },
     })).toBe(2);
     expect(await prisma.enquiry.count({ where: { leadId: anchor.leadId } })).toBeGreaterThanOrEqual(2);
   }, 30000);
 
-  it('rolls back earlier import rows on ambiguity while persisting a review audit', async () => {
+  it('replays a committed batch row without creating a second lead', async () => {
+    const salesUser = await getSalesUser();
+    const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
+    const firstPhone = `7${suffix.slice(1)}`;
+    const retryPhone = `6${suffix.slice(1)}`;
+    const submissionId = `batch-idempotency-${suffix}`;
+    createdPhones.push(
+      { tenantId: salesUser.tenantId, phone: `+91${firstPhone}` },
+      { tenantId: salesUser.tenantId, phone: `+91${retryPhone}` },
+    );
+
+    const firstInput = createInput(salesUser, `${suffix}-first`, 'WEBSITE', firstPhone, `first-${suffix}@example.invalid`);
+    const first = await processLeadEnquiryBatch([{
+      ...firstInput,
+      enquiry: { ...firstInput.enquiry, originalSubmissionId: submissionId },
+    }]);
+    const retryInput = createInput(salesUser, `${suffix}-retry`, 'WEBSITE', retryPhone, `retry-${suffix}@example.invalid`);
+    const retry = await processLeadEnquiryBatch([{
+      ...retryInput,
+      enquiry: { ...retryInput.enquiry, originalSubmissionId: submissionId },
+    }]);
+
+    expect(first[0]?.action).toBe('NEW_LEAD');
+    if (first[0]?.action !== 'NEW_LEAD') throw new Error('Expected the first batch row to create a lead');
+    expect(retry[0]?.action).toBe('IDEMPOTENT_REPLAY');
+    if (retry[0]?.action !== 'IDEMPOTENT_REPLAY') throw new Error('Expected the retry to replay the prior enquiry');
+    expect(retry[0].leadId).toBe(first[0].leadId);
+    expect(await prisma.lead.count({
+      where: { tenantId: salesUser.tenantId, phone: { in: [`+91${firstPhone}`, `+91${retryPhone}`] } },
+    })).toBe(1);
+  }, 30000);
+
+  it('imports 503 rows in bounded transactions, rotates RR owners, and continues after bad rows', async () => {
+    const salesUser = await getSalesUser();
+    const project = await prisma.project.findFirst({
+      where: { tenantId: salesUser.tenantId, isActive: true },
+      select: { id: true },
+    });
+    expect(project).not.toBeNull();
+    if (!project) throw new Error('Integration test requires an active project');
+    const users = await prisma.user.findMany({
+      where: {
+        tenantId: salesUser.tenantId,
+        isActive: true,
+        profile: { name: { equals: 'Sales', mode: 'insensitive' } },
+      },
+      orderBy: { id: 'asc' },
+      take: 3,
+      select: { id: true },
+    });
+    expect(users).toHaveLength(3);
+    if (users.length !== 3) throw new Error('Integration test requires three active Sales users');
+
+    const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
+    const queue = await prisma.rRQueue.create({
+      data: {
+        tenantId: salesUser.tenantId,
+        name: `Import RR ${suffix}`,
+        projectId: project.id,
+        active: true,
+        leadSource: [],
+        createdById: salesUser.id,
+      },
+      select: { id: true },
+    });
+    createdRRQueueIds.push(queue.id);
+    await prisma.rRQueueMember.createMany({
+      data: users.map((user, index) => ({
+        tenantId: salesUser.tenantId,
+        name: `Import RR ${suffix} ${index}`,
+        rrQueueId: queue.id,
+        userId: user.id,
+        sequenceId: index + 1,
+        userType: 'Pre Sales',
+        activeMember: true,
+        isAvailable: true,
+        isWorking: true,
+        weekOff: false,
+        currentLeadCount: 0,
+        maxLeadCapacity: -1,
+        lastAssignedTimeUser: null,
+        createdAt: new Date(Date.UTC(2020, 0, index + 1)),
+      })),
+    });
+    const job = await prisma.leadImportJob.create({
+      data: { tenantId: salesUser.tenantId, createdById: salesUser.id, totalRows: 503 },
+      select: { id: true },
+    });
+    createdImportJobIds.push(job.id);
+    const invalidIndexes = new Set([17, 250, 502]);
+    const inputs = Array.from({ length: 503 }, (_, index) => {
+      const phone = `8${String(100_000_000 + index)}`;
+      createdPhones.push({ tenantId: salesUser.tenantId, phone: `+91${phone}` });
+      const base = createInput(
+        salesUser,
+        `bulk-${suffix}-${index}`,
+        'WEBSITE',
+        phone,
+        `bulk-${suffix}-${index}@example.invalid`,
+        project.id,
+      );
+      const lead = { ...base.lead };
+      if (invalidIndexes.has(index)) lead.phone = '';
+      return {
+        ...base,
+        lead,
+        importAssignment: {
+          status: 'NEW',
+          fallbackOwnerId: salesUser.id,
+          importJobId: job.id,
+          userType: 'Pre Sales' as const,
+          profileNames: ['Sales'],
+        },
+      };
+    });
+
+    const batchDurations: number[] = [];
+    const results: Awaited<ReturnType<typeof processLeadEnquiryBatch>> = [];
+    for (let start = 0; start < inputs.length; start += 100) {
+      const batchStartedAt = Date.now();
+      const batchResults = await processLeadEnquiryBatch(inputs.slice(start, start + 100), { rejectDuplicates: true });
+      batchDurations.push(Date.now() - batchStartedAt);
+      results.push(...batchResults);
+    }
+
+    expect(results).toHaveLength(503);
+    expect(results.flatMap((result, index) => result.action === 'FAILED' ? [index] : []))
+      .toEqual([17, 250, 502]);
+    const assignedOwnerIds = results.flatMap((result) =>
+      result.action === 'FAILED' ? [] : [result.lead?.ownerId],
+    );
+    expect(assignedOwnerIds).toHaveLength(500);
+    expect(assignedOwnerIds.every((userId) => users.some((user) => user.id === userId))).toBe(true);
+    const ownerCounts = users.map((user) => assignedOwnerIds.filter((userId) => userId === user.id).length).sort();
+    expect(ownerCounts).toEqual([166, 167, 167]);
+    expect(Math.max(...batchDurations)).toBeLessThan(30_000);
+    expect(Math.max(...batchDurations)).toBeLessThan(120_000);
+  }, 180000);
+
+  it('reserves distinct lead-number ranges for concurrent import batches', async () => {
+    const salesUser = await getSalesUser();
+    const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-9);
+    const makeBatch = (prefix: string) => Array.from({ length: 3 }, (_, index) => {
+      const phone = `${prefix}${String(Number(suffix) + index).slice(-9)}`;
+      createdPhones.push({ tenantId: salesUser.tenantId, phone: `+91${phone}` });
+      return createInput(
+        salesUser,
+        `concurrent-${prefix}-${suffix}-${index}`,
+        'WEBSITE',
+        phone,
+        `concurrent-${prefix}-${suffix}-${index}@example.invalid`,
+      );
+    });
+
+    const [firstBatch, secondBatch] = await Promise.all([
+      processLeadEnquiryBatch(makeBatch('7')),
+      processLeadEnquiryBatch(makeBatch('8')),
+    ]);
+    const leadNumbers = [...firstBatch, ...secondBatch].flatMap((result) =>
+      result.action === 'FAILED' ? [] : [result.lead?.leadNumber],
+    );
+
+    expect(leadNumbers).toHaveLength(6);
+    expect(leadNumbers.every((leadNumber) => typeof leadNumber === 'string')).toBe(true);
+    expect(new Set(leadNumbers).size).toBe(6);
+  }, 30000);
+
+  it('commits valid rows and records an audit when another row has an ambiguous duplicate', async () => {
     const salesUser = await getSalesUser();
     const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
     const firstPhone = `+919${suffix.slice(1)}`;
@@ -283,7 +464,6 @@ describe.skipIf(!integrationEnabled)('live Lead duplicate integration', () => {
     const uniquePhone = `+917${suffix.slice(1)}`;
     const sharedEmail = `ambiguous-${suffix}@example.invalid`;
     const uniqueEmail = `unique-${suffix}@example.invalid`;
-    const startedAt = new Date();
     createdPhones.push(
       { tenantId: salesUser.tenantId, phone: firstPhone },
       { tenantId: salesUser.tenantId, phone: secondPhone },
@@ -314,22 +494,25 @@ describe.skipIf(!integrationEnabled)('live Lead duplicate integration', () => {
       select: { id: true },
     });
 
-    await expect(processLeadEnquiryBatch([
+    const results = await processLeadEnquiryBatch([
       createInput(salesUser, `${suffix}-new`, 'WEBSITE', `7${suffix.slice(1)}`, uniqueEmail),
       createInput(salesUser, `${suffix}-ambiguous`, 'REFERRAL', `6${suffix.slice(1)}`, sharedEmail),
-    ])).rejects.toMatchObject({ message: 'DUPLICATE_CONFLICT', rowIndex: 1 });
+    ]);
 
+    expect(results.map((result) => result.action)).toEqual(['NEW_LEAD', 'DUPLICATE_CONFLICT']);
+    expect(results[1]).toMatchObject({ duplicateFields: ['email'] });
     expect(await prisma.lead.count({
       where: { tenantId: salesUser.tenantId, phone: uniquePhone },
-    })).toBe(0);
+    })).toBe(1);
     const logs = await prisma.auditLog.findMany({
       where: {
         tenantId: salesUser.tenantId,
         action: 'DUPLICATE_MATCH_AMBIGUOUS',
         objectType: 'LeadDuplicate',
-        createdAt: { gte: startedAt },
       },
       select: { id: true, newValues: true },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
     });
     const audit = logs.find((log) => {
       const values = log.newValues;
@@ -341,6 +524,40 @@ describe.skipIf(!integrationEnabled)('live Lead duplicate integration', () => {
     });
     expect(audit).toBeDefined();
     if (audit) createdAuditIds.push(audit.id);
+  }, 30000);
+
+  it('keeps valid rows when an import row conflicts with an existing lead', async () => {
+    const salesUser = await getSalesUser();
+    const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
+    const existingPhone = `+919${suffix.slice(1)}`;
+    const newPhone = `+918${suffix.slice(1)}`;
+    const existingEmail = `duplicate-${suffix}@example.invalid`;
+    createdPhones.push(
+      { tenantId: salesUser.tenantId, phone: existingPhone },
+      { tenantId: salesUser.tenantId, phone: newPhone },
+    );
+    await prisma.lead.create({
+      data: {
+        tenantId: salesUser.tenantId,
+        creatorId: salesUser.id,
+        lastName: `Existing-${suffix}`,
+        company: `Existing-${suffix}`,
+        phone: existingPhone,
+        countryCode: '+91',
+        email: existingEmail,
+      },
+    });
+
+    const results = await processLeadEnquiryBatch([
+      createInput(salesUser, `${suffix}-new`, 'WEBSITE', newPhone, `new-${suffix}@example.invalid`),
+      createInput(salesUser, `${suffix}-duplicate`, 'REFERRAL', existingPhone, existingEmail),
+    ], { rejectDuplicates: true });
+
+    expect(results.map((result) => result.action)).toEqual(['NEW_LEAD', 'DUPLICATE_CONFLICT']);
+    expect(results[1]).toMatchObject({ duplicateFields: ['phone', 'email'] });
+    expect(await prisma.lead.count({
+      where: { tenantId: salesUser.tenantId, phone: newPhone },
+    })).toBe(1);
   }, 30000);
 
   it('enforces Lead-create permissions and record visibility for duplicate previews', async () => {

@@ -5,7 +5,7 @@ import { auditLog } from '../middleware/audit';
 import { requestIp } from './apiKeys';
 import { notifyTenantPresence } from './presenceEvents';
 
-export const DEFAULT_IDLE_TIMEOUT_SECONDS = 120;
+export const DEFAULT_IDLE_TIMEOUT_SECONDS = 30 * 60;
 export const DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30;
 export const SESSION_RETENTION_DAYS = 90;
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -120,30 +120,19 @@ export function reducePresence(
 }
 
 const heartbeatHits = new Map<string, number>();
-const sessionAcceptance = new Map<string, { ok: boolean; at: number }>();
-export const SESSION_ACCEPTANCE_TTL_MS = 5_000;
 
 export function resetPresenceGuards() {
   heartbeatHits.clear();
-  sessionAcceptance.clear();
 }
 
-export function forgetSessionAcceptance(sessionTokenHash: string) {
-  sessionAcceptance.delete(sessionTokenHash);
-}
-
-export async function sessionIsAccepted(secret: string | undefined, now = Date.now()) {
-  if (!secret) return true;
+export async function sessionIsAccepted(secret: string | undefined) {
+  if (!secret) return false;
   const hash = hashSessionSecret(secret);
-  const cached = sessionAcceptance.get(hash);
-  if (cached && now - cached.at < SESSION_ACCEPTANCE_TTL_MS) return cached.ok;
   const row = await prisma.userSession.findUnique({
     where: { sessionTokenHash: hash },
     select: { endedAt: true, endReason: true },
   });
-  const ok = !row?.endedAt || row.endReason === 'IDLE_TIMEOUT';
-  sessionAcceptance.set(hash, { ok, at: now });
-  return ok;
+  return Boolean(row && (!row.endedAt || row.endReason === 'IDLE_TIMEOUT'));
 }
 
 export async function liveOnlineUserIds(tenantId: string, now = new Date()) {
@@ -205,8 +194,11 @@ export async function savePresenceSettings(tenantId: string, userId: string, inp
 export async function recomputeLoggedIn(userId: string, tenantId: string, now = new Date()) {
   const idleMs = await idleTimeoutMs(tenantId);
   const cutoff = new Date(now.getTime() - idleMs);
+  try {
   await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+    // Online status must never wait long behind other work (e.g. lead imports).
+    await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+    await tx.$executeRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR NO KEY UPDATE`;
     const active = await tx.userSession.count({
       where: { userId, endedAt: null, isImpersonation: false, lastSeenAt: { gte: cutoff } },
     });
@@ -220,6 +212,11 @@ export async function recomputeLoggedIn(userId: string, tenantId: string, now = 
       },
     });
   });
+  } catch (error) {
+    // Lock busy: skip this update; the next heartbeat or the idle sweep sets the status.
+    if (/55P03|lock timeout/i.test(String((error as { message?: string })?.message ?? ''))) return;
+    throw error;
+  }
 }
 
 export async function openUserSession(input: {
@@ -228,6 +225,8 @@ export async function openUserSession(input: {
   sessionSecret: string;
   refreshTokenSecret?: string;
   refreshTokenExpiresAt?: Date;
+  impersonationId?: string;
+  impersonatedById?: string;
   req: Request;
   isImpersonation: boolean;
 }) {
@@ -243,6 +242,8 @@ export async function openUserSession(input: {
         refreshTokenExpiresAt: input.refreshTokenSecret
           ? input.refreshTokenExpiresAt || new Date(now.getTime() + REFRESH_TOKEN_TTL_MS)
           : null,
+        impersonationId: input.impersonationId || null,
+        impersonatedById: input.impersonatedById || null,
         browser: client.browser,
         os: client.os,
         deviceType: client.deviceType,
@@ -326,7 +327,6 @@ export async function endSessionBySecret(secret: string, reason: SessionEndReaso
     where: { id: row.id },
     data: { endedAt: new Date(), endReason: reason },
   });
-  forgetSessionAcceptance(hashSessionSecret(secret));
   if (!row.isImpersonation) {
     await recomputeLoggedIn(row.userId, row.tenantId);
     await notifyTenantPresence(row.tenantId, row.userId);
@@ -344,7 +344,6 @@ export async function endSessionById(sessionId: string, tenantId: string, reason
     where: { id: row.id },
     data: { endedAt: new Date(), endReason: reason },
   });
-  forgetSessionAcceptance(row.sessionTokenHash);
   if (!row.isImpersonation) {
     await recomputeLoggedIn(row.userId, row.tenantId);
     await notifyTenantPresence(row.tenantId, row.userId);
@@ -353,15 +352,10 @@ export async function endSessionById(sessionId: string, tenantId: string, reason
 }
 
 export async function endAllUserSessions(userId: string, tenantId: string, reason: SessionEndReason) {
-  const open = await prisma.userSession.findMany({
-    where: { userId, tenantId, endedAt: null },
-    select: { sessionTokenHash: true },
-  });
   await prisma.userSession.updateMany({
     where: { userId, tenantId, endedAt: null },
     data: { endedAt: new Date(), endReason: reason },
   });
-  for (const row of open) forgetSessionAcceptance(row.sessionTokenHash);
   await recomputeLoggedIn(userId, tenantId);
   await notifyTenantPresence(tenantId, userId);
 }

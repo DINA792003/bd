@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { reportStatusCell } from "@/components/crm/site-visit-status-badge";
+import { formatReportDate } from "@/lib/report-date-format";
 import {
   activityApi,
   analyticsApi,
@@ -610,7 +611,7 @@ function ReportResultsWidget({ reportId }: { reportId: string }) {
         <div className="min-w-0 overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead><tr className="border-b text-slate-800">{result.columns.map((column) => <th key={column} className="px-3 py-2 font-semibold">{column}</th>)}</tr></thead>
-            <tbody>{filteredRows.map((row, index) => <tr key={index} className="border-b">{result.columns.map((column) => <td key={column} className="whitespace-nowrap px-3 py-2">{reportStatusCell(objectName, column, row[column], "")}</td>)}</tr>)}</tbody>
+            <tbody>{filteredRows.map((row, index) => <tr key={index} className="border-b">{result.columns.map((column) => <td key={column} className="whitespace-nowrap px-3 py-2">{formatReportDate(row[column], result.columnTypes?.[column]) ?? reportStatusCell(objectName, column, row[column], "")}</td>)}</tr>)}</tbody>
           </table>
         </div>
       </div>

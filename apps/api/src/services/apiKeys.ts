@@ -356,6 +356,9 @@ export function publicApiKey(record: {
   graceUntil?: Date | null;
   revokedAt: Date | null;
   createdAt: Date;
+  encryptedKey: string | null;
+  keyIv: string | null;
+  keyTag: string | null;
   needsRegenerate?: boolean;
   revealedToCompanyAdminAt?: Date | null;
 }) {
@@ -366,7 +369,8 @@ export function publicApiKey(record: {
     scopes: record.scopes,
     customHeaderName: record.customHeaderName || null,
     acceptOnlyCustomHeader: Boolean(record.acceptOnlyCustomHeader),
-    status: record.revokedAt || record.status === 'revoked' ? 'revoked' : 'active',
+    status: record.revokedAt || record.status === 'revoked' ? 'revoked'
+      : record.status === 'pending_reveal' ? 'pending_reveal' : 'active',
     rateLimitPerMinute: record.rateLimitPerMinute,
     ipAllowlist: record.ipAllowlist,
     lastUsedAt: record.lastUsedAt,
@@ -374,7 +378,7 @@ export function publicApiKey(record: {
     graceUntil: record.graceUntil || null,
     revokedAt: record.revokedAt,
     createdAt: record.createdAt,
-    needsRegenerate: Boolean(record.needsRegenerate),
+    needsRegenerate: Boolean(record.needsRegenerate || !record.encryptedKey || !record.keyIv || !record.keyTag),
     revealedToCompanyAdminAt: record.revealedToCompanyAdminAt || null,
   };
 }

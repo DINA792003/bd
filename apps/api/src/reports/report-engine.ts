@@ -1,4 +1,5 @@
 import { prisma } from "@dct-crm/db";
+import { Prisma } from "@prisma/client";
 import { getTenantTimezone } from "../services/tenantTimezone";
 import { DEFAULT_CRM_TIMEZONE, crmDateToUtcStart } from "@dct-crm/shared";
 import { REPORT_OBJECTS, ReportField, reportObjectFromPrismaModel } from "./report-metadata";
@@ -8,6 +9,8 @@ import {
   type ReportShowMe,
 } from "../services/recordAccess";
 import { getRoleHierarchyUserIds } from "../services/metadata";
+import { getApprovalDataSource, getApprovalObjectAccess } from "../services/approvalObjectAccess";
+import { getAllApprovalObjectRecords } from "../services/approvalObjectRecords";
 
 export type AggregateFunction =
   | "count"
@@ -42,6 +45,10 @@ type ReportFilterOperator =
 
 const MAX_FILTER_DEPTH = 5;
 const MAX_FILTER_CONDITIONS = 30;
+// Rows fetched from the database per round trip when running a report.
+const REPORT_FETCH_CHUNK = 10000;
+// Detail rows kept per row group, so every group shows records when expanded (env REPORT_GROUP_DETAIL_ROWS).
+const REPORT_GROUP_DETAIL_ROWS = Number(process.env.REPORT_GROUP_DETAIL_ROWS) > 0 ? Math.floor(Number(process.env.REPORT_GROUP_DETAIL_ROWS)) : 50;
 const dateGroupBuckets = new Set(["day", "week", "month", "quarter", "year"]);
 const virtualReportColumns = new Set(["count"]);
 
@@ -253,6 +260,13 @@ export interface RunReportInput {
   sortOrder?: "asc" | "desc";
   sortRules?: { field: string; order: "asc" | "desc" }[];
   limit?: number;
+  /** Builder preview: read only `limit` records (newest first) instead of every matching record. */
+  preview?: boolean;
+  /**
+   * Export mode: instead of building results, every matching record is passed to this callback in chunks
+   * (report columns plus grouping fields), in the report's sort order where the database can sort it.
+   */
+  streamRows?: (rows: Record<string, unknown>[], columns: string[]) => Promise<void>;
   aggregates?: ReportAggregate[];
 }
 
@@ -365,7 +379,6 @@ function dateRange(
 
   switch (operator) {
     case "today":
-      end.setUTCDate(end.getUTCDate() + 1);
       break;
 
     case "yesterday":
@@ -681,8 +694,35 @@ function buildNestedObject(path: string, value: unknown) {
   return result;
 }
 
+/**
+ * Whether a report field path (e.g. "owner.firstName") ends in a NOT NULL database column.
+ * Prisma rejects null checks on required columns, so blank filters must not use them there.
+ */
+function isRequiredFieldPath(model: string | undefined, path: string): boolean {
+  if (!model) return false;
+  const models = Prisma.dmmf.datamodel.models;
+  let current = models.find((candidate) => candidate.name.charAt(0).toLowerCase() + candidate.name.slice(1) === model);
+  const parts = path.split(".");
+  for (let index = 0; index < parts.length; index += 1) {
+    const field = current?.fields.find((candidate) => candidate.name === parts[index]);
+    if (!field) return false;
+    if (index === parts.length - 1) return field.kind !== "object" && field.isRequired;
+    if (field.kind !== "object") return false;
+    current = models.find((candidate) => candidate.name === field.type);
+  }
+  return false;
+}
+
+/** Whether a report field is a plain column of the report's own table (so the database can sort by it). */
+function isPlainColumn(model: string | undefined, field: ReportField | undefined): boolean {
+  if (!model || !field || field.combine?.length || field.path.includes(".")) return false;
+  const current = Prisma.dmmf.datamodel.models.find((candidate) => candidate.name.charAt(0).toLowerCase() + candidate.name.slice(1) === model);
+  const column = current?.fields.find((candidate) => candidate.name === field.path);
+  return Boolean(column && column.kind !== "object");
+}
+
 function buildWhere(
-  objectConfig: { fields: Record<string, ReportField> },
+  objectConfig: { fields: Record<string, ReportField>; model?: string },
   tenantId: string,
   filters: ReportFilter[],
   filterLogic: "AND" | "OR" = "AND",
@@ -750,9 +790,16 @@ function buildWhere(
       return { customFields: jsonFilter };
     }
     const isStringLike = field.type === "string" || field.type === "enum";
-    const isRequiredIdentifier = field.path === "id";
+    const isRequiredColumn = isRequiredFieldPath(objectConfig.model, field.path);
+    const isRequiredIdentifier = field.path === "id" || (isStringLike && isRequiredColumn);
     const isBlankValue = isStringLike && (filter.operator === "isBlank" || (filter.operator === "equals" && filter.value === ""));
     const isNotBlankValue = isStringLike && (filter.operator === "isNotBlank" || (filter.operator === "notEquals" && filter.value === ""));
+    if (!isStringLike && (filter.operator === "isBlank" || filter.operator === "isNotBlank")) {
+      const blank = filter.operator === "isBlank";
+      // A required column is never null: "blank" matches no record, "not blank" matches every record.
+      if (isRequiredColumn) return blank ? { id: { in: [] } } : {};
+      return buildNestedObject(field.path, blank ? { equals: null } : { not: null });
+    }
     if (isRequiredIdentifier && isBlankValue) return buildNestedObject(field.path, { equals: "" });
     if (isRequiredIdentifier && isNotBlankValue) return buildNestedObject(field.path, { not: "" });
     if (isBlankValue) {
@@ -771,7 +818,14 @@ function buildWhere(
         ],
       };
     }
-    return buildNestedObject(field.path, createCondition(field, filter.operator, filter.value, timeZone));
+    const condition = createCondition(field, filter.operator, filter.value, timeZone);
+    if (isRequiredColumn && condition !== null && typeof condition === "object" && !Array.isArray(condition)) {
+      const keys = Object.keys(condition);
+      // A required column is never null: "not blank" matches every record, "blank" matches none.
+      if (keys.length === 1 && keys[0] === "not" && (condition as Record<string, unknown>).not === null) return {};
+      if (keys.length === 1 && keys[0] === "equals" && (condition as Record<string, unknown>).equals === null) return { id: { in: [] } };
+    }
+    return buildNestedObject(field.path, condition);
   };
 
   const buildTreeWhere = (node: FilterTree): Record<string, unknown> => {
@@ -874,6 +928,7 @@ function matchesFilter(
   field: ReportField,
   operator: string,
   value: unknown,
+  timeZone = DEFAULT_CRM_TIMEZONE,
 ) {
   const actual = readFieldValue(record, field);
 
@@ -883,7 +938,7 @@ function matchesFilter(
     }
 
     const timestamp = new Date(String(actual)).getTime();
-    const range = dateRange(operator);
+    const range = dateRange(operator, new Date(), timeZone);
 
     return (
       timestamp >= range.gte.getTime() &&
@@ -897,18 +952,27 @@ function matchesFilter(
     }
 
     const timestamp = new Date(String(actual)).getTime();
-    const range = value && typeof value === "object" ? value as Record<string, unknown> : null;
-    const start = parseDateValue(range?.start);
-    const end = parseDateValue(range?.end);
-
-    if (!start || !end) {
-      throw new ReportInputError("Custom date range requires valid start and end values");
+    const range = createCondition(field, operator, value, timeZone);
+    if (!range || typeof range !== "object" || !("gte" in range) || !("lt" in range)
+      || !(range.gte instanceof Date) || !(range.lt instanceof Date)) {
+      throw new ReportInputError("Invalid custom date range");
     }
-
-    return timestamp >= start.getTime() && timestamp <= end.getTime();
+    return timestamp >= range.gte.getTime() && timestamp < range.lt.getTime();
   }
 
-  const expected = convertValue(value, field);
+  const expected = convertValue(value, field, timeZone);
+  if (field.type === "date" && actual != null && expected instanceof Date) {
+    const timestamp = new Date(String(actual)).getTime();
+    const target = expected.getTime();
+    switch (operator) {
+      case "equals": return timestamp === target;
+      case "notEquals": return timestamp !== target;
+      case "gt": return timestamp > target;
+      case "gte": return timestamp >= target;
+      case "lt": return timestamp < target;
+      case "lte": return timestamp <= target;
+    }
+  }
 
   switch (operator) {
     case "equals":
@@ -970,15 +1034,15 @@ function matchesFilter(
   }
 }
 
-function matchesFilterTree(record: unknown, tree: FilterTree, filters: ReportFilter[], objectConfig: { fields: Record<string, ReportField> }): boolean {
+function matchesFilterTree(record: unknown, tree: FilterTree, filters: ReportFilter[], objectConfig: { fields: Record<string, ReportField> }, timeZone: string): boolean {
   if ("filterIndex" in tree) {
     const filter = filters[tree.filterIndex];
     if (!filter) return false;
     const field = objectConfig.fields[filter.field];
     if (!field) throw new ReportInputError(`Unknown report field: ${filter.field}`);
-    return matchesFilter(record, field, filter.operator, filter.value);
+    return matchesFilter(record, field, filter.operator, filter.value, timeZone);
   }
-  const matches = tree.conditions.map((condition) => matchesFilterTree(record, condition, filters, objectConfig));
+  const matches = tree.conditions.map((condition) => matchesFilterTree(record, condition, filters, objectConfig, timeZone));
   return tree.type === "OR" ? matches.some(Boolean) : matches.every(Boolean);
 }
 
@@ -1321,6 +1385,7 @@ export async function runReport(input: RunReportInput) {
     ? { ...configuredObject[1], fields: { ...configuredObject[1].fields } }
     : undefined;
   let dynamicRecords: any[] | null = null;
+  let linkedApproval = false;
 
   if (!objectConfig) {
     const storedObject = reportObjectFromPrismaModel(input.objectName);
@@ -1355,16 +1420,31 @@ export async function runReport(input: RunReportInput) {
         `Unsupported report object: ${input.objectName}`,
       );
     }
+    const source = getApprovalDataSource(definition.approvalDataSource);
+    linkedApproval = Boolean(source);
+    const approvalAccess = source
+      ? await getApprovalObjectAccess(input.user, input.tenantId, definition, source)
+      : null;
+    if (source && !approvalAccess) {
+      throw Object.assign(new Error("Insufficient permission to access approval records"), { status: 403 });
+    }
+    if (source && input.crossFilter) {
+      throw new ReportInputError("Cross filters are not supported for linked approval objects");
+    }
+    const systemPaths: Record<string, string> = {
+      record_number: "recordNumber", owner: "ownerId", created_by: "createdBy",
+      created_at: "createdAt", updated_at: "updatedAt", is_active: "isActive",
+    };
 
     const dynamicConfig: DynamicObjectConfig = {
       label: definition.pluralLabel || definition.label,
       model: "customRecord",
       fields: Object.fromEntries(
-        definition.fields.map((field) => [
+        definition.fields.filter((field) => !approvalAccess?.hiddenFields.has(field.name)).map((field) => [
           field.name,
           {
             label: field.label,
-            path: field.name,
+            path: source ? systemPaths[field.name] || field.name : field.name,
             type:
               ["number", "currency", "decimal"].includes(field.fieldType)
                 ? "number"
@@ -1377,7 +1457,9 @@ export async function runReport(input: RunReportInput) {
         ]),
       ),
     };
-    dynamicConfig.fields.ownerId = { label: "Owner", path: "ownerId", type: "string" };
+    if (!approvalAccess?.hiddenFields.has("owner") && !approvalAccess?.hiddenFields.has("ownerId")) {
+      dynamicConfig.fields.ownerId = { label: "Owner", path: "ownerId", type: "string" };
+    }
 
     objectConfig = dynamicConfig;
 
@@ -1388,14 +1470,16 @@ export async function runReport(input: RunReportInput) {
       input.showMe === "team" ? await getRoleHierarchyUserIds(input.user.tenantId, input.user.id) : undefined,
       true,
     );
-    const customRecords = await prisma.customRecord.findMany({
-      where: {
-        tenantId: input.tenantId,
-        objectId: definition.id,
-        isActive: true,
-        ...(dynamicScope ? dynamicScope : {}),
-      },
-    });
+    const customRecords = source && approvalAccess
+      ? await getAllApprovalObjectRecords(input.tenantId, source, approvalAccess.ownerIds)
+      : await prisma.customRecord.findMany({
+          where: {
+            tenantId: input.tenantId,
+            objectId: definition.id,
+            isActive: true,
+            ...(dynamicScope ? dynamicScope : {}),
+          },
+        });
 
     dynamicRecords = customRecords.map((record) => ({
       ...(record.data as Record<string, unknown>),
@@ -1404,6 +1488,7 @@ export async function runReport(input: RunReportInput) {
       recordNumber: record.recordNumber,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
+      ...("createdBy" in record ? { createdBy: record.createdBy, isActive: record.isActive } : {}),
     }));
   } else {
     const definition = await prisma.objectDefinition.findFirst({
@@ -1511,12 +1596,15 @@ export async function runReport(input: RunReportInput) {
     input.objectName,
     input.showMe,
     teamUserIds,
-    Boolean(objectConfig.fields.ownerId),
+    Boolean(objectConfig.fields.ownerId) || linkedApproval,
   );
 
-  const fetchedRecords = dynamicRecords ||
-    await delegate.findMany({
-      where: applyCrossFilter(
+  // Records are processed in chunks so a report over lakhs of rows never holds them all in memory.
+  // Totals, groups, summaries and pivots are exact over ALL matching records; only the top `limit`
+  // detail rows (by the report's sort) are kept.
+  const reportWhere = dynamicRecords
+    ? undefined
+    : applyCrossFilter(
         buildWhere(
           objectConfig,
           input.tenantId,
@@ -1531,59 +1619,7 @@ export async function runReport(input: RunReportInput) {
         ),
         input.objectName,
         input.crossFilter,
-      ),
-      select,
-    });
-
-  const workingRecords = dynamicRecords
-    ? fetchedRecords.filter((record: any) => {
-        if (
-          input.showMe === "team" &&
-          objectConfig.fields.ownerId &&
-          !teamUserIds?.includes(String(record.ownerId))
-        ) {
-          return false;
-        }
-        const ownerRule = recordAccessWhere?.ownerId;
-        const allowedOwnerIds = typeof ownerRule === "string"
-          ? [ownerRule]
-          : ownerRule && typeof ownerRule === "object" && "in" in ownerRule && Array.isArray(ownerRule.in)
-            ? ownerRule.in
-            : null;
-        if (
-          allowedOwnerIds &&
-          !allowedOwnerIds.includes(String(record.ownerId))
-        ) {
-          return false;
-        }
-        const filters = input.filters || [];
-
-        if (filters.length === 0) {
-          return true;
-        }
-
-        if (input.filterTree) return matchesFilterTree(record, input.filterTree, filters, objectConfig);
-
-        const matches = filters.map((filter) => {
-          const field = objectConfig.fields[filter.field];
-
-          if (!field) {
-            throw new ReportInputError(`Unknown report field: ${filter.field}`);
-          }
-
-          return matchesFilter(
-            record,
-            field,
-            filter.operator,
-            filter.value,
-          );
-        });
-
-        return input.filterLogic === "OR"
-          ? matches.some(Boolean)
-          : matches.every(Boolean);
-      })
-    : fetchedRecords;
+      );
 
   const sortRules = input.sortRules?.length
     ? input.sortRules
@@ -1591,40 +1627,267 @@ export async function runReport(input: RunReportInput) {
   for (const rule of sortRules) {
     if (!objectConfig.fields[rule.field]) throw new ReportInputError(`Unknown sort field: ${rule.field}`);
   }
-  if (sortRules.length) {
-    workingRecords.sort((a: any, b: any) => {
-      for (const rule of sortRules) {
-        const field = objectConfig.fields[rule.field];
-        const aValue = readFieldValue(a, field);
-        const bValue = readFieldValue(b, field);
-        if (aValue == null && bValue == null) continue;
-        if (aValue == null) return 1;
-        if (bValue == null) return -1;
-        const comparison = aValue === bValue ? 0 : aValue > bValue ? 1 : -1;
-        if (comparison !== 0) return rule.order === "asc" ? comparison : -comparison;
+  // Export columns: grouping fields first (like a Salesforce "Details Only" export), then the report columns.
+  const exportColumns = [
+    ...[...rowGroups, ...columnGroups].filter((field) => !input.columns.includes(field)),
+    ...input.columns,
+  ];
+  let streamedRows = 0;
+  const compareRecords = sortRules.length
+    ? (a: any, b: any) => {
+        for (const rule of sortRules) {
+          const field = objectConfig!.fields[rule.field];
+          const aRaw = readFieldValue(a, field);
+          const bRaw = readFieldValue(b, field);
+          const aValue = aRaw instanceof Date ? aRaw.getTime() : aRaw;
+          const bValue = bRaw instanceof Date ? bRaw.getTime() : bRaw;
+          if (aValue == null && bValue == null) continue;
+          if (aValue == null) return 1;
+          if (bValue == null) return -1;
+          const comparison = aValue === bValue ? 0 : (aValue as any) > (bValue as any) ? 1 : -1;
+          if (comparison !== 0) return rule.order === "asc" ? comparison : -comparison;
+        }
+        return 0;
       }
-      return 0;
-    });
+    : null;
+
+  // Same validation calculateAggregate applies.
+  for (const aggregate of aggregates) {
+    if (aggregate.function === "count" || aggregate.function === "uniqueCount" || !aggregate.field) continue;
+    const field = objectConfig.fields[aggregate.field];
+    if (!field) throw new ReportInputError(`Unknown aggregate field: ${aggregate.field}`);
+    if (field.type !== "number") throw new ReportInputError(`Aggregate field must be numeric: ${aggregate.field}`);
   }
 
-  const totalRows = workingRecords.length;
+  type AggState = { count: number; sum: number; n: number; min: number; max: number; unique?: Set<string> };
+  const newAggStates = (list: ReportAggregate[]): AggState[] =>
+    list.map((aggregate) => ({
+      count: 0, sum: 0, n: 0, min: Infinity, max: -Infinity,
+      unique: aggregate.function === "uniqueCount" ? new Set<string>() : undefined,
+    }));
+  const addToAggStates = (list: ReportAggregate[], states: AggState[], record: any) => {
+    for (let index = 0; index < list.length; index += 1) {
+      const aggregate = list[index];
+      const state = states[index];
+      state.count += 1;
+      if (aggregate.function === "count" || !aggregate.field) continue;
+      const field = objectConfig!.fields[aggregate.field];
+      if (!field) continue;
+      if (aggregate.function === "uniqueCount") {
+        const key = JSON.stringify(readFieldValue(record, field));
+        if (key !== undefined && key !== "null") state.unique!.add(key);
+        continue;
+      }
+      const value = Number(readFieldValue(record, field));
+      if (!Number.isFinite(value)) continue;
+      state.n += 1;
+      state.sum += value;
+      if (value < state.min) state.min = value;
+      if (value > state.max) state.max = value;
+    }
+  };
+  const finalizeAgg = (aggregate: ReportAggregate, state: AggState): number => {
+    if (aggregate.function === "count") return state.count;
+    if (aggregate.function === "uniqueCount") return aggregate.field ? state.unique!.size : 0;
+    if (!aggregate.field || state.n === 0) return 0;
+    switch (aggregate.function) {
+      case "sum": return state.sum;
+      case "avg": return state.sum / state.n;
+      case "min": return state.min;
+      case "max": return state.max;
+      default: return 0;
+    }
+  };
+  const finalizeSummary = (list: ReportAggregate[], states: AggState[]) => {
+    const result: Record<string, number> = {};
+    list.forEach((aggregate, index) => {
+      result[getAggregateLabel(aggregate, objectConfig!)] = finalizeAgg(aggregate, states[index]);
+    });
+    return result;
+  };
 
-  const summary = calculateAggregates(
-    workingRecords,
-    aggregates,
-    objectConfig,
-  );
-
-  /*
-   * limit is ONLY the number of detail rows returned to the UI.
-   * Summary/group counts/pivot calculations use ALL matching records.
-   */
   const limit =
     typeof input.limit === "number" && input.limit > 0
       ? Math.floor(input.limit)
       : 1000;
 
-  const limitedRecords = workingRecords.slice(0, limit);
+  type GroupState = { groupValues: Record<string, string>; count: number; aggs: AggState[]; best: any; order: number; top: any[] };
+  const firstAggregate: ReportAggregate = aggregates[0] || { function: "count" as const };
+  const groupDetailLimit = Math.min(limit, REPORT_GROUP_DETAIL_ROWS);
+  const summaryStates = newAggStates(aggregates);
+  const rowGroupStates = new Map<string, GroupState>();
+  const columnGroupStates = new Map<string, GroupState>();
+  const pivotCells = new Map<string, Map<string, AggState[]>>();
+  let totalRows = 0;
+  let previewTotalRows: number | undefined;
+  let topRecords: any[] = [];
+
+  const trackGroup = (map: Map<string, GroupState>, key: string, values: Record<string, string>, record: any, withAggs: boolean) => {
+    let state = map.get(key);
+    if (!state) {
+      state = { groupValues: values, count: 0, aggs: withAggs ? newAggStates(aggregates) : [], best: record, order: map.size, top: [] };
+      map.set(key, state);
+    } else if (compareRecords && compareRecords(record, state.best) < 0) {
+      state.best = record;
+    }
+    state.count += 1;
+    if (withAggs) {
+      addToAggStates(aggregates, state.aggs, record);
+      // Keep this group's own first rows (by the report sort) so it is never shown empty.
+      if (!compareRecords) {
+        if (state.top.length < groupDetailLimit) state.top.push(record);
+      } else {
+        state.top.push(record);
+        if (state.top.length >= groupDetailLimit * 4) {
+          state.top.sort(compareRecords);
+          state.top.length = groupDetailLimit;
+        }
+      }
+    }
+  };
+
+  const processChunk = (chunk: any[]) => {
+    for (const record of chunk) {
+      totalRows += 1;
+      addToAggStates(aggregates, summaryStates, record);
+      let rowKey: string | undefined;
+      if (rowGroups.length > 0) {
+        const values = groupValue(record, rowGroups, objectConfig!, groupOptions, timeZone);
+        rowKey = groupKey(values, rowGroups);
+        trackGroup(rowGroupStates, rowKey, values, record, true);
+      }
+      if (columnGroups.length > 0) {
+        const values = groupValue(record, columnGroups, objectConfig!, groupOptions, timeZone);
+        const columnKey = groupKey(values, columnGroups);
+        trackGroup(columnGroupStates, columnKey, values, record, false);
+        if (rowKey !== undefined) {
+          let cells = pivotCells.get(rowKey);
+          if (!cells) { cells = new Map(); pivotCells.set(rowKey, cells); }
+          let cell = cells.get(columnKey);
+          if (!cell) { cell = newAggStates([firstAggregate]); cells.set(columnKey, cell); }
+          addToAggStates([firstAggregate], cell, record);
+        }
+      }
+    }
+    if (!compareRecords) {
+      if (topRecords.length < limit) topRecords.push(...chunk.slice(0, limit - topRecords.length));
+    } else {
+      topRecords = topRecords.concat(chunk);
+      topRecords.sort(compareRecords);
+      if (topRecords.length > limit) topRecords.length = limit;
+    }
+  };
+
+  if (dynamicRecords) {
+    const filteredDynamic = dynamicRecords.filter((record: any) => {
+      if (
+        input.showMe === "team" &&
+        (objectConfig!.fields.ownerId || linkedApproval) &&
+        !teamUserIds?.includes(String(record.ownerId))
+      ) {
+        return false;
+      }
+      const ownerRule = recordAccessWhere?.ownerId;
+      const allowedOwnerIds = typeof ownerRule === "string"
+        ? [ownerRule]
+        : ownerRule && typeof ownerRule === "object" && "in" in ownerRule && Array.isArray(ownerRule.in)
+          ? ownerRule.in
+          : null;
+      if (
+        allowedOwnerIds &&
+        !allowedOwnerIds.includes(String(record.ownerId))
+      ) {
+        return false;
+      }
+      const filters = input.filters || [];
+
+      if (filters.length === 0) {
+        return true;
+      }
+
+      if (input.filterTree) return matchesFilterTree(record, input.filterTree, filters, objectConfig!, timeZone);
+
+      const matches = filters.map((filter) => {
+        const field = objectConfig!.fields[filter.field];
+
+        if (!field) {
+          throw new ReportInputError(`Unknown report field: ${filter.field}`);
+        }
+
+        return matchesFilter(
+          record,
+          field,
+          filter.operator,
+          filter.value,
+          timeZone,
+        );
+      });
+
+      return input.filterLogic === "OR"
+        ? matches.some(Boolean)
+        : matches.every(Boolean);
+    });
+    if (input.streamRows) {
+      if (compareRecords) filteredDynamic.sort(compareRecords);
+      for (let start = 0; start < filteredDynamic.length; start += REPORT_FETCH_CHUNK) {
+        await input.streamRows(buildRows(filteredDynamic.slice(start, start + REPORT_FETCH_CHUNK), exportColumns, objectConfig), exportColumns);
+      }
+      streamedRows = filteredDynamic.length;
+    } else {
+      processChunk(filteredDynamic);
+    }
+  } else if (input.streamRows) {
+    // Database sort when every sort field is a plain column; the record id keeps the order stable.
+    const plainSort = sortRules.length > 0 && sortRules.every((rule) => isPlainColumn(objectConfig!.model, objectConfig!.fields[rule.field]));
+    const exportOrderBy = [
+      ...(plainSort ? sortRules.map((rule) => ({ [objectConfig!.fields[rule.field].path]: rule.order })) : []),
+      { id: "asc" },
+    ];
+    let cursor: unknown;
+    for (;;) {
+      const chunk: any[] = await delegate.findMany({
+        where: reportWhere,
+        select,
+        orderBy: exportOrderBy,
+        take: REPORT_FETCH_CHUNK,
+        ...(cursor === undefined ? {} : { cursor: { id: cursor }, skip: 1 }),
+      });
+      if (chunk.length === 0) break;
+      await input.streamRows(buildRows(chunk, exportColumns, objectConfig), exportColumns);
+      streamedRows += chunk.length;
+      cursor = chunk[chunk.length - 1].id;
+      if (chunk.length < REPORT_FETCH_CHUNK) break;
+    }
+  } else {
+    const previewOnly = Boolean(input.preview);
+    const fetchSize = previewOnly ? limit : REPORT_FETCH_CHUNK;
+    let lastId: unknown;
+    for (;;) {
+      const chunk: any[] = await delegate.findMany({
+        where: lastId === undefined ? reportWhere : { AND: [reportWhere, { id: { gt: lastId } }] },
+        select,
+        orderBy: { id: previewOnly ? "desc" : "asc" },
+        take: fetchSize,
+      });
+      if (chunk.length === 0) break;
+      processChunk(chunk);
+      lastId = chunk[chunk.length - 1].id;
+      if (previewOnly || chunk.length < fetchSize) break;
+    }
+    if (previewOnly && totalRows >= fetchSize) {
+      // Real total so the builder can say "previewing a limited number of records".
+      previewTotalRows = await delegate.count({ where: reportWhere });
+    }
+  }
+
+  const orderedGroups = (map: Map<string, GroupState>) => {
+    const entries = [...map.entries()];
+    if (compareRecords) entries.sort((a, b) => compareRecords(a[1].best, b[1].best) || a[1].order - b[1].order);
+    return entries;
+  };
+
+  const summary = finalizeSummary(aggregates, summaryStates);
+  const limitedRecords = topRecords;
   const rows = buildRows(
     limitedRecords,
     input.columns,
@@ -1633,40 +1896,27 @@ export async function runReport(input: RunReportInput) {
 
   let groups: ResultGroup[] | undefined;
   let groupedDetailRows: GroupedDetailRow[] | undefined;
+  const orderedRowGroups = rowGroups.length > 0 ? orderedGroups(rowGroupStates) : [];
 
   if (rowGroups.length > 0) {
-    const allGroups = new Map<
-      string,
-      {
-        groupValues: Record<string, string>;
-        records: any[];
-      }
-    >();
-
-    for (const record of workingRecords) {
-      const values = groupValue(record, rowGroups, objectConfig, groupOptions, timeZone);
-      const key = groupKey(values, rowGroups);
-      const existing = allGroups.get(key);
-
-      if (existing) {
-        existing.records.push(record);
-      } else {
-        allGroups.set(key, {
-          groupValues: values,
-          records: [record],
-        });
-      }
-    }
-
-    const groupCountsByKey = new Map<string, number>();
-
-    for (const [key, value] of allGroups) {
-      groupCountsByKey.set(key, value.records.length);
-    }
-
     const previewRecordsByGroup = new Map<string, any[]>();
+    // Detail records for groups: the overall top rows plus each group's own first rows.
+    const shownIds = new Set(limitedRecords.map((record: any) => record.id));
+    const groupExtras: any[] = [];
+    for (const [, state] of orderedRowGroups) {
+      if (compareRecords) state.top.sort(compareRecords);
+      for (const record of state.top.slice(0, groupDetailLimit)) {
+        if (!shownIds.has(record.id)) {
+          shownIds.add(record.id);
+          groupExtras.push(record);
+        }
+      }
+    }
+    const groupDetailRecords = groupExtras.length
+      ? (compareRecords ? [...limitedRecords, ...groupExtras].sort(compareRecords) : [...limitedRecords, ...groupExtras])
+      : limitedRecords;
 
-    for (const record of limitedRecords) {
+    for (const record of groupDetailRecords) {
       const values = groupValue(record, rowGroups, objectConfig, groupOptions, timeZone);
       const key = groupKey(values, rowGroups);
       const list = previewRecordsByGroup.get(key) || [];
@@ -1674,27 +1924,23 @@ export async function runReport(input: RunReportInput) {
       previewRecordsByGroup.set(key, list);
     }
 
-    groups = [...allGroups.entries()].map(([key, value]) => ({
+    groups = orderedRowGroups.map(([key, value]) => ({
       key,
       groupValues: value.groupValues,
-      count: value.records.length,
-      summary: calculateAggregates(
-        value.records,
-        aggregates,
-        objectConfig,
-      ),
+      count: value.count,
+      summary: finalizeSummary(aggregates, value.aggs),
       rows: buildRows(
         previewRecordsByGroup.get(key) || [],
         input.columns,
-        objectConfig,
+        objectConfig!,
       ),
     }));
 
-    groupedDetailRows = limitedRecords.map((record: any) => {
-      const values = groupValue(record, rowGroups, objectConfig, groupOptions, timeZone);
+    groupedDetailRows = groupDetailRecords.map((record: any) => {
+      const values = groupValue(record, rowGroups, objectConfig!, groupOptions, timeZone);
       const key = groupKey(values, rowGroups);
       const counts: Record<string, number> = {};
-      const totalCount = groupCountsByKey.get(key) || 0;
+      const totalCount = rowGroupStates.get(key)?.count || 0;
 
       for (const field of rowGroups) {
         counts[field] = totalCount;
@@ -1703,7 +1949,7 @@ export async function runReport(input: RunReportInput) {
       const normalValues = buildRows(
         [record],
         input.columns,
-        objectConfig,
+        objectConfig!,
       )[0] || {};
 
       return {
@@ -1730,76 +1976,19 @@ export async function runReport(input: RunReportInput) {
     | undefined;
 
   if (columnGroups.length > 0) {
-    const distinctColumnGroups = new Map<
-      string,
-      Record<string, string>
-    >();
+    const orderedColumns = orderedGroups(columnGroupStates);
 
-    for (const record of workingRecords) {
-      const values = groupValue(record, columnGroups, objectConfig, groupOptions, timeZone);
-      const key = groupKey(values, columnGroups);
-
-      if (!distinctColumnGroups.has(key)) {
-        distinctColumnGroups.set(key, values);
-      }
-    }
-
-    columnGroupResults = [];
-
-    for (const [key, groupValues] of distinctColumnGroups) {
-      const count = workingRecords.filter((record: any) => {
-        const current = groupValue(record, columnGroups, objectConfig, groupOptions, timeZone);
-        return groupKey(current, columnGroups) === key;
-      }).length;
-
-      columnGroupResults.push({
-        group: displayGroupKey(groupValues, columnGroups),
-        groupValues,
-        count,
-      });
-    }
+    columnGroupResults = orderedColumns.map(([, value]) => ({
+      group: displayGroupKey(value.groupValues, columnGroups),
+      groupValues: value.groupValues,
+      count: value.count,
+    }));
 
     if (rowGroups.length > 0) {
-      const pivotMap = new Map<
-        string,
-        {
-          groupValues: Record<string, string>;
-          cells: Map<string, any[]>;
-        }
-      >();
-
-      for (const record of workingRecords) {
-        const rowValues = groupValue(record, rowGroups, objectConfig, groupOptions, timeZone);
-        const columnValues = groupValue(record, columnGroups, objectConfig, groupOptions, timeZone);
-
-        const rowKey = groupKey(rowValues, rowGroups);
-        const columnKey = groupKey(columnValues, columnGroups);
-
-        let rowEntry = pivotMap.get(rowKey);
-
-        if (!rowEntry) {
-          rowEntry = {
-            groupValues: rowValues,
-            cells: new Map<string, any[]>(),
-          };
-          pivotMap.set(rowKey, rowEntry);
-        }
-
-        const records = rowEntry.cells.get(columnKey) || [];
-        records.push(record);
-        rowEntry.cells.set(columnKey, records);
-      }
-
-      const firstAggregate = aggregates[0] || {
-        function: "count" as const,
-      };
-
-      const pivotColumns = [...distinctColumnGroups.entries()].map(
-        ([key, groupValues]) => ({
-          key,
-          label: displayGroupKey(groupValues, columnGroups),
-        }),
-      );
+      const pivotColumns = orderedColumns.map(([key, value]) => ({
+        key,
+        label: displayGroupKey(value.groupValues, columnGroups),
+      }));
 
       pivot = {
         rowGroups,
@@ -1810,18 +1999,17 @@ export async function runReport(input: RunReportInput) {
         ),
         columns: pivotColumns.map((item) => item.label),
         columnValues: Object.fromEntries(
-          pivotColumns.map((item) => [item.label, distinctColumnGroups.get(item.key)!]),
+          pivotColumns.map((item) => [item.label, columnGroupStates.get(item.key)!.groupValues]),
         ),
-        rows: [...pivotMap.values()].map((entry) => ({
+        rows: orderedRowGroups.map(([rowKey, entry]) => ({
           group: displayGroupKey(entry.groupValues, rowGroups),
           groupValues: entry.groupValues,
           values: Object.fromEntries(
             pivotColumns.map((column: { key: string; label: string }) => [
               column.label,
-              calculateAggregate(
-                entry.cells.get(column.key) || [],
+              finalizeAgg(
                 firstAggregate,
-                objectConfig,
+                pivotCells.get(rowKey)?.get(column.key)?.[0] ?? newAggStates([firstAggregate])[0],
               ),
             ]),
           ),
@@ -1832,8 +2020,12 @@ export async function runReport(input: RunReportInput) {
 
   return {
     objectName: input.objectName,
-    columns: input.columns,
-    totalRows,
+    columns: input.streamRows ? exportColumns : input.columns,
+    columnTypes: Object.fromEntries(
+      [...new Set([...input.columns, ...rowGroups, ...columnGroups])]
+        .map((field) => [field, isVirtualReportColumn(field) ? "number" : objectConfig.fields[field].type]),
+    ),
+    totalRows: input.streamRows ? streamedRows : previewTotalRows ?? totalRows,
     rows,
     groupedDetailRows,
     summary,
@@ -1848,4 +2040,4 @@ type ReportObjectConfig = {
   category?: string;
   model: string;
   fields: Record<string, ReportField>;
-};
+};

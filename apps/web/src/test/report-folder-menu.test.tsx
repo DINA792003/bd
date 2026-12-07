@@ -1,16 +1,21 @@
 import React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  search: "section=folders&folderView=all",
+  exportReport: vi.fn(),
+}));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn() }),
   usePathname: () => "/reports",
-  useSearchParams: () => new URLSearchParams("section=folders&folderView=all"),
+  useSearchParams: () => new URLSearchParams(mocks.search),
 }));
 vi.mock("@/contexts/auth-context", () => ({
   useAuth: () => ({ hasEffectivePermission: () => true, hasFullAccess: false, isSuperAdmin: false, tenant: { id: "tenant-1" } }),
 }));
-vi.mock("@/lib/api", () => ({ companyApi: {} }));
+vi.mock("@/lib/api", () => ({ companyApi: {}, reportApi: { export: mocks.exportReport } }));
 vi.mock("@/components/ui/dropdown-menu", async () => {
   const React = await import("react");
   const Context = React.createContext({ open: false, toggle: () => {} });
@@ -36,7 +41,20 @@ vi.mock("@/components/crm/report-folder-sharing", () => ({
 
 import ReportsPage from "@/app/(dashboard)/reports/page";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  if (originalCreateObjectURL) Object.defineProperty(URL, "createObjectURL", originalCreateObjectURL);
+  else Reflect.deleteProperty(URL, "createObjectURL");
+  if (originalRevokeObjectURL) Object.defineProperty(URL, "revokeObjectURL", originalRevokeObjectURL);
+  else Reflect.deleteProperty(URL, "revokeObjectURL");
+  mocks.search = "section=folders&folderView=all";
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
 
 describe("folder action menu", () => {
   it("does not show Share for a viewer", async () => {
@@ -63,4 +81,40 @@ describe("folder action menu", () => {
     expect(screen.getByRole("dialog")).toHaveTextContent("Sharing Managed");
   });
 
+  it("exports a report through the authenticated API client", async () => {
+    mocks.search = "";
+    const report = {
+      id: "report-1",
+      tenantId: "tenant-1",
+      name: "Leads",
+      type: "tabular",
+      objectName: "Lead",
+      isShared: false,
+      createdBy: "owner",
+      createdAt: "2026-01-01",
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({
+        success: true,
+        data: { items: [report], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } },
+      }),
+    })));
+    mocks.exportReport.mockResolvedValue({
+      data: new Blob(["csv"], { type: "text/csv" }),
+      headers: { "content-disposition": 'attachment; filename="leads.csv"' },
+    });
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:report") });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    const downloadClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    render(<ReportsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Actions for Leads" }));
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Export CSV" }));
+
+    await waitFor(() => expect(mocks.exportReport).toHaveBeenCalledWith("report-1", "csv", "tenant-1"));
+    expect(URL.createObjectURL).toHaveBeenCalled();
+    expect(downloadClick).toHaveBeenCalled();
+  });
 });

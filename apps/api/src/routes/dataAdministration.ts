@@ -48,7 +48,49 @@ const router = Router();
 router.use(authenticate);
 const MAX_IMPORT_RECORDS = 100_000;
 const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
-const LEAD_IMPORT_BATCH_SIZE = 500;
+const LEAD_IMPORT_BATCH_SIZE = 100;
+
+type LeadImportRowResult = {
+  index: number;
+  row: number;
+  status: 'success' | 'skipped' | 'failed';
+  error?: string;
+  warning?: string;
+  safeToRetry?: boolean;
+  id?: string;
+  action?: string;
+  duplicateFields?: string[];
+  leadNumber?: string;
+  projectName?: string;
+  leadStatus?: string;
+  assignedOwner?: string;
+  assignmentGroup?: string;
+};
+
+function importBadRequest(res: Response, error: string, details: Record<string, unknown>) {
+  return res.status(400).json({ success: false, error, details, notProcessed: true });
+}
+
+function asJsonInput(value: unknown): Prisma.InputJsonValue {
+  return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
+}
+
+function buildLeadImportSummary(total: number, imported: number, rowResults: unknown) {
+  const rows = Array.isArray(rowResults)
+    ? rowResults.filter((row): row is Record<string, unknown> => typeof row === 'object' && row !== null)
+    : [];
+  return {
+    total,
+    imported,
+    skipped: rows.filter((row) => row.status === 'skipped').length,
+    failed: rows
+      .filter((row) => row.status === 'failed')
+      .map((row) => ({
+        row: typeof row.row === 'number' ? row.row : typeof row.index === 'number' ? row.index + 2 : 0,
+        error: typeof row.error === 'string' ? row.error : 'The row could not be imported.',
+      })),
+  };
+}
 
 const STANDARD_EXPORT_MODELS: Record<string, string> = {
   lead: 'lead',
@@ -444,6 +486,187 @@ function isAllocatedProjectField(field: { name: string; label?: string }): boole
   ].includes(normalizedName) || normalizedLabel === 'allocatedproject';
 }
 
+router.post('/import/lead-jobs/:id/cancel', requirePermission('DATA_IMPORT'), async (req: AuthRequest, res: Response, next) => {
+  try {
+    if (!isImportAdministrator(req)) {
+      return res.status(403).json({ success: false, error: 'Administrator access is required to cancel Lead import jobs.' });
+    }
+    const result = await prisma.$transaction(async (tx) => {
+      const jobs = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+        SELECT "id", "status" FROM "LeadImportJob"
+        WHERE "id" = ${req.params.id} AND "tenantId" = ${req.tenantId!}
+        FOR UPDATE
+      `;
+      const job = jobs[0];
+      if (!job) return null;
+      if (!['QUEUED', 'RUNNING', 'CANCELLING'].includes(job.status)) {
+        return { status: job.status, cancelled: 0 };
+      }
+
+      // Previously attempted batches may have committed before a worker lost its acknowledgement.
+      // Let those finish their idempotent retry rather than falsely reporting their rows as cancelled.
+      const cancelled = await tx.$queryRaw<Array<{ count: number }>>`
+        UPDATE "LeadImportBatch" AS batch
+        SET "status" = 'CANCELLED', "updatedAt" = NOW(),
+            "result" = (
+              SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                'index', entry.value->'index',
+                'row', (entry.value->>'index')::integer + 2,
+                'status', 'cancelled',
+                'error', 'Cancelled before processing.'
+              ) ORDER BY entry.ordinality), '[]'::jsonb)
+              FROM jsonb_array_elements(batch."payload") WITH ORDINALITY AS entry(value, ordinality)
+            )
+        WHERE batch."jobId" = ${job.id} AND batch."status" = 'QUEUED' AND batch."attempts" = 0
+        RETURNING jsonb_array_length(batch."payload") AS "count"
+      `;
+      const remaining = await tx.leadImportBatch.count({
+        where: { jobId: job.id, status: { in: ['QUEUED', 'PROCESSING'] } },
+      });
+      const status = remaining ? 'CANCELLING' : 'CANCELLED';
+      await tx.leadImportJob.update({
+        where: { id: job.id },
+        data: { status, ...(remaining ? {} : { completedAt: new Date() }) },
+      });
+      return { status, cancelled: cancelled.reduce((total, batch) => total + batch.count, 0) };
+    });
+    if (!result) return res.status(404).json({ success: false, error: 'Lead import job not found.' });
+    return res.json({ success: true, data: result });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/import/lead-jobs/:id', requirePermission('DATA_IMPORT'), async (req: AuthRequest, res: Response, next) => {
+  try {
+    if (!isImportAdministrator(req)) {
+      return res.status(403).json({ success: false, error: 'Administrator access is required to view Lead import jobs.' });
+    }
+    const sinceText = typeof req.query.since === 'string' ? req.query.since : undefined;
+    const since = sinceText ? new Date(sinceText) : undefined;
+    if (sinceText && (!since || Number.isNaN(since.getTime()))) {
+      return importBadRequest(res, 'The progress cursor must be a valid timestamp.', { field: 'since' });
+    }
+    const job = await prisma.leadImportJob.findFirst({
+      where: { id: req.params.id, tenantId: req.tenantId! },
+      select: {
+        id: true,
+        status: true,
+        totalRows: true,
+        batchSize: true,
+        threads: true,
+        createdCount: true,
+        linkedCount: true,
+        processedCount: true,
+        failedCount: true,
+        skippedCount: true,
+        rowResults: true,
+        startedAt: true,
+        completedAt: true,
+      },
+    });
+    if (!job) return res.status(404).json({ success: false, error: 'Lead import job not found.' });
+    const isComplete = ['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(job.status);
+    let rowResults: unknown[] = [];
+    let processingRows: number[] = [];
+    let hasActiveWorkerBatch = false;
+    let cursor = sinceText;
+    if (isComplete) {
+      const batches = await prisma.leadImportBatch.findMany({
+        where: { jobId: job.id, status: { in: job.status === 'CANCELLED' ? ['COMPLETED', 'FAILED', 'CANCELLED'] : ['COMPLETED', 'FAILED'] } },
+        select: { result: true, updatedAt: true },
+      });
+      rowResults = (Array.isArray(job.rowResults) ? [...job.rowResults] : []).concat(batches.flatMap((batch) =>
+        Array.isArray(batch.result) ? batch.result : [],
+      ));
+      cursor = batches.reduce((latest, batch) =>
+        batch.updatedAt instanceof Date && (!latest || batch.updatedAt > new Date(latest))
+          ? batch.updatedAt.toISOString()
+          : latest, cursor);
+      rowResults.sort((left, right) => {
+        const leftIndex = typeof left === 'object' && left !== null && 'index' in left && typeof left.index === 'number'
+          ? left.index
+          : Number.MAX_SAFE_INTEGER;
+        const rightIndex = typeof right === 'object' && right !== null && 'index' in right && typeof right.index === 'number'
+          ? right.index
+          : Number.MAX_SAFE_INTEGER;
+        return leftIndex - rightIndex;
+      });
+    } else {
+      const [completedBatches, processingBatches, activeBatchCount] = await Promise.all([
+        prisma.leadImportBatch.findMany({
+          where: {
+            jobId: job.id,
+            status: { in: job.status === 'CANCELLING' ? ['COMPLETED', 'FAILED', 'CANCELLED'] : ['COMPLETED', 'FAILED'] },
+            ...(since ? { updatedAt: { gte: since } } : {}),
+          },
+          select: { result: true, updatedAt: true },
+          orderBy: { updatedAt: 'asc' },
+        }),
+        prisma.leadImportBatch.findMany({
+          where: { jobId: job.id, status: 'PROCESSING' },
+          select: { payload: true },
+        }),
+        prisma.leadImportBatch.count({
+          where: {
+            status: 'PROCESSING',
+            lockedAt: { gte: new Date(Date.now() - 5 * 60_000) },
+            job: { is: { tenantId: req.tenantId! } },
+          },
+        }),
+      ]);
+      hasActiveWorkerBatch = activeBatchCount > 0;
+      rowResults = completedBatches.flatMap((batch) =>
+        Array.isArray(batch.result) ? batch.result : [],
+      );
+      cursor = completedBatches.reduce((latest, batch) =>
+        batch.updatedAt instanceof Date && (!latest || batch.updatedAt > new Date(latest))
+          ? batch.updatedAt.toISOString()
+          : latest, cursor);
+      processingRows = processingBatches.flatMap((batch) =>
+        Array.isArray(batch.payload)
+          ? batch.payload.flatMap((entry) =>
+              typeof entry === 'object' && entry !== null && 'index' in entry
+                && typeof entry.index === 'number' ? [entry.index] : [],
+            )
+          : [],
+      );
+    }
+    let cancelled = rowResults.filter((row) =>
+      typeof row === 'object' && row !== null && 'status' in row && row.status === 'cancelled',
+    ).length;
+    if (job.status === 'CANCELLING') {
+      const counts = await prisma.$queryRaw<Array<{ count: bigint }>>`
+        SELECT COALESCE(SUM(jsonb_array_length("result")), 0)::bigint AS "count"
+        FROM "LeadImportBatch" WHERE "jobId" = ${job.id} AND "status" = 'CANCELLED'
+      `;
+      cancelled = Number(counts[0]?.count ?? 0);
+    }
+    const summary = isComplete
+      ? {
+          ...buildLeadImportSummary(job.totalRows, job.createdCount + job.linkedCount, rowResults),
+          ...(job.status === 'CANCELLED' ? { cancelled } : {}),
+        }
+      : null;
+    const progress = {
+      total: job.totalRows,
+      processed: job.processedCount,
+      succeeded: job.createdCount + job.linkedCount,
+      failed: job.failedCount,
+      skipped: job.skippedCount,
+      cancelled,
+      processing: processingRows.length,
+      queued: Math.max(0, job.totalRows - job.processedCount - processingRows.length - cancelled),
+    };
+    return res.json({
+      success: true,
+      data: { job, rowResults, processingRows, progress, hasActiveWorkerBatch, cursor, summary },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res: Response, next) => {
   const objectName = typeof req.body?.objectName === 'string' ? req.body.objectName.trim().toLowerCase() : '';
   return objectName === 'project' ? authorize('Project', 'create')(req, res, next)
@@ -457,19 +680,46 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
 }, async (req: AuthRequest, res: Response) => {
   let leadImportJobId: string | undefined;
   let leadImportCounts: { totalRows: number; createdCount: number; linkedCount: number } | undefined;
+  let leadImportRowResults: LeadImportRowResult[] | undefined;
   try {
-    const { objectName, fields, csv } = req.body;
+    const { objectName, fields, csv } = req.body ?? {};
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
+    const asyncLeadImport = typeof objectName === 'string'
+      && objectName.trim().toLowerCase() === 'lead'
+      && req.body?.async === true;
+    const requestedBatchSize = req.body?.batchSize ?? LEAD_IMPORT_BATCH_SIZE;
+    const requestedThreads = req.body?.threads ?? 1;
+    if (asyncLeadImport && (!Number.isSafeInteger(requestedBatchSize) || requestedBatchSize < 1 || requestedBatchSize > 1000)) {
+      return importBadRequest(res, 'Batch size must be a whole number from 1 to 1000.', { field: 'batchSize' });
+    }
+    if (asyncLeadImport && (!Number.isSafeInteger(requestedThreads) || requestedThreads < 1 || requestedThreads > 4)) {
+      return importBadRequest(res, 'Threads must be a whole number from 1 to 4.', { field: 'threads' });
+    }
     if (typeof objectName !== 'string' || !objectName.trim()) {
-      return res.status(400).json({ success: false, error: 'objectName is required' });
+      return importBadRequest(res, 'Choose an object to import.', { field: 'objectName' });
     }
     if (!Array.isArray(fields) || fields.length === 0 || fields.some((field) => typeof field !== 'string')) {
-      return res.status(400).json({ success: false, error: 'At least one field is required' });
+      return importBadRequest(res, 'Map at least one CSV column to a CRM field.', { field: 'fields' });
+    }
+    if (new Set(fields).size !== fields.length) {
+      return importBadRequest(res, 'Map each CRM field only once.', { field: 'fields', duplicateMappings: true });
     }
     if (typeof csv !== 'string' || !csv.trim()) {
-      return res.status(400).json({ success: false, error: 'CSV content is required' });
+      return importBadRequest(res, 'Select a CSV or TSV file, or paste CSV data.', { field: 'csv' });
+    }
+    if (fileName && !/\.(csv|tsv)$/i.test(fileName)) {
+      return importBadRequest(res, 'Unsupported file type. Choose a .csv or .tsv file.', {
+        field: 'fileName',
+        acceptedTypes: ['.csv', '.tsv'],
+      });
     }
     if (Buffer.byteLength(csv, 'utf8') > MAX_IMPORT_BYTES) {
-      return res.status(413).json({ success: false, error: 'CSV imports are limited to 25 MB.' });
+      return res.status(413).json({
+        success: false,
+        error: 'CSV imports are limited to 25 MB.',
+        details: { field: 'csv', maxBytes: MAX_IMPORT_BYTES },
+        notProcessed: true,
+      });
     }
 
     const object = await getObjectDefinition(req.tenantId!, objectName.trim());
@@ -527,7 +777,7 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
     const availableNames = new Set(availableFields.map((field) => field.name));
     const invalidFields = fields.filter((field) => !availableNames.has(field));
     if (invalidFields.length > 0) {
-      return res.status(400).json({ success: false, error: `Invalid fields: ${invalidFields.join(', ')}` });
+      return importBadRequest(res, `Invalid CRM field mapping: ${invalidFields.join(', ')}.`, { fields: invalidFields });
     }
     if (['project', 'unit', 'activity', 'followup', 'sitevisit', 'task', 'calldetail'].includes(normalizedObjectName) && object.objectType !== 'custom') {
       const isUnit = normalizedObjectName === 'unit';
@@ -545,12 +795,12 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
         : isCallDetail ? !callDetailImportFieldNames.includes(name)
         : !projectUpdateFields.includes(name));
       if (unsupported.length) {
-        return res.status(400).json({ success: false, error: `Fields not supported for ${isUnit ? 'Unit' : isActivity ? 'Activity' : isFollowUp ? 'FollowUp' : isSiteVisit ? 'SiteVisit' : isTask ? 'Task' : isCallDetail ? 'CallDetail' : 'Project'} imports: ${unsupported.join(', ')}`, notProcessed: true });
+        return importBadRequest(res, `Fields not supported for ${isUnit ? 'Unit' : isActivity ? 'Activity' : isFollowUp ? 'FollowUp' : isSiteVisit ? 'SiteVisit' : isTask ? 'Task' : isCallDetail ? 'CallDetail' : 'Project'} imports: ${unsupported.join(', ')}`, { fields: unsupported });
       }
       if (isUnit) {
         const destinations = fields.map((name: string) => UNIT_UPDATE_COLUMNS[name]);
         if (new Set(destinations).size !== destinations.length) {
-          return res.status(400).json({ success: false, error: 'Map each CRM field only once.', notProcessed: true });
+          return importBadRequest(res, 'Map each CRM field only once.', { field: 'fields', duplicateMappings: true });
         }
       }
       const fieldPermissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
@@ -565,7 +815,7 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
       const supported = new Set(['email', 'firstName', 'lastName', 'phone', 'profileId', 'roleId']);
       const unsupported = fields.filter((name: string) => !supported.has(name));
       if (unsupported.length) {
-        return res.status(400).json({ success: false, error: `Fields not supported for User imports: ${unsupported.join(', ')}`, notProcessed: true });
+        return importBadRequest(res, `Fields not supported for User imports: ${unsupported.join(', ')}`, { fields: unsupported });
       }
       const fieldPermissions = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
       const denied = fields.filter((name: string) =>
@@ -576,8 +826,11 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
       }
     }
     if (object.objectType === 'custom') {
+      if (object.approvalDataSource) {
+        return res.status(405).json({ success: false, error: 'Linked approval records are read-only', notProcessed: true });
+      }
       if (fields.includes('ownerId') || fieldDefinitions.some((field) => field.name === 'ownerId' && field.defaultValue != null)) {
-        return res.status(400).json({ success: false, error: 'Assign record owners through the normal owner action.', notProcessed: true });
+        return importBadRequest(res, 'Assign record owners through the normal owner action.', { field: 'ownerId' });
       }
       const permissions = await getUserObjectPermissions(req.tenantId!, req.user!.id, object.name || objectName.trim(), req.user);
       const fullAccess = req.user!.isSuperAdmin || (!permissions && (await EffectivePermissionService.getEffectivePermissionsCached(req.user!, req.user!.id))
@@ -600,20 +853,37 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
     ])];
     const missingRequired = requiredFields.filter((field) => !fields.includes(field));
     if (missingRequired.length > 0) {
-      return res.status(400).json({ success: false, error: `Please select all required fields: ${missingRequired.join(', ')}`, notProcessed: true });
+      return importBadRequest(res, `Map all required fields: ${missingRequired.join(', ')}.`, { missingFields: missingRequired });
     }
 
-    const rows = parse(csv, { columns: true, skip_empty_lines: true, bom: true, trim: true }) as Record<string, string>[];
+    let rows: Record<string, string>[];
+    try {
+      rows = parse(csv, { columns: true, skip_empty_lines: true, bom: true, trim: true }) as Record<string, string>[];
+    } catch (error) {
+      const details = error instanceof Error ? error.message : 'CSV could not be parsed.';
+      return importBadRequest(res, 'The CSV file could not be parsed. Check its headers and row formatting.', { reason: details });
+    }
     if (rows.length === 0) {
-      return res.status(400).json({ success: false, error: 'CSV must contain at least one data row' });
+      return importBadRequest(res, 'CSV must contain at least one data row.', { field: 'csv' });
     }
     if (rows.length > MAX_IMPORT_RECORDS) {
-      return res.status(400).json({ success: false, error: `Import is limited to ${MAX_IMPORT_RECORDS.toLocaleString()} records per request` });
+      return importBadRequest(res, `Import is limited to ${MAX_IMPORT_RECORDS.toLocaleString()} records per request.`, { maxRows: MAX_IMPORT_RECORDS });
     }
     const csvFields = Object.keys(rows[0]);
     const missingCsvFields = fields.filter((field) => !csvFields.includes(field));
     if (missingCsvFields.length > 0) {
-      return res.status(400).json({ success: false, error: `CSV is missing selected fields: ${missingCsvFields.join(', ')}` });
+      return importBadRequest(res, `CSV is missing mapped columns: ${missingCsvFields.join(', ')}.`, { missingColumns: missingCsvFields });
+    }
+    const rowKeys = req.body?.rowKeys;
+    if (normalizedObjectName === 'lead' && rowKeys !== undefined && (
+      !Array.isArray(rowKeys)
+      || rowKeys.length !== rows.length
+      || rowKeys.some((key) => typeof key !== 'string' || !key.trim() || key.length > 255)
+    )) {
+      return importBadRequest(res, 'Lead import row keys must contain one non-empty key per CSV row.', {
+        field: 'rowKeys',
+        expectedRows: rows.length,
+      });
     }
     if (userInsert) {
       const rowResults: Array<{ index: number; status: 'success' | 'failed'; error?: string; id?: string; action?: string; safeToRetry?: boolean }> = [];
@@ -627,44 +897,16 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
           rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid User values.', safeToRetry: true });
           continue;
         }
-        try {
-          const result = await createUserRecord(req.tenantId!, req.user!.id, parsed.data);
-          if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
-          else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
-        } catch (error) {
-          console.error('User import failed:', error);
-          rowResults.push({ index, status: 'failed', error: 'This User could not be created.', safeToRetry: false });
-        }
+        const result = await createUserRecord(req.tenantId!, req.user!.id, parsed.data);
+        if (result.status >= 500) throw new Error(result.error || 'User creation failed on the server.');
+        if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+        else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
       }
       const count = rowResults.filter((row) => row.status === 'success').length;
       const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
-      return res.status(count ? 201 : 400).json({
-        success: count > 0,
-        ...(count ? {} : { error: errors[0]?.error || 'No Users were imported.' }),
+      return res.status(201).json({
+        success: true,
         data: { count, errors, rowResults },
-      });
-    }
-
-    const invalidRequiredRows = rows.map((row, index) => ({
-      index,
-      fields: requiredFields.filter((field) => !String(row[field] ?? '').trim()),
-    })).filter(({ fields: emptyFields }) => emptyFields.length > 0);
-    if (invalidRequiredRows.length > 0 && normalizedObjectName !== 'lead') {
-      const errors = invalidRequiredRows.map(({ index, fields: emptyFields }) => ({
-        index,
-        error: `Import failed on row ${index + 2}: Empty required fields: ${emptyFields.join(', ')}`,
-      }));
-      const errorsByIndex = new Map(errors.map(({ index, error }) => [index, error]));
-      const rowResults = rows.map((_, index) => ({
-        index,
-        status: 'failed' as const,
-        error: errorsByIndex.get(index) || `Not imported because validation failed on row ${errors[0].index + 2}.`,
-      }));
-      return res.status(400).json({
-        success: false,
-        error: errors[0].error,
-        notProcessed: true,
-        data: { count: 0, errors, rowResults },
       });
     }
 
@@ -698,7 +940,7 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
           select: { id: true },
         });
         if (!fallbackAdmin) {
-          return res.status(400).json({ success: false, error: 'No active System Administrator is available for lead import assignment.' });
+          throw new Error('No active System Administrator is available for Lead import assignment.');
         }
         const bookedBucketSetting = await prisma.bookedBucketSetting.findUnique({
           where: { tenantId: req.tenantId! },
@@ -727,6 +969,11 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
             tenantId: req.tenantId!,
             createdById: req.user!.id,
             totalRows: records.length,
+            ...(asyncLeadImport ? {
+              status: 'QUEUED',
+              batchSize: requestedBatchSize,
+              threads: requestedThreads,
+            } : {}),
           },
           select: { id: true },
         });
@@ -749,22 +996,11 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
           return ownerCache.get(normalized) || null;
         };
         const inputs: Array<{ index: number; input: LeadEnquiryInput }> = [];
+        const stagedBatches: Prisma.LeadImportBatchCreateManyInput[] = [];
+        let queuedBookedBucketCount = 0;
         const errors: { index: number; row: number; error: string; duplicateFields?: string[] }[] = [];
-        const rowResults: {
-          index: number;
-          row: number;
-          status: 'success' | 'failed';
-          error?: string;
-          safeToRetry?: boolean;
-          id?: string;
-          action?: string;
-          duplicateFields?: string[];
-          leadNumber?: string;
-          projectName?: string;
-          leadStatus?: string;
-          assignedOwner?: string;
-          assignmentGroup?: string;
-        }[] = [];
+        const rowResults: LeadImportRowResult[] = [];
+        leadImportRowResults = rowResults;
         for (let index = 0; index < records.length; index += 1) {
           const row = records[index];
           const missingRequired = requiredFields.filter((field) => !String(row[field] ?? '').trim());
@@ -886,6 +1122,7 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
               originalSubmissionId: String(
                 row.originalSubmissionId
                 || row.sourceSubmissionId
+                || (Array.isArray(rowKeys) ? rowKeys[index] : undefined)
                 || (req.get('Idempotency-Key') ? `${req.get('Idempotency-Key')}:${index + 1}` : ''),
               ) || undefined,
               countryCode,
@@ -900,106 +1137,206 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
         }
         let created = 0;
         let linkedEnquiries = 0;
-        let batchConflict: 'DUPLICATE_CONFLICT' | 'LEAD_MISMATCH' | undefined;
-        let batchConflictRow: number | undefined;
         const seenUploadContacts = new Set<string>();
-        for (let start = 0; start < inputs.length; start += LEAD_IMPORT_BATCH_SIZE) {
-          const batchInputs = inputs.slice(start, start + LEAD_IMPORT_BATCH_SIZE);
-          const duplicateMatches = await findLeadDuplicatesBatch(
-            prisma,
-            req.tenantId!,
-            batchInputs.map(({ input }) => leadDuplicateInputForEnquiry(input)),
-          );
-          const validRows: Array<{ index: number; input: LeadEnquiryInput }> = [];
-          for (let offset = 0; offset < batchInputs.length; offset += 1) {
-            const { index, input } = batchInputs[offset];
-            const keys = leadDuplicateContactKeys(leadDuplicateInputForEnquiry(input));
-            const duplicateFields = new Set(duplicateLeadFields(duplicateMatches[offset]));
-            let uploadedDuplicate = false;
-            for (const key of keys) {
-              const field: 'phone' | 'email' = key.startsWith('PHONE:') ? 'phone' : 'email';
-              if (seenUploadContacts.has(key)) {
-                duplicateFields.add(field);
-                uploadedDuplicate = true;
+        const importBatchSize = asyncLeadImport ? requestedBatchSize : LEAD_IMPORT_BATCH_SIZE;
+        for (let start = 0; start < inputs.length; start += importBatchSize) {
+          const batchInputs = inputs.slice(start, start + importBatchSize);
+          let validRows: Array<{ index: number; input: LeadEnquiryInput }>;
+          if (asyncLeadImport) {
+            validRows = batchInputs;
+          } else {
+            const duplicateMatches = await findLeadDuplicatesBatch(
+              prisma,
+              req.tenantId!,
+              batchInputs.map(({ input }) => leadDuplicateInputForEnquiry(input)),
+            );
+            validRows = [];
+            for (let offset = 0; offset < batchInputs.length; offset += 1) {
+              const { index, input } = batchInputs[offset];
+              const keys = leadDuplicateContactKeys(leadDuplicateInputForEnquiry(input));
+              const duplicateFields = new Set(duplicateLeadFields(duplicateMatches[offset]));
+              let uploadedDuplicate = false;
+              for (const key of keys) {
+                const field: 'phone' | 'email' = key.startsWith('PHONE:') ? 'phone' : 'email';
+                if (seenUploadContacts.has(key)) {
+                  duplicateFields.add(field);
+                  uploadedDuplicate = true;
+                }
+                seenUploadContacts.add(key);
               }
-              seenUploadContacts.add(key);
-            }
-            if (duplicateFields.size) {
-              const orderedFields: Array<'phone' | 'email'> = ['phone', 'email'];
-              const fields = orderedFields.filter((field) => duplicateFields.has(field));
-              const reason = `${duplicateLeadMessage(fields)}${uploadedDuplicate ? ' Duplicate also appears in this upload.' : ''}`;
-              errors.push({ index, row: index + 2, error: reason, duplicateFields: fields });
-              rowResults.push({ index, row: index + 2, status: 'failed', error: reason, duplicateFields: fields });
-            } else {
-              validRows.push({ index, input });
+              if (duplicateFields.size) {
+                const orderedFields: Array<'phone' | 'email'> = ['phone', 'email'];
+                const fields = orderedFields.filter((field) => duplicateFields.has(field));
+                const reason = `${duplicateLeadMessage(fields)}${uploadedDuplicate ? ' Duplicate also appears in this upload.' : ''}`;
+                rowResults.push({ index, row: index + 2, status: 'skipped', error: reason, duplicateFields: fields });
+              } else {
+                validRows.push({ index, input });
+              }
             }
           }
           if (!validRows.length) continue;
-          try {
-            const results = await processLeadEnquiryBatch(
-              validRows.map(({ input }) => input),
-              { rejectDuplicates: true },
-            );
-            created += results.filter((result) => result.action === 'NEW_LEAD').length;
-            linkedEnquiries += results.filter((result) => result.action !== 'NEW_LEAD').length;
-            leadImportCounts.createdCount = created;
-            leadImportCounts.linkedCount = linkedEnquiries;
-            results.forEach((result, offset) => {
-              const index = validRows[offset].index;
-              const lead = result.lead as {
-                leadNumber?: string | null;
-                status?: string;
-                owner?: { firstName?: string | null; lastName?: string | null } | null;
-                project?: { name?: string | null } | null;
-              } | null;
-              const assignment = validRows[offset].input.importAssignment;
+          if (asyncLeadImport) {
+            const batchNumber = stagedBatches.length;
+            const payload = validRows.map(({ index, input }) => ({
+              index,
+              input: {
+                ...input,
+                importAssignment: input.importAssignment
+                  ? { ...input.importAssignment, importJobId: importJob.id }
+                  : undefined,
+                enquiry: {
+                  ...input.enquiry,
+                  originalSubmissionId: input.enquiry.originalSubmissionId || `IMPORT:${importJob.id}:${index}`,
+                },
+              },
+            }));
+            stagedBatches.push({
+              jobId: importJob.id,
+              batchNumber,
+              payload: asJsonInput(payload),
+            });
+            queuedBookedBucketCount += validRows.filter(({ input }) =>
+              input.importAssignment?.status.toUpperCase() === 'BOOKED',
+            ).length;
+            continue;
+          }
+          const results = await processLeadEnquiryBatch(
+            validRows.map(({ input }) => input),
+            { rejectDuplicates: true },
+          );
+          created += results.filter((result) => result.action === 'NEW_LEAD').length;
+          linkedEnquiries += results.filter((result) =>
+            result.action !== 'NEW_LEAD'
+            && result.action !== 'DUPLICATE_CONFLICT'
+            && result.action !== 'LEAD_MISMATCH'
+            && result.action !== 'FAILED',
+          ).length;
+          leadImportCounts.createdCount = created;
+          leadImportCounts.linkedCount = linkedEnquiries;
+          results.forEach((result, offset) => {
+            const index = validRows[offset].index;
+            if (result.action === 'DUPLICATE_CONFLICT') {
+              const duplicateFields = result.duplicateFields || [];
+              const error = duplicateLeadMessage(duplicateFields);
+              rowResults.push({ index, row: index + 2, status: 'skipped', error, duplicateFields });
+              return;
+            }
+            if (result.action === 'LEAD_MISMATCH' || result.action === 'FAILED') {
+              const duplicateFields = result.action === 'LEAD_MISMATCH' ? result.duplicateFields || [] : [];
+              const error = result.action === 'LEAD_MISMATCH'
+                ? 'Multiple or changed duplicate matches require review.'
+                : result.error;
+              errors.push({ index, row: index + 2, error, ...(duplicateFields.length ? { duplicateFields } : {}) });
               rowResults.push({
                 index,
                 row: index + 2,
-                status: 'success',
-                id: result.leadId,
-                action: result.action,
-                leadNumber: lead?.leadNumber || undefined,
-                projectName: lead?.project?.name || undefined,
-                leadStatus: lead?.status || assignment?.status,
-                assignedOwner: [lead?.owner?.firstName, lead?.owner?.lastName].filter(Boolean).join(' ') || undefined,
-                assignmentGroup: assignment?.status.toUpperCase() === 'BOOKED'
-                  ? 'Booked Bucket'
-                  : assignment?.ownerId
-                  ? 'Mapped owner'
-                  : assignment?.userType || 'System Administrator fallback',
+                status: 'failed',
+                error,
+                ...(duplicateFields.length ? { duplicateFields } : {}),
               });
+              return;
+            }
+            const lead = result.lead as {
+              leadNumber?: string | null;
+              status?: string;
+              owner?: { firstName?: string | null; lastName?: string | null } | null;
+              project?: { name?: string | null } | null;
+            } | null;
+            const assignment = validRows[offset].input.importAssignment;
+            rowResults.push({
+              index,
+              row: index + 2,
+              status: 'success',
+              id: result.leadId,
+              action: result.action,
+              ...('assignmentWarning' in result && result.assignmentWarning ? { warning: result.assignmentWarning } : {}),
+              leadNumber: lead?.leadNumber || undefined,
+              projectName: lead?.project?.name || undefined,
+              leadStatus: lead?.status || assignment?.status,
+              assignedOwner: [lead?.owner?.firstName, lead?.owner?.lastName].filter(Boolean).join(' ') || undefined,
+              assignmentGroup: assignment?.status.toUpperCase() === 'BOOKED'
+                ? 'Booked Bucket'
+                : assignment?.ownerId
+                ? 'Mapped owner'
+                : assignment?.userType || 'System Administrator fallback',
             });
-          } catch (error: any) {
-            const batchRowIndex = typeof error?.rowIndex === 'number'
-              ? validRows[error.rowIndex]?.index ?? validRows[0].index
-              : validRows[0].index;
-            const row = batchRowIndex + 2;
-            const duplicateFields = Array.isArray(error?.duplicateFields)
-              ? error.duplicateFields.filter((field: unknown) => field === 'phone' || field === 'email')
-              : [];
-            const isDuplicate = error?.code === 'DUPLICATE_LEAD' || error?.message === 'DUPLICATE_LEAD';
-            if (error?.message === 'DUPLICATE_CONFLICT' || error?.message === 'LEAD_MISMATCH') {
-              batchConflict = error.message;
-              batchConflictRow = row;
-            }
-            const detail = isDuplicate
-              ? duplicateLeadMessage(duplicateFields)
-              : error?.message === 'DUPLICATE_CONFLICT' || error?.message === 'LEAD_MISMATCH'
-                ? 'Multiple or changed duplicate matches require review.'
-                : error?.validationErrors?.[0]?.message || error?.message || 'Invalid row';
-            const message = `Import stopped at row ${row}: ${detail}`;
-            for (const { index } of validRows) {
-              const rowError = index === batchRowIndex
-                ? message
-                : `Not imported because its transaction batch was rolled back after row ${row} failed.`;
-              errors.push({ index, row: index + 2, error: rowError, ...(isDuplicate ? { duplicateFields } : {}) });
-              rowResults.push({ index, row: index + 2, status: 'failed', error: rowError, ...(isDuplicate ? { duplicateFields } : {}) });
-            }
-          }
+          });
         }
         rowResults.sort((left, right) => left.index - right.index);
         errors.sort((left, right) => left.index - right.index);
+        if (asyncLeadImport) {
+          const failedCount = rowResults.filter((item) => item.status === 'failed').length;
+          const status = stagedBatches.length ? 'QUEUED' : failedCount ? 'FAILED' : 'COMPLETED';
+          const summary = buildLeadImportSummary(records.length, 0, rowResults);
+          const updateJob = prisma.leadImportJob.update({
+            where: { id: importJob.id, tenantId: req.tenantId! },
+            data: {
+              status,
+              processedCount: rowResults.length,
+              failedCount,
+              skippedCount: rowResults.filter((item) => item.status === 'skipped').length,
+              rowResults: asJsonInput(rowResults),
+              ...(stagedBatches.length ? {} : { completedAt: new Date() }),
+            },
+          });
+          if (stagedBatches.length) {
+            await prisma.$transaction([
+              ...Array.from({ length: Math.ceil(stagedBatches.length / 50) }, (_, chunk) =>
+                prisma.leadImportBatch.createMany({ data: stagedBatches.slice(chunk * 50, (chunk + 1) * 50) })),
+              updateJob,
+            ]);
+          } else {
+            await updateJob;
+          }
+          const bookedBucketSummary = {
+            leadCount: queuedBookedBucketCount,
+            ownerCount: bookedBucketOwnerCount,
+            isActive: bookedBucketSetting?.isActive ?? false,
+            warning: queuedBookedBucketCount > 0 && (!(bookedBucketSetting?.isActive) || bookedBucketOwnerCount === 0),
+            warningMessage: !(bookedBucketSetting?.isActive)
+              ? 'Booked Bucket is inactive; imported Booked leads were not moved.'
+              : bookedBucketOwnerCount === 0
+                ? 'No active Booked Bucket owners are configured; the Admin fallback was used.'
+                : null,
+          };
+          if (!stagedBatches.length) {
+            return res.status(201).json({
+              success: true,
+              data: {
+                count: 0,
+                linkedEnquiries: 0,
+                errors,
+                rowResults,
+                summary,
+                job: {
+                  id: importJob.id, status, totalRows: records.length, batchSize: requestedBatchSize,
+                  threads: requestedThreads, createdCount: 0, linkedCount: 0,
+                  processedCount: rowResults.length, failedCount,
+                  skippedCount: rowResults.filter((item) => item.status === 'skipped').length,
+                },
+                assignmentSummary: { bookedBucket: bookedBucketSummary },
+              },
+            });
+          }
+          return res.status(202).json({
+            success: true,
+            data: {
+              count: 0,
+              linkedEnquiries: 0,
+              errors,
+              rowResults,
+              summary: null,
+              job: {
+                id: importJob.id, status, totalRows: records.length, batchSize: requestedBatchSize,
+                threads: requestedThreads, createdCount: 0, linkedCount: 0,
+                processedCount: rowResults.length, failedCount,
+                skippedCount: rowResults.filter((item) => item.status === 'skipped').length,
+              },
+              assignmentSummary: { bookedBucket: bookedBucketSummary },
+            },
+          });
+        }
+
         const bookedBucketRows = rowResults.filter((item) => item.status === 'success' && item.leadStatus?.toUpperCase() === 'BOOKED');
         const bookedBucketSummary = {
           leadCount: bookedBucketRows.length,
@@ -1018,6 +1355,7 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
           : created + linkedEnquiries > 0
             ? 'PARTIAL'
             : 'FAILED';
+        const summary = buildLeadImportSummary(records.length, created + linkedEnquiries, rowResults);
         await prisma.leadImportJob.update({
           where: { id: importJob.id, tenantId: req.tenantId! },
           data: {
@@ -1025,6 +1363,7 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
             createdCount: created,
             linkedCount: linkedEnquiries,
             failedCount,
+            rowResults: asJsonInput(rowResults),
             completedAt: new Date(),
           },
         });
@@ -1040,23 +1379,21 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
               createdCount: created,
               linkedCount: linkedEnquiries,
               failedCount,
+              skippedCount: summary.skipped,
               status: importStatus,
               bookedBucket: bookedBucketSummary,
             },
           },
         });
         if (created + linkedEnquiries === 0 && errors.length) {
-          const hasDuplicate = errors.some((item) => item.duplicateFields?.length);
-          return res.status(hasDuplicate || batchConflict ? 409 : 400).json({
-            success: false,
-            ...(batchConflict ? { action: batchConflict, row: batchConflictRow, importedCount: 0 } : {}),
-            code: hasDuplicate ? 'DUPLICATE_LEAD' : undefined,
-            error: errors[0].error,
+          return res.status(201).json({
+            success: true,
             data: {
               count: 0,
               linkedEnquiries: 0,
               errors,
               rowResults,
+              summary,
               job: { id: importJob.id, status: importStatus, totalRows: records.length, createdCount: created, linkedCount: linkedEnquiries, failedCount },
               assignmentSummary: { bookedBucket: bookedBucketSummary },
             },
@@ -1069,6 +1406,7 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
             linkedEnquiries,
             errors,
             rowResults,
+            summary,
             job: { id: importJob.id, status: importStatus, totalRows: records.length, createdCount: created, linkedCount: linkedEnquiries, failedCount },
             assignmentSummary: { bookedBucket: bookedBucketSummary },
           },
@@ -1103,24 +1441,18 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
             rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid Unit values.', safeToRetry: true });
             continue;
           }
-          try {
-            const result = await createUnitRecord(req.tenantId!, req.user!.id, validation.data);
-            if (result.status !== 201) {
-              rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
-            } else {
-              rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
-            }
-          } catch (error) {
-            console.error('Unit import failed:', error);
-            const duplicate = error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
-            rowResults.push({ index, status: 'failed', error: duplicate ? 'A Unit with this number or generated code already exists.' : 'This Unit could not be created.', safeToRetry: duplicate });
+          const result = await createUnitRecord(req.tenantId!, req.user!.id, validation.data);
+          if (result.status >= 500) throw new Error(result.error || 'Unit creation failed on the server.');
+          if (result.status !== 201) {
+            rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+          } else {
+            rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
           }
         }
         const count = rowResults.filter((row) => row.status === 'success').length;
         const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
-        return res.status(count ? 201 : 400).json({
-          success: count > 0,
-          ...(count ? {} : { error: errors[0]?.error || 'No Units were imported.' }),
+        return res.status(201).json({
+          success: true,
           data: { count, errors, rowResults },
         });
       }
@@ -1143,32 +1475,27 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
             rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid Activity values.', safeToRetry: true });
             continue;
           }
-          try {
-            const leadIds = new Set([parsed.data.leadId, parsed.data.customerId].filter((id): id is string => Boolean(id)));
-            let missingLead = false;
-            for (const id of leadIds) {
-              if (!await prisma.lead.findFirst({ where: { id, tenantId: req.tenantId! }, select: { id: true } })) {
-                missingLead = true;
-                break;
-              }
+          const leadIds = new Set([parsed.data.leadId, parsed.data.customerId].filter((id): id is string => Boolean(id)));
+          let missingLead = false;
+          for (const id of leadIds) {
+            if (!await prisma.lead.findFirst({ where: { id, tenantId: req.tenantId! }, select: { id: true } })) {
+              missingLead = true;
+              break;
             }
-            if (missingLead) {
-              rowResults.push({ index, status: 'failed', error: 'Linked lead was not found in this company.', safeToRetry: true });
-              continue;
-            }
-            const result = await createActivityRecord(req, parsed.data);
-            if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
-            else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
-          } catch (error) {
-            console.error('Activity import failed:', error);
-            rowResults.push({ index, status: 'failed', error: 'This Activity could not be created.', safeToRetry: false });
           }
+          if (missingLead) {
+            rowResults.push({ index, status: 'failed', error: 'Linked lead was not found in this company.', safeToRetry: true });
+            continue;
+          }
+          const result = await createActivityRecord(req, parsed.data);
+          if (result.status >= 500) throw new Error(result.error || 'Activity creation failed on the server.');
+          if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+          else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
         }
         const count = rowResults.filter((row) => row.status === 'success').length;
         const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
-        return res.status(count ? 201 : 400).json({
-          success: count > 0,
-          ...(count ? {} : { error: errors[0]?.error || 'No Activities were imported.' }),
+        return res.status(201).json({
+          success: true,
           data: { count, errors, rowResults },
         });
       }
@@ -1187,20 +1514,15 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
             rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.join('.')}: ${issue.message}` : 'Invalid Call Detail values.', safeToRetry: true });
             continue;
           }
-          try {
-            const result = await createCallDetailRecord(req, parsed.data);
-            if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
-            else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
-          } catch (error) {
-            console.error('Call Detail import failed:', error);
-            rowResults.push({ index, status: 'failed', error: 'This Call Detail could not be created.', safeToRetry: false });
-          }
+          const result = await createCallDetailRecord(req, parsed.data);
+          if (result.status >= 500) throw new Error(result.error || 'Call Detail creation failed on the server.');
+          if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+          else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
         }
         const count = rowResults.filter((row) => row.status === 'success').length;
         const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
-        return res.status(count ? 201 : 400).json({
-          success: count > 0,
-          ...(count ? {} : { error: errors[0]?.error || 'No Call Details were imported.' }),
+        return res.status(201).json({
+          success: true,
           data: { count, errors, rowResults },
         });
       }
@@ -1237,31 +1559,26 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
             rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.join('.')}: ${issue.message}` : 'Invalid Task values.', safeToRetry: true });
             continue;
           }
-          try {
-            const lead = await prisma.lead.findFirst({ where: { id: parsed.data.leadId!, tenantId: req.tenantId! }, select: { id: true } });
-            if (!lead) {
-              rowResults.push({ index, status: 'failed', error: 'Linked Lead was not found in this company.', safeToRetry: true });
-              continue;
-            }
-            const relatedId = String(row.sf_WhatId || '').trim();
-            const relatedField = await resolveTaskRelatedTo(validateReferences, relatedId);
-            if (!relatedField) {
-              rowResults.push({ index, status: 'failed', error: 'Related To must identify one accessible Site Visit, Project or Unit.', safeToRetry: true });
-              continue;
-            }
-            const result = await createActivityRecord(req, { ...parsed.data, [relatedField]: relatedId }, true);
-            if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
-            else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
-          } catch (error) {
-            console.error('Task import failed:', error);
-            rowResults.push({ index, status: 'failed', error: 'This Task could not be created.', safeToRetry: false });
+          const lead = await prisma.lead.findFirst({ where: { id: parsed.data.leadId!, tenantId: req.tenantId! }, select: { id: true } });
+          if (!lead) {
+            rowResults.push({ index, status: 'failed', error: 'Linked Lead was not found in this company.', safeToRetry: true });
+            continue;
           }
+          const relatedId = String(row.sf_WhatId || '').trim();
+          const relatedField = await resolveTaskRelatedTo(validateReferences, relatedId);
+          if (!relatedField) {
+            rowResults.push({ index, status: 'failed', error: 'Related To must identify one accessible Site Visit, Project or Unit.', safeToRetry: true });
+            continue;
+          }
+          const result = await createActivityRecord(req, { ...parsed.data, [relatedField]: relatedId }, true);
+          if (result.status >= 500) throw new Error(result.error || 'Task creation failed on the server.');
+          if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
+          else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
         }
         const count = rowResults.filter((row) => row.status === 'success').length;
         const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
-        return res.status(count ? 201 : 400).json({
-          success: count > 0,
-          ...(count ? {} : { error: errors[0]?.error || 'No Tasks were imported.' }),
+        return res.status(201).json({
+          success: true,
           data: { count, errors, rowResults },
         });
       }
@@ -1310,22 +1627,19 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
               continue;
             }
             const result = await createSiteVisitRecord(req, { ...parsed.data, ...(customFields.length ? { customFields: custom.data } : {}) });
+            if (result.status >= 500) throw new Error(result.error || 'Site visit creation failed on the server.');
             if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
             else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
           } catch (error) {
             const knownError = siteVisitCreationError(error);
             if (knownError) rowResults.push({ index, status: 'failed', error: knownError.error, safeToRetry: true });
-            else {
-              console.error('SiteVisit import failed:', error);
-              rowResults.push({ index, status: 'failed', error: 'This SiteVisit could not be created.', safeToRetry: false });
-            }
+            else throw error;
           }
         }
         const count = rowResults.filter((row) => row.status === 'success').length;
         const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
-        return res.status(count ? 201 : 400).json({
-          success: count > 0,
-          ...(count ? {} : { error: errors[0]?.error || 'No SiteVisits were imported.' }),
+        return res.status(201).json({
+          success: true,
           data: { count, errors, rowResults },
         });
       }
@@ -1365,22 +1679,19 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
           }
           try {
             const result = await createFollowUpRecord(req, parsed.data);
+            if (result.status >= 500) throw new Error(result.error || 'Follow-up creation failed on the server.');
             if (result.status !== 201) rowResults.push({ index, status: 'failed', error: result.error, safeToRetry: true });
             else rowResults.push({ index, status: 'success', id: result.data.id, action: 'CREATE' });
           } catch (error) {
             if (error instanceof DuplicateScheduledFollowUpError) {
               rowResults.push({ index, status: 'failed', error: error.message, safeToRetry: true });
-            } else {
-              console.error('FollowUp import failed:', error);
-              rowResults.push({ index, status: 'failed', error: 'This FollowUp could not be created.', safeToRetry: false });
-            }
+            } else throw error;
           }
         }
         const count = rowResults.filter((row) => row.status === 'success').length;
         const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
-        return res.status(count ? 201 : 400).json({
-          success: count > 0,
-          ...(count ? {} : { error: errors[0]?.error || 'No FollowUps were imported.' }),
+        return res.status(201).json({
+          success: true,
           data: { count, errors, rowResults },
         });
       }
@@ -1412,19 +1723,13 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
             rowResults.push({ index, status: 'failed', error: issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid Project values.', safeToRetry: true });
             continue;
           }
-          try {
-            const result = await createProjectRecord(req.tenantId!, req.user!.id, validation.data);
-            rowResults.push({ index, status: 'success', id: result.project.id, action: 'CREATE', ...(result.warning ? { warning: result.warning } : {}) });
-          } catch (error) {
-            console.error('Project import failed:', error);
-            rowResults.push({ index, status: 'failed', error: 'This Project could not be created.', safeToRetry: false });
-          }
+          const result = await createProjectRecord(req.tenantId!, req.user!.id, validation.data);
+          rowResults.push({ index, status: 'success', id: result.project.id, action: 'CREATE', ...(result.warning ? { warning: result.warning } : {}) });
         }
         const count = rowResults.filter((row) => row.status === 'success').length;
         const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error }));
-        return res.status(count ? 201 : 400).json({
-          success: count > 0,
-          ...(count ? {} : { error: errors[0]?.error || 'No Projects were imported.' }),
+        return res.status(201).json({
+          success: true,
           data: { count, errors, rowResults },
         });
       }
@@ -1453,9 +1758,8 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
     const errors = rowResults.filter((row) => row.status === 'failed').map(({ index, error }) => ({ index, error: error || 'Invalid row' }));
     const finalResult = { ...result, errors, rowResults };
     if (result.created === 0 && errors.length > 0) {
-      return res.status(400).json({
-        success: false,
-        error: `No records were imported. ${errors[0].error}`,
+      return res.status(201).json({
+        success: true,
         data: finalResult,
       });
     }
@@ -1463,24 +1767,56 @@ router.post('/import', requirePermission('DATA_IMPORT'), (req: AuthRequest, res:
   } catch (error: any) {
     if (leadImportJobId) {
       try {
+        const rowResults = leadImportRowResults ?? [];
+        const existingIndexes = new Set(rowResults.map((row) => row.index));
+        if (leadImportCounts) {
+          for (let index = 0; index < leadImportCounts.totalRows; index += 1) {
+            if (!existingIndexes.has(index)) {
+              rowResults.push({
+                index,
+                row: index + 2,
+                status: 'failed',
+                error: 'The row was not processed because the import stopped after a server error.',
+              });
+            }
+          }
+        }
+        rowResults.sort((left, right) => left.index - right.index);
+        const failedCount = rowResults.filter((row) => row.status === 'failed').length;
+        const importedCount = leadImportCounts?.createdCount ?? 0;
         await prisma.leadImportJob.update({
           where: { id: leadImportJobId, tenantId: req.tenantId! },
           data: {
-            status: leadImportCounts && leadImportCounts.createdCount + leadImportCounts.linkedCount > 0 ? 'PARTIAL' : 'FAILED',
+            status: importedCount + (leadImportCounts?.linkedCount ?? 0) > 0 ? 'PARTIAL' : 'FAILED',
             ...(leadImportCounts ? {
               createdCount: leadImportCounts.createdCount,
               linkedCount: leadImportCounts.linkedCount,
-              failedCount: Math.max(0, leadImportCounts.totalRows - leadImportCounts.createdCount - leadImportCounts.linkedCount),
+              failedCount,
+              rowResults: asJsonInput(rowResults),
             } : {}),
             completedAt: new Date(),
           },
         });
       } catch (jobError) {
-        console.error('Unable to mark the Lead import job as failed:', jobError);
+        console.error(`Unable to update failed Lead import job ${leadImportJobId}:`, jobError);
       }
     }
-    console.error('Data import error:', error);
-    res.status(400).json({ success: false, error: error.message || 'Import failed' });
+    console.error(`Data import failed for job ${leadImportJobId || 'not-created'}:`, error);
+    const errorMessage = error instanceof Error && error.message.trim()
+      ? error.message
+      : 'Unknown server error.';
+    const errorCode = error instanceof Prisma.PrismaClientKnownRequestError
+      ? error.code
+      : undefined;
+    return res.status(500).json({
+      success: false,
+      error: 'The import failed because of a server error.',
+      details: {
+        jobId: leadImportJobId || null,
+        message: errorMessage,
+        ...(errorCode ? { code: errorCode } : {}),
+      },
+    });
   }
 });
 
@@ -1843,6 +2179,9 @@ router.post('/update', requirePermission('DATA_UPDATE'), (req: AuthRequest, res:
       const object = await getObjectDefinition(req.tenantId!, objectName.trim());
       if (!object) return res.status(404).json({ success: false, error: 'Object not found' });
       if (object.objectType === 'custom') {
+        if (object.approvalDataSource) {
+          return res.status(405).json({ success: false, error: 'Linked approval records are read-only', notProcessed: true });
+        }
         if (new Set(fields).size !== fields.length) {
           return res.status(400).json({ success: false, error: 'Map each CRM field only once.', notProcessed: true });
         }

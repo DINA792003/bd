@@ -97,18 +97,42 @@ export const createApp = () => {
     credentials: true,
   }));
 
+  const isLeadImportStatusRead = (req: express.Request) =>
+    req.method === 'GET' && /^\/api\/data-administration\/import\/lead-jobs\/[^/]+\/?$/.test(req.path);
+  const isImportSubmission = (req: express.Request) =>
+    req.method === 'POST' && /^\/api\/data-administration\/import\/?$/.test(req.path);
+  const rateLimitHandler = (req: express.Request, res: express.Response) => sendApiError(req, res, {
+    status: 429,
+    code: 'RATE_LIMITED',
+    message: 'Too many requests',
+  });
   const limiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 1000,
+    max: 100000,
     standardHeaders: true,
     legacyHeaders: false,
-    handler: (req, res) => sendApiError(req, res, {
-      status: 429,
-      code: 'RATE_LIMITED',
-      message: 'Too many requests',
-    }),
+    skip: (req) => isLeadImportStatusRead(req) || isImportSubmission(req),
+    handler: rateLimitHandler,
   });
   app.use(limiter);
+  const leadImportStatusLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 20000,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => !isLeadImportStatusRead(req),
+    handler: rateLimitHandler,
+  });
+  app.use(leadImportStatusLimiter);
+  const importSubmissionLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10000,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => !isImportSubmission(req),
+    handler: rateLimitHandler,
+  });
+  app.use(importSubmissionLimiter);
 
   app.use('/api/data-administration/import', express.json({ limit: '100mb' }));
   app.use(express.json({ limit: '10mb' }));
@@ -226,6 +250,9 @@ export const createApp = () => {
 const app = createApp();
 
 if (require.main === module) {
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled API promise rejection:', reason);
+  });
   try {
     assertApiKeyEncryptionConfigured();
   } catch (error) {
@@ -242,18 +269,20 @@ if (require.main === module) {
       console.error('Normalize overdue scheduled items error:', error);
     });
   };
-  normalizeOverdueItems();
-  const overdueItemsTimer = setInterval(normalizeOverdueItems, 60_000);
+  // In PM2 cluster mode only instance 0 runs background jobs (outside PM2 NODE_APP_INSTANCE is unset).
+  const isPrimaryInstance = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
+  if (isPrimaryInstance) normalizeOverdueItems();
+  const overdueItemsTimer = setInterval(() => { if (isPrimaryInstance) normalizeOverdueItems(); }, 60_000);
   overdueItemsTimer.unref();
   const sweepPresence = () => {
     void sweepIdleSessions().catch((error) => {
       console.error('Presence sweep error', error instanceof Error ? error.name : 'error');
     });
   };
-  sweepPresence();
-  const presenceTimer = setInterval(sweepPresence, 30_000);
+  if (isPrimaryInstance) sweepPresence();
+  const presenceTimer = setInterval(() => { if (isPrimaryInstance) sweepPresence(); }, 30_000);
   presenceTimer.unref();
-  const stopSiteVisitMissedScheduler = startSiteVisitMissedScheduler();
+  const stopSiteVisitMissedScheduler = isPrimaryInstance ? startSiteVisitMissedScheduler() : () => undefined;
   const server = app.listen(PORT, () => {
     console.log(`DCT CRM API server running on port ${PORT}`);
   });

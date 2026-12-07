@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '@dct-crm/db';
 import rrQueuesRouter from './rrQueues';
 
+const access = vi.hoisted(() => ({ canEditUser: true }));
+
 vi.mock('@dct-crm/db', () => ({
   prisma: {
     rRQueue: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), deleteMany: vi.fn() },
@@ -23,6 +25,10 @@ vi.mock('../middleware/auth', () => ({
   },
 }));
 
+vi.mock('../middleware/authorization', () => ({
+  authorize: () => (_req: any, res: any, next: any) =>
+    access.canEditUser ? next() : res.status(403).json({ success: false, error: 'Insufficient permissions' }),
+}));
 
 const servers: Array<ReturnType<ReturnType<typeof express>['listen']>> = [];
 
@@ -31,7 +37,7 @@ afterEach(async () => {
   servers.length = 0;
 });
 
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => { vi.clearAllMocks(); access.canEditUser = true; });
 
 async function request(method: string, path: string, body?: unknown) {
   const app = express();
@@ -49,6 +55,13 @@ async function request(method: string, path: string, body?: unknown) {
 }
 
 describe('RRQueue API validation', () => {
+  it('requires User edit permission to change member availability', async () => {
+    access.canEditUser = false;
+    const response = await request('PUT', '/api/rrqueues/queue-1/members/member-1', { isAvailable: false });
+    expect(response.status).toBe(403);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('rejects an empty queue name', async () => {
     const response = await request('POST', '/api/rrqueues', { name: '' });
     expect(response.status).toBe(400);
@@ -140,10 +153,11 @@ describe('RRQueue API validation', () => {
   });
 
   it('ignores the removed external user ID on member updates', async () => {
-    const member = { id: 'member-1', name: 'UID-4328', rrQueueId: 'queue-1', tenantId: 'tenant-1', userId: 'user-1', userType: 'Sales', activeMember: true, user: { id: 'user-1', firstName: 'Sneha', lastName: 'S' } };
+    const member = { id: 'member-1', name: 'UID-4328', rrQueueId: 'queue-1', tenantId: 'tenant-1', userId: 'user-1', userType: 'Sales', activeMember: true, isAvailable: true, user: { id: 'user-1', firstName: 'Sneha', lastName: 'S' } };
     const updateMember = vi.fn().mockResolvedValue(member);
     const history = vi.fn();
     vi.mocked(prisma.$transaction).mockImplementation(((callback: any) => callback({
+      $queryRaw: vi.fn(),
       rRQueueMember: { findFirst: vi.fn().mockResolvedValue(member), update: updateMember },
       user: { findFirst: vi.fn().mockResolvedValue({ firstName: 'Admin', lastName: 'User' }) },
       rRQueueHistory: { createMany: history },
@@ -157,11 +171,12 @@ describe('RRQueue API validation', () => {
   });
 
   it('updates the member user lookup', async () => {
-    const member = { id: 'member-1', name: 'UID-4328', rrQueueId: 'queue-1', tenantId: 'tenant-1', userId: 'user-1', userType: 'Sales', activeMember: true, user: { id: 'user-1', firstName: 'Sneha', lastName: 'S' } };
+    const member = { id: 'member-1', name: 'UID-4328', rrQueueId: 'queue-1', tenantId: 'tenant-1', userId: 'user-1', userType: 'Sales', activeMember: true, isAvailable: true, user: { id: 'user-1', firstName: 'Sneha', lastName: 'S' } };
     const updateMember = vi.fn().mockResolvedValue({ ...member, userId: 'user-2' });
     const history = vi.fn();
-    const findUser = vi.fn().mockResolvedValueOnce({ id: 'user-2', firstName: 'New', lastName: 'User' }).mockResolvedValueOnce({ firstName: 'Admin', lastName: 'User' });
+    const findUser = vi.fn().mockResolvedValueOnce({ id: 'user-2', firstName: 'New', lastName: 'User', workMode: false }).mockResolvedValueOnce({ firstName: 'Admin', lastName: 'User' });
     vi.mocked(prisma.$transaction).mockImplementation(((callback: any) => callback({
+      $queryRaw: vi.fn(),
       rRQueueMember: { findFirst: vi.fn().mockResolvedValue(member), update: updateMember },
       user: { findFirst: findUser },
       rRQueueHistory: { createMany: history },
@@ -179,9 +194,9 @@ describe('RRQueue API validation', () => {
       },
     }));
     expect(updateMember).toHaveBeenCalledWith(expect.objectContaining({
-      data: { userId: 'user-2' },
+      data: { userId: 'user-2', isAvailable: false },
     }));
-    expect(history).toHaveBeenCalledWith(expect.objectContaining({ data: [expect.objectContaining({ field: 'UID-4328 - User', originalValue: 'Sneha S', newValue: 'New User' })] }));
+    expect(history).toHaveBeenCalledWith(expect.objectContaining({ data: expect.arrayContaining([expect.objectContaining({ field: 'UID-4328 - User', originalValue: 'Sneha S', newValue: 'New User' }), expect.objectContaining({ field: 'UID-4328 - Available', originalValue: 'Yes', newValue: 'No' })]) }));
   });
 
   it('updates eligible-user counts and history when availability changes', async () => {
@@ -205,9 +220,10 @@ describe('RRQueue API validation', () => {
     const findOtherMemberships = vi.fn().mockResolvedValue([otherMembership]);
     const historyCreate = vi.fn();
     vi.mocked(prisma.$transaction).mockImplementation(((callback: any) => callback({
+      $queryRaw: vi.fn(),
       rRQueueMember: { findFirst: vi.fn().mockResolvedValue(member), update: updateMember, findMany: findOtherMemberships },
       rRQueue: { update: updateQueue },
-      user: { findFirst: vi.fn().mockResolvedValue({ firstName: 'Admin', lastName: 'User' }) },
+      user: { findFirst: vi.fn().mockResolvedValue({ firstName: 'Admin', lastName: 'User' }), update: vi.fn() },
       rRQueueHistory: { createMany: history, create: historyCreate },
     })) as any);
 
@@ -247,8 +263,9 @@ describe('RRQueue API validation', () => {
       weekOff: false,
     };
     const transaction = {
+      $queryRaw: vi.fn(),
       rRQueue: { findFirst: vi.fn().mockResolvedValue({ id: 'queue-1' }), update: vi.fn() },
-      user: { findFirst: vi.fn().mockResolvedValue({ id: 'user-1' }) },
+      user: { findFirst: vi.fn().mockResolvedValue({ id: 'user-1' }), findFirstOrThrow: vi.fn().mockResolvedValue({ workMode: false }) },
       rRQueueMember: {
         findUnique: vi.fn().mockResolvedValue(null),
         findFirst: vi.fn().mockResolvedValue(null),
@@ -263,7 +280,7 @@ describe('RRQueue API validation', () => {
 
     expect(response.status).toBe(201);
     expect(transaction.rRQueueMember.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ name: 'UID-0001', userId: 'user-1' }),
+      data: expect.objectContaining({ name: 'UID-0001', userId: 'user-1', isAvailable: false }),
     }));
     expect(transaction.rRQueueMember.findFirst).toHaveBeenCalledWith({
       where: { rrQueueId: 'queue-1', userId: 'user-1', userType: 'Sales' },
@@ -279,8 +296,9 @@ describe('RRQueue API validation', () => {
       activeMember: true,
     };
     const transaction = {
+      $queryRaw: vi.fn(),
       rRQueue: { findFirst: vi.fn().mockResolvedValue({ id: 'queue-1' }), update: vi.fn() },
-      user: { findFirst: vi.fn().mockResolvedValue({ id: 'user-1', profile: { name: 'Sales Executive' } }) },
+      user: { findFirst: vi.fn().mockResolvedValue({ id: 'user-1', profile: { name: 'Sales Executive' } }), findFirstOrThrow: vi.fn().mockResolvedValue({ workMode: true }) },
       rRQueueMember: {
         findUnique: vi.fn().mockResolvedValue(null),
         findFirst: vi.fn().mockResolvedValue(null),
@@ -311,6 +329,7 @@ describe('RRQueue API validation', () => {
       id: 'member-1',
       rrQueueId: 'queue-1',
       tenantId: 'tenant-1',
+      userId: 'user-1',
       activeMember: true,
       isAvailable: true,
       isWorking: true,
@@ -321,6 +340,7 @@ describe('RRQueue API validation', () => {
     const updateQueue = vi.fn().mockResolvedValue({});
     const history = vi.fn();
     vi.mocked(prisma.$transaction).mockImplementation(((callback: any) => callback({
+      $queryRaw: vi.fn(),
       rRQueueMember: { findFirst: vi.fn().mockResolvedValue({ ...member, name: 'UID-4328', user: { firstName: 'Sneha', lastName: 'S', isActive: true } }), delete: deleteMember },
       rRQueue: { update: updateQueue },
       user: { findFirst: vi.fn().mockResolvedValue({ firstName: 'Admin', lastName: 'User' }) },

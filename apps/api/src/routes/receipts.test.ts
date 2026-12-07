@@ -3,7 +3,6 @@ import type { NextFunction, Request, Response as ExpressResponse } from 'express
 import type { Server } from 'http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import receiptsRouter from './receipts';
-import { RECEIPT_APPROVAL_REVIEWER_USER_IDS } from '@dct-crm/shared';
 
 const database = vi.hoisted(() => ({
   leadFindFirst: vi.fn(),
@@ -34,6 +33,7 @@ const database = vi.hoisted(() => ({
   tenantFindFirst: vi.fn(),
   fieldDefinitionFindFirst: vi.fn(),
   reviewer: { id: '', profileName: 'MIS', isAdmin: false, isSuperAdmin: false },
+  approvalPermissions: ['MIS_APPROVAL_REVIEW', 'FINANCE_APPROVAL_REVIEW'] as string[],
 }));
 const recordAccess = vi.hoisted(() => ({
   getReportRecordAccessClause: vi.fn(async (): Promise<{ ownerId: string } | null> => null),
@@ -64,7 +64,11 @@ vi.mock('../middleware/auth', () => ({
 
 vi.mock('../middleware/authorization', () => ({
   authorize: () => (_req: Request, _res: ExpressResponse, next: NextFunction) => next(),
-  authorizeEffectivePermission: () => (_req: Request, _res: ExpressResponse, next: NextFunction) => next(),
+  authorizeEffectivePermission: (permission: string) => (_req: Request, res: ExpressResponse, next: NextFunction) => {
+    if (permission !== 'MIS_APPROVAL_REVIEW' && permission !== 'FINANCE_APPROVAL_REVIEW') return next();
+    if (database.reviewer.isSuperAdmin || database.approvalPermissions.includes(permission)) return next();
+    return res.status(403).json({ success: false, error: 'Insufficient permissions' });
+  },
 }));
 
 vi.mock('../middleware/audit', () => ({ auditLog: vi.fn() }));
@@ -399,10 +403,11 @@ describe('receipts API', () => {
       },
       sequence: { upsert: database.sequenceUpsert },
     }));
-    database.reviewer.id = RECEIPT_APPROVAL_REVIEWER_USER_IDS.mis;
+    database.reviewer.id = 'mis-reviewer';
     database.reviewer.profileName = 'MIS';
     database.reviewer.isAdmin = false;
     database.reviewer.isSuperAdmin = false;
+    database.approvalPermissions = ['MIS_APPROVAL_REVIEW', 'FINANCE_APPROVAL_REVIEW'];
   });
 
   afterEach(async () => {
@@ -461,10 +466,13 @@ describe('receipts API', () => {
     }));
   });
 
-  it('requires a transaction ID for receipts', async () => {
-    const response = await requestReceipt({ ...input, transactionId: '' });
-    expect(response.status).toBe(400);
-    expect(database.receiptCreate).not.toHaveBeenCalled();
+  it.each([undefined, null, '', '   '])('creates an initial receipt without a transaction ID (%s)', async (transactionId) => {
+    const response = await requestReceipt({ ...input, transactionId });
+    expect(response.status).toBe(201);
+    expect(database.receiptCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ transactionId: null }),
+    }));
+    expect(database.receiptFindTransaction).not.toHaveBeenCalled();
   });
 
   it('blocks duplicate transaction IDs within the tenant', async () => {
@@ -572,7 +580,7 @@ describe('receipts API', () => {
       where: { id: 'refund-a', tenantId: 'tenant-a', status: 'PENDING_APPROVAL' },
       data: expect.objectContaining({
         status: 'APPROVED',
-        reviewedById: RECEIPT_APPROVAL_REVIEWER_USER_IDS.mis,
+        reviewedById: 'mis-reviewer',
         reviewNote: 'Verified',
       }),
     }));
@@ -605,6 +613,23 @@ describe('receipts API', () => {
         amount: 50000,
       }),
     }));
+  });
+
+  it('creates a customer receipt without a transaction ID', async () => {
+    database.receiptFindStage.mockResolvedValue({ id: 'initial-receipt' });
+    const response = await requestCustomerReceipt({ ...input, transactionId: '  ' });
+    expect(response.status).toBe(201);
+    expect(database.receiptCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ transactionId: null, approvalStage: 'FINANCE' }),
+    }));
+    expect(database.receiptFindTransaction).not.toHaveBeenCalled();
+  });
+
+  it('still rejects duplicate transaction IDs for customer receipts', async () => {
+    database.receiptFindTransaction.mockResolvedValue({ id: 'existing-receipt' });
+    const response = await requestCustomerReceipt();
+    expect(response.status).toBe(409);
+    expect(database.receiptCreate).not.toHaveBeenCalled();
   });
 
   it('accepts a receipt for the saved Villa Corpus Fund after the Villa price is paid', async () => {
@@ -824,14 +849,17 @@ describe('receipts API', () => {
     expect(new Uint8Array(await response.arrayBuffer()).slice(0, 4)).toEqual(new Uint8Array([37, 80, 68, 70]));
   });
 
-  it('sends the complete approval queue to MIS Quotation Reviewer profiles and administrators', async () => {
+  it('requires MIS approval permission independently of profile name', async () => {
     database.reviewer.profileName = 'MIS';
     database.reviewer.id = 'other-mis-user';
+    database.approvalPermissions = [];
     const forbidden = await getApprovals();
     expect(forbidden.status).toBe(403);
+    expect((await requestReview('receipt-a', { decision: 'APPROVE' })).status).toBe(403);
 
-    database.reviewer.profileName = 'MIS Quotation Reviewer';
+    database.reviewer.profileName = 'Any profile';
     database.reviewer.id = 'mis-profile-user';
+    database.approvalPermissions = ['MIS_APPROVAL_REVIEW'];
     recordAccess.getReportRecordAccessClause.mockResolvedValue({ ownerId: 'another-user' });
     database.receiptFindMany.mockResolvedValue([{ id: 'receipt-a', approvalStatus: 'PENDING_APPROVAL' }]);
     const response = await getApprovals();
@@ -849,6 +877,7 @@ describe('receipts API', () => {
     database.reviewer.id = 'admin-a';
     database.reviewer.profileName = 'Admin';
     database.reviewer.isAdmin = true;
+    database.approvalPermissions = ['MIS_APPROVAL_REVIEW'];
     expect((await getApprovals()).status).toBe(200);
   });
 
@@ -889,6 +918,10 @@ describe('receipts API', () => {
       where: { id: 'booking-a', tenantId: 'tenant-a', status: 'RESERVED' },
       data: { status: 'BOOKED', ownerId: 'crm-a' },
     });
+    expect(database.unitUpdateMany).toHaveBeenCalledWith({
+      where: { id: 'unit-a', tenantId: 'tenant-a', status: 'RESERVED' },
+      data: { status: 'BOOKED' },
+    });
     expect(database.moveLeadToBookedBucket).toHaveBeenCalledWith(
       'lead-a',
       'booking',
@@ -897,9 +930,22 @@ describe('receipts API', () => {
     );
   });
 
-  it('serves the complete receipt list to Finance-profile users and administrators', async () => {
-    database.reviewer.profileName = 'Finance Team';
+  it('does not approve a booking if its unit is no longer reserved', async () => {
+    database.unitUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+    const response = await requestReview('receipt-a', { decision: 'APPROVE', note: 'Details verified' });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'The associated unit is no longer reserved and cannot be marked booked',
+    });
+  });
+
+  it('requires Finance approval permission independently of profile name', async () => {
+    database.reviewer.profileName = 'Any profile';
     database.reviewer.id = 'other-finance-user';
+    database.approvalPermissions = ['FINANCE_APPROVAL_REVIEW'];
     database.receiptFindMany.mockResolvedValue([{ id: 'receipt-a', approvalStage: 'FINANCE' }]);
     const response = await getFinanceApprovals();
     expect(response.status).toBe(200);
@@ -923,12 +969,14 @@ describe('receipts API', () => {
     }));
 
     database.reviewer.id = 'sales-a';
-    database.reviewer.profileName = 'Sales';
+    database.reviewer.profileName = 'Finance';
+    database.approvalPermissions = ['MIS_APPROVAL_REVIEW'];
     expect((await getFinanceApprovals()).status).toBe(403);
 
     database.reviewer.id = 'admin-a';
     database.reviewer.profileName = 'Admin';
     database.reviewer.isAdmin = true;
+    database.approvalPermissions = ['FINANCE_APPROVAL_REVIEW'];
     expect((await getFinanceApprovals()).status).toBe(200);
   });
 

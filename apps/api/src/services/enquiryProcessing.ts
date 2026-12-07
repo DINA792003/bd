@@ -20,9 +20,17 @@ import {
 import {
   assignLeadToProjectRoundRobinInTransaction,
   assignSiteVisitToSVCInTransaction,
+  createSalesforceLeadRRBatchContext,
+  persistSalesforceLeadRRBatchContext,
+  rollbackSalesforceLeadRRBatchAssignments,
+  type SalesforceLeadRRBatchContext,
   type RRMemberUserType,
 } from './rrQueue';
-import { createEnquiryInTransaction, createEnquiryInTransactionWithStatus } from './enquiryService';
+import {
+  createEnquiryInTransaction,
+  createEnquiryInTransactionWithStatus,
+  reserveEnquiryNumbers,
+} from './enquiryService';
 import { extractEnquiryAttributes, extractMatchedEnquiryAttributes } from './enquiryFieldMap';
 import {
   asCustomFieldObject,
@@ -73,6 +81,18 @@ export interface EnquiryMetadata {
 }
 
 type LeadCreateData = ReturnType<typeof leadCreateSchema.parse>;
+type PreloadedLeadOwner = { id: string; profile: { name: string } | null };
+
+const idempotentEnquiryInclude = Prisma.validator<Prisma.EnquiryInclude>()({
+  project: { select: { id: true, name: true } },
+  lead: {
+    include: {
+      owner: { select: { id: true, firstName: true, lastName: true } },
+      project: { select: { id: true, name: true } },
+    },
+  },
+});
+type IdempotentEnquiry = Prisma.EnquiryGetPayload<{ include: typeof idempotentEnquiryInclude }>;
 
 const DEFAULT_REENGAGEMENT_DAYS = 25;
 
@@ -102,6 +122,13 @@ export interface LeadEnquiryInput {
   lead: LeadCreateData;
   enquiry: EnquiryMetadata;
   siteVisit?: { projectId?: string; scheduledAt: Date; notes?: string };
+}
+
+function originalSubmissionIdForInput(input: LeadEnquiryInput): string | undefined {
+  const submissionId = input.enquiry.originalSubmissionId?.trim();
+  return submissionId
+    ? `${input.enquiry.source.trim().toUpperCase()}:${submissionId}`
+    : undefined;
 }
 
 export function leadDuplicateInputForEnquiry(input: LeadEnquiryInput): LeadDuplicateInput {
@@ -188,6 +215,16 @@ async function getNextLeadNumber(tx: Prisma.TransactionClient, tenantId: string)
   return `LN${String(sequence.nextValue).padStart(6, '0')}`;
 }
 
+async function reserveLeadNumbers(tenantId: string, count: number): Promise<string[]> {
+  const sequence = await prisma.sequence.upsert({
+    where: { tenantId_type: { tenantId, type: 'LEAD' } },
+    update: { nextValue: { increment: count } },
+    create: { tenantId, type: 'LEAD', nextValue: count },
+  });
+  const firstValue = sequence.nextValue - count + 1;
+  return Array.from({ length: count }, (_, index) => `LN${String(firstValue + index).padStart(6, '0')}`);
+}
+
 export function sourceEnumValue(source: string): LeadCreateData['source'] {
   return source.trim() || 'OTHER';
 }
@@ -214,6 +251,14 @@ export async function processLeadEnquiry(
     rejectDuplicates?: boolean;
     phoneOnlyDuplicates?: boolean;
     preferOldestDuplicate?: boolean;
+    reservedLeadNumber?: string;
+    roundRobinBatchContext?: SalesforceLeadRRBatchContext | null;
+    preloadedOwners?: ReadonlyMap<string, PreloadedLeadOwner | null>;
+    preloadedProjectIds?: ReadonlySet<string>;
+    preloadedProjects?: ReadonlyMap<string, { name: string }>;
+    preloadedSubmissionIds?: ReadonlySet<string>;
+    priorEnquiriesBySubmissionId?: ReadonlyMap<string, IdempotentEnquiry | null>;
+    reservedEnquiryNumber?: string;
   } = {},
 ) {
   const validationErrors = validateLeadContactInput({
@@ -252,33 +297,31 @@ export async function processLeadEnquiry(
       : undefined,
     secondaryEmail: normalizeLeadEmail(input.enquiry.secondaryEmail) || undefined,
     tertiaryEmail: normalizeLeadEmail(input.enquiry.tertiaryEmail) || undefined,
-    originalSubmissionId: input.enquiry.originalSubmissionId?.trim()
-      ? `${input.enquiry.source.trim().toUpperCase()}:${input.enquiry.originalSubmissionId.trim()}`
-      : undefined,
+    originalSubmissionId: originalSubmissionIdForInput(input),
   };
 
+  const submissionIdAlreadyChecked = Boolean(
+    metadata.originalSubmissionId
+    && options.preloadedSubmissionIds?.has(metadata.originalSubmissionId),
+  );
   const processInTransaction = async (tx: Prisma.TransactionClient) => {
     if (metadata.originalSubmissionId) {
-      await tx.$executeRaw(Prisma.sql`
-        SELECT pg_advisory_xact_lock(hashtextextended(
-          ${`LEAD_SUBMISSION:${input.tenantId}:${metadata.originalSubmissionId}`}, 0
-        ))
-      `);
-      const priorEnquiry = await tx.enquiry.findFirst({
-        where: {
-          tenantId: input.tenantId,
-          originalSubmissionId: metadata.originalSubmissionId,
-        },
-        include: {
-          project: { select: { id: true, name: true } },
-          lead: {
-            include: {
-              owner: { select: { id: true, firstName: true, lastName: true } },
-              project: { select: { id: true, name: true } },
-            },
+      if (!submissionIdAlreadyChecked) {
+        await tx.$executeRaw(Prisma.sql`
+          SELECT pg_advisory_xact_lock(hashtextextended(
+            ${`LEAD_SUBMISSION:${input.tenantId}:${metadata.originalSubmissionId}`}, 0
+          ))
+        `);
+      }
+      const priorEnquiry = submissionIdAlreadyChecked
+        ? options.priorEnquiriesBySubmissionId?.get(metadata.originalSubmissionId) ?? null
+        : await tx.enquiry.findFirst({
+          where: {
+            tenantId: input.tenantId,
+            originalSubmissionId: metadata.originalSubmissionId,
           },
-        },
-      });
+          include: idempotentEnquiryInclude,
+        });
       if (priorEnquiry) {
         return {
           action: 'IDEMPOTENT_REPLAY' as const,
@@ -293,12 +336,16 @@ export async function processLeadEnquiry(
     const salesUserId = roundRobinRequired ? undefined : input.salesUserId;
     const importOwnerId = input.importAssignment?.ownerId || input.importAssignment?.fallbackOwnerId;
     const selectedOwner = importOwnerId
-      ? await tx.user.findFirst({
+      ? options.preloadedOwners
+        ? options.preloadedOwners.get(importOwnerId) ?? null
+        : await tx.user.findFirst({
           where: { id: importOwnerId, tenantId: input.tenantId, isActive: true },
           select: { id: true, profile: { select: { name: true } } },
         })
       : salesUserId
-      ? await tx.user.findFirst({
+      ? options.preloadedOwners
+        ? options.preloadedOwners.get(salesUserId) ?? null
+        : await tx.user.findFirst({
           where: { id: salesUserId, tenantId: input.tenantId, isActive: true },
           select: { id: true, profile: { select: { name: true } } },
         })
@@ -310,6 +357,18 @@ export async function processLeadEnquiry(
     const ownerId = selectedOwner?.id || input.userId;
     const ownerProfileName = selectedOwner?.profile?.name || input.profileName || null;
 
+    const ensureActiveProject = async (projectId: string) => {
+      if (options.preloadedProjectIds) {
+        if (!options.preloadedProjectIds.has(projectId)) throw new Error('INVALID_PROJECT');
+        return;
+      }
+      const project = await tx.project.findFirst({
+        where: { id: projectId, tenantId: input.tenantId, isActive: true },
+        select: { id: true },
+      });
+      if (!project) throw new Error('INVALID_PROJECT');
+    };
+
     const enquiryDuplicateInput = leadDuplicateInputForEnquiry(input);
     const duplicateInput = options.phoneOnlyDuplicates
       ? { ...enquiryDuplicateInput, emails: [] }
@@ -318,21 +377,13 @@ export async function processLeadEnquiry(
       await acquireLeadDuplicateLocks(tx, input.tenantId, duplicateInput);
     }
     for (const projectId of new Set([input.lead.projectId, input.siteVisit?.projectId].filter(Boolean))) {
-      const project = await tx.project.findFirst({
-        where: { id: projectId!, tenantId: input.tenantId, isActive: true },
-        select: { id: true },
-      });
-      if (!project) throw new Error('INVALID_PROJECT');
+      await ensureActiveProject(projectId!);
     }
     const createSiteVisit = async (leadId: string) => {
       if (!input.siteVisit) return null;
       const projectId = input.siteVisit.projectId || input.lead.projectId || null;
       if (!projectId) throw new Error('INVALID_PROJECT');
-      const project = await tx.project.findFirst({
-        where: { id: projectId, tenantId: input.tenantId, isActive: true },
-        select: { id: true },
-      });
-      if (!project) throw new Error('INVALID_PROJECT');
+      await ensureActiveProject(projectId);
       const siteVisitNumber = await getNextSiteVisitNumber(tx, input.tenantId);
       const siteVisit = await tx.siteVisit.create({
         data: {
@@ -416,7 +467,11 @@ export async function processLeadEnquiry(
           },
         },
       });
-      return { action: 'DUPLICATE_CONFLICT' as const, leadIds: existingLeads.map((lead) => lead.id) };
+      return {
+        action: 'DUPLICATE_CONFLICT' as const,
+        leadIds: existingLeads.map((lead) => lead.id),
+        duplicateFields: duplicateLeadFields(duplicateMatches),
+      };
     }
     if (
       input.expectedLeadId &&
@@ -441,7 +496,11 @@ export async function processLeadEnquiry(
           },
         });
       }
-      return { action: 'LEAD_MISMATCH' as const, leadIds: existingLeads.map((lead) => lead.id) };
+      return {
+        action: 'LEAD_MISMATCH' as const,
+        leadIds: existingLeads.map((lead) => lead.id),
+        duplicateFields: duplicateLeadFields(duplicateMatches),
+      };
     }
 
     const source = sourceEnumValue(input.lead.source || metadata.source);
@@ -489,6 +548,8 @@ export async function processLeadEnquiry(
         secondaryEmail: input.enquiry.secondaryEmail,
         tertiaryEmail: input.enquiry.tertiaryEmail,
         originalSubmissionId: metadata.originalSubmissionId,
+        submissionIdAlreadyChecked,
+        reservedEnquiryNumber: options.reservedEnquiryNumber,
         medium: metadata.medium,
         description: metadata.description,
         channelPartner: metadata.channelPartner,
@@ -697,6 +758,7 @@ export async function processLeadEnquiry(
 
       let assignment: unknown = null;
       let assignmentWarning: string | undefined;
+      let noEligibleRoundRobinMember = false;
       if (enquiryCreated && processReOpened) {
         const projectId = input.lead.projectId || existing.projectId;
         // Salesforce: the re-open update sets the Main Lead to 'New Enquiry' with Lead_Assigned__c = false
@@ -711,6 +773,7 @@ export async function processLeadEnquiry(
             userType,
             actorId: input.userId,
             reason: `Lost lead reopened and assigned to ${userType} round robin`,
+            roundRobinBatchContext: options.roundRobinBatchContext,
           });
         } catch (error) {
           if (!(error instanceof Error)) throw error;
@@ -719,12 +782,13 @@ export async function processLeadEnquiry(
           } else if (error.message === `RR_QUEUE_NOT_CONFIGURED:${userType}`) {
             assignmentWarning = `No ${userType} round-robin queue is configured; assignment is pending.`;
           } else if (error.message === `NO_ELIGIBLE_RR_MEMBER:${userType}`) {
+            noEligibleRoundRobinMember = true;
             assignmentWarning = `No eligible ${userType} round-robin member is available; assignment is pending.`;
           } else {
             throw error;
           }
         }
-        if (!assignment && getReopenedRoundRobinUserType(input.profileName) === 'Sales' && existing.ownerId !== input.userId) {
+        if (!assignment && !noEligibleRoundRobinMember && getReopenedRoundRobinUserType(input.profileName) === 'Sales' && existing.ownerId !== input.userId) {
           // Salesforce: when round robin finds nobody the Main Lead keeps the duplicate lead's owner
           // (RelatedSourceHandler.cls:369 ld.OwnerId = nld.OwnerId); a Sales user's own lead is not round-robined,
           // so that owner is the Sales user (SLeadTrigger.trigger:116-121).
@@ -818,7 +882,7 @@ export async function processLeadEnquiry(
       };
     }
 
-    const leadNumber = await getNextLeadNumber(tx, input.tenantId);
+    const leadNumber = options.reservedLeadNumber ?? await getNextLeadNumber(tx, input.tenantId);
     const newLead = await tx.lead.create({
       data: {
         tenantId: input.tenantId,
@@ -900,6 +964,14 @@ export async function processLeadEnquiry(
       occurredAt: now,
       lifecycleType: 'Fresh',
       isLeadCreation: true,
+      ...(options.preloadedProjects ? {
+        preloaded: {
+          leadCustomFields: newLead.customFields,
+          projectName: input.lead.projectId
+            ? options.preloadedProjects.get(input.lead.projectId)?.name ?? null
+            : null,
+        },
+      } : {}),
     });
     await createOwnerHistory({
       tenantId: input.tenantId,
@@ -914,7 +986,7 @@ export async function processLeadEnquiry(
         ? `Imported with status ${input.importAssignment.status}`
         : 'Lead Created',
       changedById: input.userId,
-    }, tx);
+    }, tx, { skipCurrentLookup: true });
     let assignment: unknown = null;
     let assignmentWarning: string | undefined;
     const isBookedStatus = newLead.status === 'BOOKED';
@@ -931,6 +1003,7 @@ export async function processLeadEnquiry(
             actorId: input.userId,
             reason: `Imported lead assigned by ${input.importAssignment.userType} round robin`,
             profileNames: input.importAssignment.profileNames,
+            roundRobinBatchContext: options.roundRobinBatchContext,
           });
         } catch (error) {
           if (
@@ -939,7 +1012,7 @@ export async function processLeadEnquiry(
               || error.message.startsWith('NO_ELIGIBLE_RR_MEMBER:')
               || error.message === 'RR_PROJECT_REQUIRED')
           ) {
-            assignmentWarning = 'No eligible project round-robin member was available; the lead remains assigned to the tenant administrator fallback.';
+            assignmentWarning = 'No eligible project round-robin member was available; assignment is pending and the lead remains assigned to the tenant administrator fallback.';
           } else {
             throw error;
           }
@@ -954,6 +1027,7 @@ export async function processLeadEnquiry(
           userType: 'Pre Sales',
           actorId: input.userId,
           reason: 'New lead assigned to Pre Sales round robin',
+          roundRobinBatchContext: options.roundRobinBatchContext,
         });
       } catch (error) {
         if (
@@ -968,7 +1042,7 @@ export async function processLeadEnquiry(
         ) {
           throw error;
         }
-        assignmentWarning = 'There is no eligible Sales user (Pre Sales) available; the lead remains assigned to its current owner.';
+        assignmentWarning = 'There is no eligible Sales user (Pre Sales) available; assignment is pending and the lead remains assigned to its current owner.';
       }
     }
     if (isBookedStatus) {
@@ -1037,6 +1111,8 @@ export async function processLeadEnquiry(
       secondaryEmail: input.enquiry.secondaryEmail,
       tertiaryEmail: input.enquiry.tertiaryEmail,
       originalSubmissionId: metadata.originalSubmissionId,
+      submissionIdAlreadyChecked,
+      reservedEnquiryNumber: options.reservedEnquiryNumber,
       medium: metadata.medium,
       description: metadata.description,
       channelPartner: metadata.channelPartner,
@@ -1086,92 +1162,202 @@ export async function processLeadEnquiryBatch(
   const tenantIds = new Set(inputs.map((input) => input.tenantId));
   if (tenantIds.size !== 1) throw new Error('LEAD_IMPORT_TENANT_MISMATCH');
 
-  const duplicateInputs = inputs.map(leadDuplicateInputForEnquiry);
-  const allContacts = {
-    phones: duplicateInputs.flatMap((input) => input.phones),
-    emails: duplicateInputs.flatMap((input) => input.emails),
+  const getRoundRobinUserTypes = () => {
+    const userTypes = new Set<RRMemberUserType>();
+    for (const input of inputs) {
+      const assignment = input.importAssignment;
+      if (assignment) {
+        if (!assignment.ownerId && assignment.status.toUpperCase() !== 'BOOKED' && assignment.userType) {
+          userTypes.add(assignment.userType);
+        }
+      } else if (
+        leadRequiresRoundRobin(input)
+        && input.lead.projectId
+        && String(input.lead.status || '').toUpperCase() !== 'BOOKED'
+      ) {
+        userTypes.add('Pre Sales');
+      }
+    }
+    return [...userTypes];
+  };
+  const isExpiredTransaction = (error: unknown) =>
+    error instanceof Prisma.PrismaClientKnownRequestError
+    && error.code === 'P2028'
+    && /transaction already closed|expired transaction|timeout/i.test(error.message);
+  const isPrismaImportFailure = (error: unknown) =>
+    error instanceof Error
+    && (error.name.startsWith('PrismaClient')
+      || ('code' in error && typeof error.code === 'string' && /^P\d{4}$/.test(error.code)));
+  const errorMessage = (error: unknown) => {
+    if (
+      typeof error === 'object'
+      && error !== null
+      && 'validationErrors' in error
+      && Array.isArray(error.validationErrors)
+      && typeof error.validationErrors[0]?.message === 'string'
+    ) {
+      return error.validationErrors[0].message;
+    }
+    return error instanceof Error ? error.message : 'Invalid row';
   };
 
-  const auditState: {
-    duplicateConflictAudit?: {
-      tenantId: string;
-      userId: string;
-      row: number;
-      leadIds: string[];
-      source: string;
-      projectId: string | null;
-      matchingFields: Array<{ leadId: string; fields: string[] }>;
+  const processBatch = async (
+    batchInputs: LeadEnquiryInput[],
+  ): Promise<Array<Awaited<ReturnType<typeof processLeadEnquiry>> | { action: 'FAILED'; error: string }>> => {
+    // Reserve outside the transaction to keep sequence-row contention short.
+    const reservedLeadNumbers = await reserveLeadNumbers(batchInputs[0].tenantId, batchInputs.length);
+    const reservedEnquiryNumbers = await reserveEnquiryNumbers(batchInputs[0].tenantId, batchInputs.length);
+    const duplicateInputs = batchInputs.map(leadDuplicateInputForEnquiry);
+    const allContacts = {
+      phones: duplicateInputs.flatMap((input) => input.phones),
+      emails: duplicateInputs.flatMap((input) => input.emails),
     };
-  } = {};
-  try {
-    return await prisma.$transaction(async (tx) => {
-      await acquireLeadDuplicateLocks(tx, inputs[0].tenantId, allContacts);
-      const batchMatches = await findLeadDuplicatesBatch(tx, inputs[0].tenantId, duplicateInputs);
-      const seenContactKeys = new Set<string>();
-      const results = [];
-      for (let index = 0; index < inputs.length; index += 1) {
-        const input = inputs[index];
-        const inputKeys = new Set(duplicateInputs[index].phones.flatMap((phone) => {
-          const normalized = normalizeLeadPhone(phone.value, phone.countryCode);
-          return normalized ? [`PHONE:${normalized.e164}`] : [];
-        }).concat(duplicateInputs[index].emails.flatMap((email) => {
-          const normalized = normalizeLeadEmail(email.value);
-          return normalized ? [`EMAIL:${normalized}`] : [];
-        })));
-        const overlapsPriorInput = [...inputKeys].some((key) => seenContactKeys.has(key));
-        const duplicateMatches = overlapsPriorInput
-          ? await findLeadDuplicates(tx, input.tenantId, duplicateInputs[index])
-          : batchMatches[index];
-        const result = await processLeadEnquiry(input, {
-          transaction: tx,
-          duplicateMatches,
-          duplicateLocksAcquired: true,
-          rejectDuplicates: options.rejectDuplicates,
-        });
-        if (result.action === 'DUPLICATE_CONFLICT' || result.action === 'LEAD_MISMATCH') {
-          auditState.duplicateConflictAudit = {
-            tenantId: input.tenantId,
-            userId: input.userId,
-            row: index + 2,
-            leadIds: result.leadIds,
-            source: input.enquiry.source,
-            projectId: input.lead.projectId || null,
-            matchingFields: duplicateMatches.map((match) => ({
-              leadId: match.lead.id,
-              fields: match.matchedFields,
-            })),
-          };
-          throw Object.assign(new Error(result.action), {
-            rowIndex: index,
-            leadIds: result.leadIds,
-          });
-        }
-        results.push(result);
-        for (const key of inputKeys) seenContactKeys.add(key);
-      }
-      return results;
-    }, { maxWait: 10000, timeout: 120000 });
-  } catch (error) {
-    const duplicateConflictAudit = auditState.duplicateConflictAudit;
-    if (duplicateConflictAudit) {
-      await prisma.auditLog.create({
-        data: {
-          tenantId: duplicateConflictAudit.tenantId,
-          userId: duplicateConflictAudit.userId,
-          action: 'DUPLICATE_MATCH_AMBIGUOUS',
-          objectType: 'LeadDuplicate',
-          newValues: {
-            row: duplicateConflictAudit.row,
-            leadIds: duplicateConflictAudit.leadIds,
-            matchingFields: duplicateConflictAudit.matchingFields,
-            source: duplicateConflictAudit.source,
-            projectId: duplicateConflictAudit.projectId,
-            action: 'REVIEW_REQUIRED',
-            at: new Date().toISOString(),
-          },
-        },
-      });
+    const ownerIds = [...new Set(batchInputs.flatMap((input) => {
+      const ownerId = input.importAssignment?.ownerId
+        || input.importAssignment?.fallbackOwnerId
+        || input.salesUserId;
+      return ownerId ? [ownerId] : [];
+    }))];
+    const projectIds = [...new Set(batchInputs.flatMap((input) =>
+      [input.lead.projectId, input.siteVisit?.projectId].filter((id): id is string => Boolean(id)),
+    ))];
+    const submissionIdCounts = new Map<string, number>();
+    for (const input of batchInputs) {
+      const submissionId = originalSubmissionIdForInput(input);
+      if (submissionId) submissionIdCounts.set(submissionId, (submissionIdCounts.get(submissionId) || 0) + 1);
     }
-    throw error;
-  }
+    const uniqueSubmissionIds = [...submissionIdCounts]
+      .filter(([, count]) => count === 1)
+      .map(([submissionId]) => submissionId);
+
+    try {
+      return await prisma.$transaction(async (tx) => {
+        await acquireLeadDuplicateLocks(tx, batchInputs[0].tenantId, allContacts);
+        const batchMatches = await findLeadDuplicatesBatch(tx, batchInputs[0].tenantId, duplicateInputs);
+        const [owners, projects] = await Promise.all([
+          ownerIds.length
+            ? tx.user.findMany({
+              where: { id: { in: ownerIds }, tenantId: batchInputs[0].tenantId, isActive: true },
+              select: { id: true, profile: { select: { name: true } } },
+            })
+            : Promise.resolve([]),
+          projectIds.length
+            ? tx.project.findMany({
+              where: { id: { in: projectIds }, tenantId: batchInputs[0].tenantId, isActive: true },
+              select: { id: true, name: true },
+            })
+            : Promise.resolve([]),
+        ]);
+        const preloadedOwners = new Map<string, PreloadedLeadOwner | null>(ownerIds.map((id) => [id, null]));
+        for (const owner of owners) preloadedOwners.set(owner.id, owner);
+        const preloadedProjects = new Map(projects.map((project) => [project.id, { name: project.name }]));
+        const preloadedProjectIds = new Set(preloadedProjects.keys());
+        const preloadedSubmissionIds = new Set(uniqueSubmissionIds);
+        const priorEnquiriesBySubmissionId = new Map<string, IdempotentEnquiry | null>(
+          uniqueSubmissionIds.map((submissionId) => [submissionId, null]),
+        );
+        if (uniqueSubmissionIds.length) {
+          const submissionLocks = [...uniqueSubmissionIds]
+            .sort()
+            .map((submissionId) => Prisma.sql`(${`LEAD_SUBMISSION:${batchInputs[0].tenantId}:${submissionId}`})`);
+          await tx.$executeRaw(Prisma.sql`
+            SELECT pg_advisory_xact_lock(hashtextextended(submission_lock.lock_key, 0))
+            FROM (VALUES ${Prisma.join(submissionLocks)}) AS submission_lock(lock_key)
+            ORDER BY submission_lock.lock_key
+          `);
+          const priorEnquiries = await tx.enquiry.findMany({
+            where: {
+              tenantId: batchInputs[0].tenantId,
+              originalSubmissionId: { in: uniqueSubmissionIds },
+            },
+            include: idempotentEnquiryInclude,
+          });
+          for (const enquiry of priorEnquiries) {
+            if (enquiry.originalSubmissionId) {
+              priorEnquiriesBySubmissionId.set(enquiry.originalSubmissionId, enquiry);
+            }
+          }
+        }
+        const rrBatchContext = await createSalesforceLeadRRBatchContext(
+          tx,
+          batchInputs[0].tenantId,
+          getRoundRobinUserTypes(),
+        );
+        const seenContactKeys = new Set<string>();
+        const results: Array<Awaited<ReturnType<typeof processLeadEnquiry>> | { action: 'FAILED'; error: string }> = [];
+        for (let index = 0; index < batchInputs.length; index += 1) {
+          const input = batchInputs[index];
+          const inputKeys = new Set(duplicateInputs[index].phones.flatMap((phone) => {
+            const normalized = normalizeLeadPhone(phone.value, phone.countryCode);
+            return normalized ? [`PHONE:${normalized.e164}`] : [];
+          }).concat(duplicateInputs[index].emails.flatMap((email) => {
+            const normalized = normalizeLeadEmail(email.value);
+            return normalized ? [`EMAIL:${normalized}`] : [];
+          })));
+          const rrEventCount = rrBatchContext?.assignmentEvents.length ?? 0;
+          await tx.$executeRaw`SAVEPOINT lead_import_row`;
+          try {
+            const overlapsPriorInput = [...inputKeys].some((key) => seenContactKeys.has(key));
+            const duplicateMatches = overlapsPriorInput
+              ? await findLeadDuplicates(tx, input.tenantId, duplicateInputs[index])
+              : batchMatches[index];
+            const result = await processLeadEnquiry(input, {
+              transaction: tx,
+              duplicateMatches,
+              duplicateLocksAcquired: true,
+              rejectDuplicates: options.rejectDuplicates,
+              reservedLeadNumber: reservedLeadNumbers[index],
+              reservedEnquiryNumber: reservedEnquiryNumbers[index],
+              roundRobinBatchContext: rrBatchContext,
+              preloadedOwners,
+              preloadedProjectIds,
+              preloadedProjects,
+              preloadedSubmissionIds,
+              priorEnquiriesBySubmissionId,
+            });
+            await tx.$executeRaw`RELEASE SAVEPOINT lead_import_row`;
+            results.push(result);
+            for (const key of inputKeys) seenContactKeys.add(key);
+          } catch (error) {
+            const duplicateFields = error instanceof Error
+              && 'code' in error
+              && error.code === 'DUPLICATE_LEAD'
+              && 'duplicateFields' in error
+              && Array.isArray(error.duplicateFields)
+              ? error.duplicateFields.filter((field): field is 'phone' | 'email' =>
+                field === 'phone' || field === 'email',
+              )
+              : null;
+            await tx.$executeRaw`ROLLBACK TO SAVEPOINT lead_import_row`;
+            await tx.$executeRaw`RELEASE SAVEPOINT lead_import_row`;
+            rollbackSalesforceLeadRRBatchAssignments(rrBatchContext, rrEventCount);
+            if (isPrismaImportFailure(error)) throw error;
+            if (duplicateFields) {
+              results.push({
+                action: 'DUPLICATE_CONFLICT',
+                leadIds: [],
+                duplicateFields,
+              });
+              for (const key of inputKeys) seenContactKeys.add(key);
+            } else {
+              results.push({ action: 'FAILED', error: errorMessage(error) });
+            }
+          }
+        }
+        await persistSalesforceLeadRRBatchContext(tx, rrBatchContext);
+        return results;
+      }, { maxWait: 10000, timeout: 180000 });
+    } catch (error) {
+      if (!isExpiredTransaction(error)) throw error;
+      if (batchInputs.length > 1) {
+        const midpoint = Math.ceil(batchInputs.length / 2);
+        const firstHalf = await processBatch(batchInputs.slice(0, midpoint));
+        const secondHalf = await processBatch(batchInputs.slice(midpoint));
+        return [...firstHalf, ...secondHalf];
+      }
+      throw error;
+    }
+  };
+
+  return processBatch(inputs);
 }

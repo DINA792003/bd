@@ -16,17 +16,34 @@ const state = vi.hoisted(() => ({
   refreshHash: '',
   refreshExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
   failLookup: false,
+  parentSecret: 'parent-session-secret-for-test',
+  parentRefresh: 'parent-refresh-token-for-test',
+  parentEndedAt: null as Date | null,
+  parentEndReason: null as string | null,
+  parentRefreshHash: '',
+  parentRefreshExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
 }));
 
 vi.mock('@dct-crm/db', () => ({
   prisma: {
     userSession: {
-      findUnique: async () => {
+      findUnique: async ({ where }: { where: { sessionTokenHash: string } }) => {
         if (state.failLookup) throw new Error('database connection unavailable');
+        if (where.sessionTokenHash === hashSessionSecret(state.parentSecret)) {
+          return {
+            userId: 'admin-1',
+            tenantId: 'tenant-1',
+            endedAt: state.parentEndedAt,
+            endReason: state.parentEndReason,
+            refreshTokenHash: state.parentRefreshHash,
+            refreshTokenExpiresAt: state.parentRefreshExpiresAt,
+          };
+        }
         return {
           id: 'session-row',
           userId: 'user-1',
           tenantId: 'tenant-1',
+          createdAt: new Date(Date.now() - 60_000),
           endedAt: null,
           endReason: null,
           isImpersonation: false,
@@ -42,6 +59,7 @@ vi.mock('@dct-crm/db', () => ({
       },
     },
     user: {
+      findFirst: async () => ({ id: 'admin-1', isSuperAdmin: false, profile: { isAdmin: true } }),
       findUnique: async () => ({
         id: 'user-1',
         email: 'user@example.test',
@@ -140,6 +158,10 @@ beforeEach(() => {
   state.refreshHash = hashSessionSecret(state.refreshToken);
   state.refreshExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
   state.failLookup = false;
+  state.parentEndedAt = null;
+  state.parentEndReason = null;
+  state.parentRefreshHash = hashSessionSecret(state.parentRefresh);
+  state.parentRefreshExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
 });
 
 afterEach(async () => {
@@ -229,5 +251,62 @@ describe('session refresh', () => {
     });
 
     expect(response.status).toBe(503);
+  });
+});
+
+describe('return from user impersonation', () => {
+  function request(port: number, refreshToken: string | null = state.parentRefresh) {
+    const token = jwt.sign({
+      id: 'user-1',
+      email: 'user@example.test',
+      tenantId: 'tenant-1',
+      isSuperAdmin: false,
+      impersonatedBy: 'admin-1',
+      sid: state.sessionSecret,
+    }, process.env.JWT_SECRET!, { expiresIn: '15m' });
+    const cookies = [
+      `crm_browser_session=${state.sessionSecret}`,
+      `crm_parent_session=${state.parentSecret}`,
+    ];
+    if (refreshToken) cookies.push(`${refreshCookieName(state.parentSecret)}=${refreshToken}`);
+    return fetch(`http://127.0.0.1:${port}/api/auth/stop-impersonation`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'x-session-auth': 'required',
+        Cookie: cookies.join('; '),
+      },
+    });
+  }
+
+  it('returns to an idle administrator session with its valid refresh cookie', async () => {
+    state.parentEndedAt = new Date();
+    state.parentEndReason = 'IDLE_TIMEOUT';
+    const response = await request(listen(createApp()));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('set-cookie')).toContain(`crm_browser_session=${state.parentSecret}`);
+  });
+
+  it('continues to return to an active administrator session', async () => {
+    const response = await request(listen(createApp()), null);
+
+    expect(response.status).toBe(200);
+  });
+
+  it.each(['LOGOUT', 'REVOKED', 'PASSWORD_CHANGED'])('does not restore a session ended by %s', async (reason) => {
+    state.parentEndedAt = new Date();
+    state.parentEndReason = reason;
+
+    expect((await request(listen(createApp()))).status).toBe(401);
+  });
+
+  it.each(['missing', 'invalid', 'expired'])('rejects an idle administrator session with a %s refresh cookie', async (condition) => {
+    state.parentEndedAt = new Date();
+    state.parentEndReason = 'IDLE_TIMEOUT';
+    if (condition === 'expired') state.parentRefreshExpiresAt = new Date(Date.now() - 1);
+    const refresh = condition === 'missing' ? null : condition === 'invalid' ? 'wrong-refresh-token' : state.parentRefresh;
+
+    expect((await request(listen(createApp()), refresh)).status).toBe(401);
   });
 });

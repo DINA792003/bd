@@ -79,8 +79,12 @@ import {
   permissionSetGroupApi,
   userPermissionSetGroupApi,
   presenceApi,
+  getSessionToken,
+  rememberOriginalSession,
+  restoreSuperadminSession,
 } from "@/lib/api";
 import { LoggedInBadge } from "@/components/crm/logged-in-badge";
+import { Switch } from "@/components/ui/switch";
 
 import {
   useToast,
@@ -201,6 +205,7 @@ interface User {
   roles: UserRole[];
 
   isActive: boolean;
+  workMode: boolean | null;
 
   isLoggedIn?: boolean;
 
@@ -340,6 +345,8 @@ function normalizeUser(user: any): User {
     isActive:
       user?.isActive !== false,
 
+    workMode: typeof user?.workMode === "boolean" ? user.workMode : null,
+
     isLoggedIn: Boolean(user?.isLoggedIn),
 
     lastSeenAt: user?.lastSeenAt || null,
@@ -360,7 +367,8 @@ function normalizeUser(user: any): User {
 
 export default function UsersPage() {
   const { toast } = useToast();
-  const { refresh: refreshAuth, tenant, user: currentUser, isAdmin, isSuperAdmin } = useAuth();
+  const { refresh: refreshAuth, tenant, user: currentUser, isAdmin, isSuperAdmin, hasPermission } = useAuth();
+  const [workModeSaving, setWorkModeSaving] = React.useState(false);
 
   /* -------------------------------------------------------
      USERS
@@ -526,6 +534,7 @@ export default function UsersPage() {
                   user.id === current.id
               ) || null
             );
+
           }
 
           return mapped[0] || null;
@@ -550,6 +559,18 @@ export default function UsersPage() {
     },
     [toast]
   );
+
+  const updateWorkMode = async (target: User, value: boolean) => {
+    try {
+      setWorkModeSaving(true);
+      await userApi.setWorkMode(target.id, value);
+      await fetchUsers();
+    } catch (error: any) {
+      toast({ title: "Unable to update WorkMode", description: error?.response?.data?.error || "Try again.", variant: "destructive" });
+    } finally {
+      setWorkModeSaving(false);
+    }
+  };
 
   /* =======================================================
      FETCH ACCESS DATA
@@ -917,10 +938,13 @@ export default function UsersPage() {
   };
 
   const handleLoginAsUser = async (user: User) => {
+    const currentToken = getSessionToken();
+    if (currentToken) rememberOriginalSession(currentToken);
     try {
       await userApi.impersonate(user.id);
       window.location.href = "/home";
     } catch (err: any) {
+      restoreSuperadminSession();
       toast({ title: "Unable to log in as user", description: err?.response?.data?.error || err?.message || "Only administrators can use this action.", variant: "destructive" as any });
     }
   };
@@ -1879,6 +1903,19 @@ export default function UsersPage() {
                 </div>
 
                 {/* INFORMATION */}
+
+                <div className="mt-6 flex items-center justify-between gap-4 rounded-lg border p-4">
+                  <div>
+                    <p className="font-semibold">WorkMode</p>
+                    <p className="text-sm text-muted-foreground">{detailUser.workMode === null ? "Status unavailable" : detailUser.workMode ? "Available" : "Unavailable"}</p>
+                  </div>
+                  <Switch
+                    aria-label={`WorkMode for ${detailUser.name}`}
+                    checked={detailUser.workMode === true}
+                    disabled={detailUser.workMode === null || workModeSaving || !hasPermission("User", "edit")}
+                    onCheckedChange={(checked) => void updateWorkMode(detailUser, checked)}
+                  />
+                </div>
 
                 <div className="mt-6 grid gap-6 sm:grid-cols-2">
 

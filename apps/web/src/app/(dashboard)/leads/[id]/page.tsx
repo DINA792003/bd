@@ -577,14 +577,12 @@ export default function LeadDetailPage() {
         setLayout(selectLeadPageLayout(
           layouts,
           layoutResult.value.data?.data ?? null,
-          profile?.name,
           assignedId,
         ));
       }
 
-      if (fieldsResult.status === "fulfilled") {
-        setFields(fieldsResult.value.data?.data || []);
-      }
+      setFields(fieldsResult.status === "fulfilled" && Array.isArray(fieldsResult.value.data?.data)
+        ? fieldsResult.value.data.data : []);
       if (callFieldsResult.status === "fulfilled" && Array.isArray(callFieldsResult.value.data?.data)) {
         setCallDetailFields(callFieldsResult.value.data.data);
         setCallDetailFieldsError("");
@@ -1280,7 +1278,6 @@ export default function LeadDetailPage() {
       setLayout(selectLeadPageLayout(
         layoutsResponse.data.data,
         layoutResponse.data.data,
-        profile?.name,
         assignedResponse?.data?.data?.id,
       ));
       setFields(fieldsResponse.data.data);
@@ -2159,7 +2156,7 @@ export default function LeadDetailPage() {
         <CardContent className="p-3">
           <h2 className="mb-2 text-sm font-semibold text-slate-700">Lead Status</h2>
           <div className="overflow-x-auto">
-            <LeadStatusPath status={lead.status} />
+            <LeadStatusPath status={lead.status} field={fields.find((field) => field.name === "status")} />
           </div>
         </CardContent>
       </Card>
@@ -2407,6 +2404,8 @@ export default function LeadDetailPage() {
               <StickyNotesCard key={`${lead.id}-${stickyNotesRefresh}`} recordId={lead.id} canAdd={canEditLead} />
               <LeadActivityHistoryCard
                 leadId={lead.id}
+                leadCreatedAt={lead.createdAt}
+                leadCreator={lead.creator}
                 refreshKey={`${lead.updatedAt}:${lead.activities?.length ?? 0}:${lead.tasks?.length ?? 0}:${lead.followUps?.length ?? 0}:${lead.siteVisits?.length ?? 0}:${stickyNotesRefresh}:${dialpadRefresh}`}
                 canViewAuditHistory={showAuditHistory}
               />

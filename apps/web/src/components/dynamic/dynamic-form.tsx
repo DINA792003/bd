@@ -6,7 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { FieldRenderer, FieldDefinition } from "./field-renderer";
 import { Save, X } from "lucide-react";
-import { layoutSectionsForForm } from "@dct-crm/shared";
+import { layoutSectionsForForm, type LayoutFormSection } from "@dct-crm/shared";
+import { searchRelatedRecord } from "@/lib/related-record-lookup";
+
+const EMPTY_DATA: Record<string, unknown> = {};
 
 interface DynamicFormProps {
   fields: FieldDefinition[];
@@ -21,18 +24,20 @@ interface DynamicFormProps {
   title?: string;
   submitLabel?: string;
   lookupSearchFn?: (fieldName: string, query: string) => Promise<{ id: string; label: string }[]>;
+  relatedRecordLookups?: boolean;
 }
 
 export function DynamicForm({
   fields,
   layout,
-  initialData = {},
+  initialData = EMPTY_DATA,
   onSubmit,
   onCancel,
   isLoading = false,
   title = "Record",
   submitLabel = "Save",
   lookupSearchFn,
+  relatedRecordLookups = false,
 }: DynamicFormProps) {
   const [formData, setFormData] = React.useState<Record<string, any>>(
     JSON.parse(JSON.stringify(initialData))
@@ -52,7 +57,7 @@ export function DynamicForm({
     ? layoutSectionsForForm(layout.sections, layout.name).filter((section) => section.showOnEdit)
     : [];
 
-  const sections = parsedSections.length > 0
+  const sections: LayoutFormSection[] = layout
     ? parsedSections
     : [{
         name: "Details",
@@ -62,10 +67,18 @@ export function DynamicForm({
         showOnDetail: true,
         readOnly: {},
         required: {},
+        items: [],
+        tabOrder: "left-right",
       }];
 
   const handleChange = (fieldName: string, value: any) => {
-    setFormData((prev) => ({ ...prev, [fieldName]: value }));
+    setFormData((prev) => ({
+      ...prev,
+      ...(relatedRecordLookups && fieldName === "leadId" && prev.leadId !== value
+        ? { bookingId: null, receiptId: null }
+        : {}),
+      [fieldName]: value,
+    }));
     if (errors[fieldName]) {
       setErrors((prev) => {
         const newErrors = { ...prev };
@@ -204,7 +217,9 @@ export function DynamicForm({
                 lookupSearchFn={
                   lookupSearchFn
                     ? (query) => lookupSearchFn(field.name, query)
-                    : undefined
+                    : relatedRecordLookups && ["leadId", "bookingId", "receiptId"].includes(field.name)
+                      ? (query) => searchRelatedRecord(field.name, query, formData.leadId)
+                      : undefined
                 }
               />
             </div>

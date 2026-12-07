@@ -19,6 +19,7 @@
     "db:grant-site-visit-project-read": "tsx src/grant-site-visit-project-read.ts",
     "db:seed-super-admin": "tsx src/seed-super-admin.ts",
     "db:backfill-lead-numbers": "tsx src/backfill-lead-numbers.ts",
+    "db:backfill-all-layout-fields": "tsx src/backfill-all-layout-fields.ts",
     "db:backfill-payment-plans": "tsx src/backfill-payment-plans.ts",
     "db:repair-admin-access": "tsx src/repair-admin-access.ts",
     "db:studio": "prisma studio",

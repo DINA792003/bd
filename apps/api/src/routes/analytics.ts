@@ -54,11 +54,8 @@ router.get('/leads', authorize('Lead', 'read'), async (req: AuthRequest, res: Re
         orderBy: { _count: { id: 'desc' } },
         take: 10,
       }),
-      prisma.lead.findMany({
-        where,
-        select: { createdAt: true, status: true },
-        orderBy: { createdAt: 'asc' },
-      }),
+      // Per-lead trend was unused by the UI and loaded every lead; skipped for scale.
+      Promise.resolve([] as Array<{ createdAt: Date; status: any }>),
     ]);
 
     const ownerIds = byOwner.map((o) => o.ownerId!).filter(Boolean);

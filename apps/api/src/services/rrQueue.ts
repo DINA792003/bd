@@ -2,7 +2,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { prisma } from '@dct-crm/db';
 import { createOwnerHistory } from './ownerHistory';
 import { moveScheduledChildrenToLeadOwner } from './leadReopenLifecycle';
-import { applySalesforceRuleWrites, roundRobinRuleWrites } from './salesforceLeadRules';
+import { applySalesforceRuleWrites, isPushToSalesOwnerProfile, roundRobinRuleWrites, siteVisitPushRuleWrites } from './salesforceLeadRules';
 
 export type RRClient = Prisma.TransactionClient | PrismaClient;
 export type RRMemberUserType = 'Pre Sales' | 'Sales' | 'Post Sales' | 'Recovery' | 'Channel Partner' | 'SVC' | 'CRM';
@@ -260,6 +260,23 @@ export function isNewProjectSiteVisit(
   return Boolean(existingLeadId && latestVisit && latestVisit.projectId !== selectedProjectId);
 }
 
+async function lockAvailableRRMember(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  member: { id: string; userId: string },
+  lockRow = true,
+): Promise<boolean> {
+  // Hold the membership until assignment commits; skip concurrent availability updates rather than
+  // waiting behind them while holding a queue lock.
+  const rows = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    SELECT "id" FROM "RRQueueMember"
+    WHERE "id" = ${member.id} AND "tenantId" = ${tenantId}
+      AND "userId" = ${member.userId} AND "isAvailable" = TRUE
+    ${lockRow ? Prisma.sql`FOR NO KEY UPDATE SKIP LOCKED` : Prisma.empty}
+  `);
+  return rows.length > 0;
+}
+
 export class RoundRobinAssignmentService {
   static async getActiveMembers(queueId: string, tenantId: string, tx: RRClient = prisma) {
     return tx.rRQueueMember.findMany({
@@ -290,6 +307,7 @@ export class RoundRobinAssignmentService {
     tx: RRClient = prisma,
     userType: RRMemberUserType = 'Sales',
     profileNames?: string[],
+    lockAvailability = false,
   ) {
     const queue = await tx.rRQueue.findFirst({
       where: { id: queueId, tenantId },
@@ -354,6 +372,10 @@ export class RoundRobinAssignmentService {
         skipped.push(`${candidate.name}: reached lead limit`);
         continue;
       }
+      if (lockAvailability && !(await lockAvailableRRMember(tx, tenantId, candidate))) {
+        skipped.push(`${candidate.name}: availability changed or is being updated`);
+        continue;
+      }
       return { member: candidate, skipped, fallbackOwnerId: queue.defaultOwnerId || queue.ownerId || null };
     }
 
@@ -373,11 +395,11 @@ export class RoundRobinAssignmentService {
     await tx.$queryRaw(Prisma.sql`
       SELECT "id" FROM "RRQueue"
       WHERE "id" = ${queueId} AND "tenantId" = ${tenantId} AND "active" = TRUE
-      FOR UPDATE
+      FOR NO KEY UPDATE
     `);
 
     const userType: RRMemberUserType = queue.presalesQueue ? 'Pre Sales' : 'Sales';
-    const next = await this.getNextEligibleMember(queueId, tenantId, tx, userType);
+    const next = await this.getNextEligibleMember(queueId, tenantId, tx, userType, undefined, true);
     if (!next.member) throw new Error('NO_ELIGIBLE_USER');
     return { queue, member: next.member };
   }
@@ -614,7 +636,7 @@ export async function selectNextProjectRRMemberInTransaction(
   const lockedQueue = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
     SELECT "id" FROM "RRQueue"
     WHERE "id" = ${queue.id} AND "tenantId" = ${params.tenantId} AND "active" = TRUE
-    FOR UPDATE
+    FOR NO KEY UPDATE
   `);
   if (!lockedQueue.length) throw new Error('RR_QUEUE_NOT_ACTIVE');
   const next = await RoundRobinAssignmentService.getNextEligibleMember(
@@ -623,6 +645,7 @@ export async function selectNextProjectRRMemberInTransaction(
     tx,
     params.userType,
     params.profileNames,
+    true,
   );
   if (!next.member) throw new Error(`NO_ELIGIBLE_RR_MEMBER:${params.userType}`);
   const assignedAt = new Date();
@@ -652,9 +675,9 @@ type SalesforceRRMember = {
 
 /**
  * Salesforce RoundRobinHandler.assignLead member lists (RoundRobinHandler.cls:244-246):
- * - "any": User_Type__c matches, user IsActive, is_working__c, today not in Week_off_days__c
- *   (no Active__c / Availability__c filter - the fallback list);
- * - "available": the same plus member Active__c and user Availability__c.
+ * - "any": matching active users who are available, working, and not on a week off;
+ * - "available": the same plus member Active__c.
+ * Unlike Salesforce's fallback, WorkMode must be available in both lists.
  * CRM extras kept: the user's profile must fit the user type and maxLeadCapacity is respected.
  */
 export function salesforceRRMemberLists<M extends SalesforceRRMember>(
@@ -665,12 +688,12 @@ export function salesforceRRMemberLists<M extends SalesforceRRMember>(
   const profiles = profileNames.map((name) => name.trim().toLocaleLowerCase()).filter(Boolean);
   const any = orderMembersBySalesforceLastAssignment(members.filter((member) => {
     if (member.userType !== userType) return false;
-    if (!member.user?.isActive || !member.isWorking || member.weekOff) return false;
+    if (!member.user?.isActive || !member.isAvailable || !member.isWorking || member.weekOff) return false;
     if (!profiles.includes((member.user.profile?.name || '').trim().toLocaleLowerCase())) return false;
     const maxLeads = Number(member.maxLeadCapacity ?? -1);
     return !(maxLeads >= 0 && Number(member.currentLeadCount ?? 0) >= maxLeads);
   }));
-  return { any, available: any.filter((member) => member.activeMember && member.isAvailable) };
+  return { any, available: any.filter((member) => member.activeMember) };
 }
 
 /**
@@ -728,9 +751,179 @@ export function pickSalesforceLeadQueue<Q extends Record<string, any>, M>(
   return null;
 }
 
+async function loadSalesforceLeadRRQueues(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  userTypes: RRMemberUserType[],
+) {
+  return tx.rRQueue.findMany({
+    where: {
+      tenantId,
+      active: true,
+      members: { some: { userType: userTypes.length === 1 ? userTypes[0] : { in: userTypes } } },
+    },
+    include: {
+      members: {
+        include: { user: { select: { id: true, firstName: true, lastName: true, email: true, isActive: true, profile: { select: { name: true } } } } },
+        orderBy: { createdAt: 'asc' },
+      },
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+}
+
+type SalesforceLeadRRQueues = Awaited<ReturnType<typeof loadSalesforceLeadRRQueues>>;
+type SalesforceLeadRRQueue = SalesforceLeadRRQueues[number];
+type SalesforceLeadRRMember = SalesforceLeadRRQueue['members'][number];
+
+type SalesforceLeadRRAssignmentEvent = {
+  queue: SalesforceLeadRRQueue;
+  member: SalesforceLeadRRMember;
+  previousQueueState: { previousId: number; leadCount: number };
+  previousMemberState: { lastAssignedAt: Date | null; currentLeadCount: number };
+  previousMemberTimes: Array<{ member: SalesforceLeadRRMember; value: number | null }>;
+  previousQueueCounter: { count: number; previousId: number } | undefined;
+  previousMemberCounter: { count: number; lastAssignedAt: Date } | undefined;
+  previousUserTime: number | undefined;
+  previousTimestamp: number;
+};
+
+export interface SalesforceLeadRRBatchContext {
+  tenantId: string;
+  userTypes: Set<RRMemberUserType>;
+  queues: SalesforceLeadRRQueues;
+  queueCounters: Map<string, { count: number; previousId: number }>;
+  memberCounters: Map<string, { count: number; lastAssignedAt: Date }>;
+  userAssignmentTimes: Map<string, number>;
+  assignmentEvents: SalesforceLeadRRAssignmentEvent[];
+  lastAssignmentTimestamp: number;
+}
+
+export async function createSalesforceLeadRRBatchContext(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  requestedUserTypes: RRMemberUserType[],
+): Promise<SalesforceLeadRRBatchContext | null> {
+  const userTypes = [...new Set(requestedUserTypes)].filter((type) => type !== 'CRM').sort();
+  if (!userTypes.length) return null;
+
+  // Lock is taken only when counters are persisted (see persistSalesforceLeadRRBatchContext),
+  // so parallel import batches do not wait for each other while saving leads.
+  const queues = await loadSalesforceLeadRRQueues(tx, tenantId, userTypes);
+  return {
+    tenantId,
+    userTypes: new Set(userTypes),
+    queues,
+    queueCounters: new Map(),
+    memberCounters: new Map(),
+    userAssignmentTimes: new Map(),
+    assignmentEvents: [],
+    lastAssignmentTimestamp: Date.now() - 1,
+  };
+}
+
+function recordSalesforceLeadRRBatchAssignment(
+  context: SalesforceLeadRRBatchContext,
+  queue: SalesforceLeadRRQueue,
+  member: SalesforceLeadRRMember,
+) {
+  const previousQueueCounter = context.queueCounters.get(queue.id);
+  const previousMemberCounter = context.memberCounters.get(member.id);
+  const previousUserTime = context.userAssignmentTimes.get(member.userId);
+  const previousTimestamp = context.lastAssignmentTimestamp;
+  const previousQueueState = { previousId: queue.previousId, leadCount: queue.leadCount };
+  const previousMemberState = { lastAssignedAt: member.lastAssignedAt, currentLeadCount: member.currentLeadCount };
+  const previousMemberTimes = context.queues.flatMap((candidateQueue) =>
+    candidateQueue.members
+      .filter((candidate) => candidate.userId === member.userId)
+      .map((candidate) => ({ member: candidate, value: candidate.lastAssignedTimeUser })),
+  );
+  const assignedAt = new Date(Math.max(Date.now(), previousTimestamp + 1));
+  const assignedAtTime = assignedAt.getTime();
+
+  queue.previousId = member.sequenceId;
+  queue.leadCount += 1;
+  member.lastAssignedAt = assignedAt;
+  member.currentLeadCount += 1;
+  for (const item of previousMemberTimes) item.member.lastAssignedTimeUser = assignedAtTime;
+
+  context.lastAssignmentTimestamp = assignedAtTime;
+  context.queueCounters.set(queue.id, {
+    count: (previousQueueCounter?.count ?? 0) + 1,
+    previousId: member.sequenceId,
+  });
+  context.memberCounters.set(member.id, {
+    count: (previousMemberCounter?.count ?? 0) + 1,
+    lastAssignedAt: assignedAt,
+  });
+  context.userAssignmentTimes.set(member.userId, assignedAtTime);
+  context.assignmentEvents.push({
+    queue,
+    member,
+    previousQueueState,
+    previousMemberState,
+    previousMemberTimes,
+    previousQueueCounter,
+    previousMemberCounter,
+    previousUserTime,
+    previousTimestamp,
+  });
+  return assignedAt;
+}
+
+export function rollbackSalesforceLeadRRBatchAssignments(
+  context: SalesforceLeadRRBatchContext | null,
+  eventCount: number,
+) {
+  if (!context) return;
+  while (context.assignmentEvents.length > eventCount) {
+    const event = context.assignmentEvents.pop()!;
+    event.queue.previousId = event.previousQueueState.previousId;
+    event.queue.leadCount = event.previousQueueState.leadCount;
+    event.member.lastAssignedAt = event.previousMemberState.lastAssignedAt;
+    event.member.currentLeadCount = event.previousMemberState.currentLeadCount;
+    for (const item of event.previousMemberTimes) item.member.lastAssignedTimeUser = item.value;
+    if (event.previousQueueCounter) context.queueCounters.set(event.queue.id, event.previousQueueCounter);
+    else context.queueCounters.delete(event.queue.id);
+    if (event.previousMemberCounter) context.memberCounters.set(event.member.id, event.previousMemberCounter);
+    else context.memberCounters.delete(event.member.id);
+    if (event.previousUserTime !== undefined) context.userAssignmentTimes.set(event.member.userId, event.previousUserTime);
+    else context.userAssignmentTimes.delete(event.member.userId);
+    context.lastAssignmentTimestamp = event.previousTimestamp;
+  }
+}
+
+export async function persistSalesforceLeadRRBatchContext(
+  tx: Prisma.TransactionClient,
+  context: SalesforceLeadRRBatchContext | null,
+) {
+  if (!context) return;
+  for (const userType of [...context.userTypes].sort()) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${context.tenantId}:RR_LEAD:${userType}`}, 0))`;
+  }
+  for (const [queueId, update] of context.queueCounters) {
+    await tx.rRQueue.update({
+      where: { id: queueId },
+      data: { previousId: update.previousId, leadCount: { increment: update.count } },
+    });
+  }
+  for (const [memberId, update] of context.memberCounters) {
+    await tx.rRQueueMember.update({
+      where: { id: memberId },
+      data: { lastAssignedAt: update.lastAssignedAt, currentLeadCount: { increment: update.count } },
+    });
+  }
+  for (const [userId, assignedAt] of context.userAssignmentTimes) {
+    await tx.rRQueueMember.updateMany({
+      where: { tenantId: context.tenantId, userId },
+      data: { lastAssignedTimeUser: assignedAt },
+    });
+  }
+}
+
 /**
- * Lead round robin as in Salesforce RoundRobinHandler.assignLead (approved: queue levels, user-level last assignment,
- * fallback to unavailable members). Picks the first member of the matched list and stamps the user's last lead
+ * Lead round robin uses Salesforce queue levels and user-level last assignment, but never falls back to
+ * unavailable members. Picks the first member of the matched list and stamps the user's last lead
  * assignment time on all of the user's memberships (User.LastAssignmentTime1__c, RoundRobinHandler.cls:403-406).
  */
 export async function selectSalesforceLeadRRMemberInTransaction(
@@ -742,21 +935,22 @@ export async function selectSalesforceLeadRRMemberInTransaction(
     source: string | null;
     projectName?: string | null;
     profileNames?: string[];
+    batchContext?: SalesforceLeadRRBatchContext | null;
   },
 ) {
   if (!params.projectId) throw new Error('RR_PROJECT_REQUIRED');
-  // one assignment at a time per tenant and user type, so two leads cannot both see the same "last assigned" order
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${params.tenantId}:RR_LEAD:${params.userType}`}, 0))`;
-  const queues = await tx.rRQueue.findMany({
-    where: { tenantId: params.tenantId, active: true, members: { some: { userType: params.userType } } },
-    include: {
-      members: {
-        include: { user: { select: { id: true, firstName: true, lastName: true, email: true, isActive: true, profile: { select: { name: true } } } } },
-        orderBy: { createdAt: 'asc' },
-      },
-    },
-    orderBy: { createdAt: 'asc' },
-  });
+  const batchContext = params.batchContext || null;
+  if (batchContext && (batchContext.tenantId !== params.tenantId || !batchContext.userTypes.has(params.userType))) {
+    throw new Error('RR_BATCH_CONTEXT_MISMATCH');
+  }
+  let queues: SalesforceLeadRRQueues;
+  if (batchContext) {
+    queues = batchContext.queues;
+  } else {
+    // one assignment at a time per tenant and user type, so two leads cannot both see the same "last assigned" order
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${params.tenantId}:RR_LEAD:${params.userType}`}, 0))`;
+    queues = await loadSalesforceLeadRRQueues(tx, params.tenantId, [params.userType]);
+  }
   let projectName = params.projectName ?? null;
   if (!projectName && typeof tx.project?.findFirst === 'function') {
     projectName = (await tx.project.findFirst({
@@ -769,25 +963,43 @@ export async function selectSalesforceLeadRRMemberInTransaction(
     .filter((queue) => hasConfiguredProjectScope(queue as Record<string, any>))
     .filter((queue) => projectMatchesLead(queue as Record<string, any>, params.projectId, projectName));
   if (!projectQueues.length) throw new Error(`RR_QUEUE_NOT_CONFIGURED:${params.userType}`);
-  const picked = pickSalesforceLeadQueue(
-    projectQueues.map((queue) => ({ queue, ...salesforceRRMemberLists(queue.members || [], params.userType, profileNames) })),
-    params.source,
-  );
-  const member = picked?.members[0];
+  const skippedMemberIds = new Set<string>();
+  let picked: ReturnType<typeof pickSalesforceLeadQueue<SalesforceLeadRRQueue, SalesforceLeadRRMember>>;
+  let member: SalesforceLeadRRMember | undefined;
+  for (;;) {
+    picked = pickSalesforceLeadQueue(
+      projectQueues.map((queue) => ({
+        queue,
+        ...salesforceRRMemberLists(
+          (queue.members || []).filter((candidate) => !skippedMemberIds.has(candidate.id)),
+          params.userType,
+          profileNames,
+        ),
+      })),
+      params.source,
+    );
+    member = picked?.members[0];
+    if (!member || await lockAvailableRRMember(tx, params.tenantId, member, !batchContext)) break;
+    skippedMemberIds.add(member.id);
+  }
   if (!picked || !member) throw new Error(`NO_ELIGIBLE_RR_MEMBER:${params.userType}`);
-  const assignedAt = new Date();
-  await tx.rRQueue.update({
-    where: { id: picked.queue.id },
-    data: { previousId: member.sequenceId, leadCount: { increment: 1 } },
-  });
-  await tx.rRQueueMember.update({
-    where: { id: member.id },
-    data: { lastAssignedAt: assignedAt, currentLeadCount: { increment: 1 } },
-  });
-  await tx.rRQueueMember.updateMany({
-    where: { tenantId: params.tenantId, userId: member.userId },
-    data: { lastAssignedTimeUser: assignedAt.getTime() },
-  });
+  const assignedAt = batchContext
+    ? recordSalesforceLeadRRBatchAssignment(batchContext, picked.queue, member)
+    : new Date();
+  if (!batchContext) {
+    await tx.rRQueue.update({
+      where: { id: picked.queue.id },
+      data: { previousId: member.sequenceId, leadCount: { increment: 1 } },
+    });
+    await tx.rRQueueMember.update({
+      where: { id: member.id },
+      data: { lastAssignedAt: assignedAt, currentLeadCount: { increment: 1 } },
+    });
+    await tx.rRQueueMember.updateMany({
+      where: { tenantId: params.tenantId, userId: member.userId },
+      data: { lastAssignedTimeUser: assignedAt.getTime() },
+    });
+  }
   return { queue: picked.queue, member, assignedAt, level: picked.level };
 }
 
@@ -802,6 +1014,7 @@ export async function assignLeadToProjectRoundRobinInTransaction(
     reason: string;
     leadStatus?: string;
     profileNames?: string[];
+    roundRobinBatchContext?: SalesforceLeadRRBatchContext | null;
   },
 ) {
   if (!params.projectId) throw new Error('RR_PROJECT_REQUIRED');
@@ -813,7 +1026,10 @@ export async function assignLeadToProjectRoundRobinInTransaction(
   `);
   const lead = await tx.lead.findFirst({
     where: { id: params.leadId, tenantId: params.tenantId },
-    include: { owner: { include: { profile: { select: { name: true } } } } },
+    include: {
+      owner: { include: { profile: { select: { name: true } } } },
+      project: { select: { name: true } },
+    },
   });
   if (!lead) throw new Error('LEAD_NOT_FOUND');
 
@@ -829,7 +1045,9 @@ export async function assignLeadToProjectRoundRobinInTransaction(
       projectId: params.projectId,
       userType: params.userType,
       source: getLeadSourceHierarchy(lead),
+      projectName: lead.project?.name ?? null,
       profileNames: params.profileNames,
+      batchContext: params.roundRobinBatchContext,
     });
   const ownerName = `${member.user.firstName} ${member.user.lastName}`.trim() || member.user.email;
   const nextStatus = params.leadStatus || lead.status;
@@ -994,10 +1212,10 @@ export async function assignCompletedSiteVisitToSalesInTransaction(
   const lockedQueue = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
     SELECT "id" FROM "RRQueue"
     WHERE "id" = ${queue.id} AND "tenantId" = ${tenantId} AND "active" = TRUE
-    FOR UPDATE
+    FOR NO KEY UPDATE
   `);
   if (!lockedQueue.length) return markPending('The Sales Round Robin queue is no longer active.');
-  const next = await RoundRobinAssignmentService.getNextEligibleMember(queue.id, tenantId, tx, 'Sales');
+  const next = await RoundRobinAssignmentService.getNextEligibleMember(queue.id, tenantId, tx, 'Sales', undefined, true);
   const member = next.member;
   if (!member) {
     const reason = `No eligible Sales members are available for ${visit.project?.name || 'this project'}${next.skipped.length ? `: ${next.skipped.join('; ')}` : '.'}`;
@@ -1144,7 +1362,7 @@ export async function assignSiteVisitToSVCInTransaction(
     const lockedQueue = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
       SELECT "id" FROM "RRQueue"
       WHERE "id" = ${queue.id} AND "tenantId" = ${params.tenantId} AND "active" = TRUE
-      FOR UPDATE
+      FOR NO KEY UPDATE
     `);
     if (!lockedQueue.length) throw new Error('SVC_QUEUE_NOT_CONFIGURED');
     if (params.requestedAssigneeId) {
@@ -1162,10 +1380,10 @@ export async function assignSiteVisitToSVCInTransaction(
         },
         include: { user: { select: { id: true, firstName: true, lastName: true, email: true, isActive: true, profile: { select: { name: true } } } } },
       });
-      if (!requested) throw new Error('SVC_ASSIGNEE_NOT_ELIGIBLE');
+      if (!requested || !(await lockAvailableRRMember(tx, params.tenantId, requested))) throw new Error('SVC_ASSIGNEE_NOT_ELIGIBLE');
       selectedMember = requested;
     } else {
-      selectedMember = (await RoundRobinAssignmentService.getNextEligibleMember(queue.id, params.tenantId, tx, 'SVC')).member;
+      selectedMember = (await RoundRobinAssignmentService.getNextEligibleMember(queue.id, params.tenantId, tx, 'SVC', undefined, true)).member;
     }
     if (!selectedMember) throw new Error('NO_ELIGIBLE_SVC_MEMBER');
     selectedUserId = selectedMember.userId;
@@ -1197,6 +1415,28 @@ export async function assignSiteVisitToSVCInTransaction(
     data: { assigneeId: selectedUserId },
   });
   if (visit.lead.ownerId !== selectedUserId) {
+    // Salesforce push to Sales on 'Site Visit Scheduled' (SLeadTrigger.trigger:349-418), then the SVC round robin stamps.
+    const now = new Date();
+    const previousOwnerProfile = oldOwner?.profile?.name || null;
+    const pushWrites = isPushToSalesOwnerProfile(previousOwnerProfile)
+      ? siteVisitPushRuleWrites({
+        previousOwnerId: visit.lead.ownerId,
+        previousOwnerProfile,
+        hasScheduledFollowUps: (await tx.followUp.count({
+          where: { tenantId: params.tenantId, leadId: visit.leadId, status: 'SCHEDULED', isCompleted: false },
+        })) > 0,
+        actorId: params.actorId,
+        now,
+      })
+      : [];
+    if (pushWrites.length) {
+      await applySalesforceRuleWrites(tx, {
+        tenantId: params.tenantId,
+        leadId: visit.leadId,
+        event: 'site visit scheduled: lead pushed to SVC',
+        writes: [...pushWrites, ...roundRobinRuleWrites('SVC', { actorId: params.actorId, now })],
+      });
+    }
     await createOwnerHistory({
       tenantId: params.tenantId,
       leadId: visit.leadId,

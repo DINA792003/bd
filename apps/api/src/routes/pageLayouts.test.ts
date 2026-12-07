@@ -8,6 +8,8 @@ import { parseLayoutDocument } from '@dct-crm/shared';
 const database = vi.hoisted(() => ({
   objectFindFirst: vi.fn(),
   layoutFindFirst: vi.fn(),
+  layoutFindMany: vi.fn(),
+  layoutUpsert: vi.fn(),
   layoutUpdate: vi.fn(),
   transaction: vi.fn(),
   auditCreate: vi.fn(),
@@ -22,7 +24,12 @@ const metadata = vi.hoisted(() => ({
 vi.mock('@dct-crm/db', () => ({
   prisma: {
     objectDefinition: { findFirst: database.objectFindFirst },
-    pageLayout: { findFirst: database.layoutFindFirst, update: database.layoutUpdate },
+    pageLayout: {
+      findFirst: database.layoutFindFirst,
+      findMany: database.layoutFindMany,
+      upsert: database.layoutUpsert,
+      update: database.layoutUpdate,
+    },
     auditLog: { create: database.auditCreate },
     $transaction: database.transaction,
   },
@@ -54,6 +61,17 @@ async function getDefaultLeadLayout() {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
   return fetch(`http://127.0.0.1:${address.port}/api/layouts/Lead/default`);
+}
+
+async function getLeadLayouts() {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/layouts', pageLayoutRoutes);
+  const server = app.listen(0);
+  servers.push(server);
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server address');
+  return fetch(`http://127.0.0.1:${address.port}/api/layouts/Lead`);
 }
 
 async function createDefaultLeadLayout(body: unknown) {
@@ -90,7 +108,16 @@ async function updateSiteVisitLayout(route: 'object' | 'rest', sections: unknown
 
 beforeEach(() => {
   vi.clearAllMocks();
-  database.objectFindFirst.mockResolvedValue({ id: 'lead-object-a', name: 'Lead' });
+  database.objectFindFirst.mockResolvedValue({
+    id: 'lead-object-a',
+    name: 'Lead',
+    label: 'Lead',
+    createdBy: 'creator-a',
+  });
+  database.layoutUpsert.mockImplementation(({ create }: { create: Record<string, unknown> }) => ({
+    id: 'default-layout-a',
+    ...create,
+  }));
   metadata.getAllFieldDefinitions.mockResolvedValue([
     { name: 'firstName', isActive: true, visible: true },
     { name: 'company', isActive: true, visible: true },
@@ -190,6 +217,30 @@ describe('GET /api/layouts/:objectName/default', () => {
       },
     });
     expect(metadata.invalidateCache).toHaveBeenCalledWith('tenant-a', 'Lead');
+  });
+});
+
+describe('GET /api/layouts/:objectName', () => {
+  it('creates a default layout for an existing object that has none', async () => {
+    const layout = { id: 'default-layout-a', name: 'Default Layout', isDefault: true };
+    database.layoutFindMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([layout]);
+
+    const response = await getLeadLayouts();
+    const body = await response.json() as { data: Array<typeof layout> };
+
+    expect(response.status).toBe(200);
+    expect(body.data).toEqual([layout]);
+    expect(database.layoutUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({
+        tenantId: 'tenant-a',
+        objectId: 'lead-object-a',
+        name: 'Default Layout',
+        isDefault: true,
+      }),
+    }));
   });
 });
 

@@ -17,9 +17,24 @@ import {
 } from '../services/metadata';
 import { followUpAccessWhere } from '../services/followUpAccess';
 import { applyScope, getReportRecordAccessClause } from '../services/recordAccess';
+import { EffectivePermissionService } from '../services/effectivePermissions';
+import { getApprovalObjectRecord, listApprovalObjectRecords, type ApprovalDataSource } from '../services/approvalObjectRecords';
 
 const router = Router();
 router.use(authenticate);
+
+async function canReadApprovalSource(req: AuthRequest, source: ApprovalDataSource) {
+  if (req.tenantId !== req.user!.tenantId) return false;
+  if (req.user!.isSuperAdmin) return true;
+  const permissions = await EffectivePermissionService.getEffectivePermissionsCached(req.user!, req.user!.id);
+  return EffectivePermissionService.hasPermissionIn(permissions, `${source}_APPROVAL_REVIEW`);
+}
+
+function approvalSource(object: { approvalDataSource?: string | null }): ApprovalDataSource | null {
+  if (object.approvalDataSource === 'MIS' || object.approvalDataSource === 'FINANCE') return object.approvalDataSource;
+  if (object.approvalDataSource) throw new Error('Invalid approval object data source');
+  return null;
+}
 
 function relatedDataPage(query: unknown): { page: number; limit: number; skip: number } {
   const params = query as Record<string, unknown>;
@@ -152,11 +167,11 @@ async function canAccessOwnedRecord(req: AuthRequest, objectName: string, ownerI
   return ownerId === req.user!.id;
 }
 
-async function filterFieldsByPermission(
+function filterFieldsByPermission(
   data: Record<string, any>,
   fieldPermissions: { fieldName: string; canRead: boolean; canEdit: boolean }[],
   mode: 'read' | 'write'
-): Promise<Record<string, any>> {
+): Record<string, any> {
   if (!fieldPermissions || fieldPermissions.length === 0) return data;
 
   const result: Record<string, any> = {};
@@ -196,10 +211,22 @@ router.get('/:objectName', async (req: AuthRequest, res: Response) => {
       }
     }
 
-    const ownerIds = req.user?.isSuperAdmin || objectPermissions?.viewAll || objectPermissions?.modifyAll
+    const ownerIds = req.user?.isSuperAdmin || !objectPermissions || objectPermissions.viewAll || objectPermissions.modifyAll
       ? undefined
       : [req.user!.id];
-    const result = await listRecords(req.tenantId!, objectName, {
+    const source = approvalSource(object);
+    if (source && !(await canReadApprovalSource(req, source))) {
+      return res.status(403).json({ success: false, error: 'Approval review permission is required' });
+    }
+    if (source && (search || sortBy || sortOrder || Object.keys(cleanFilters).length > 0)) {
+      return res.status(400).json({ success: false, error: 'Search, sorting and filters are not supported for linked approval records' });
+    }
+    const currentPage = page ? Number(page) : 1;
+    const pageSize = limit ? Number(limit) : 20;
+    if (source && (!Number.isSafeInteger(currentPage) || currentPage < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100)) {
+      return res.status(400).json({ success: false, error: 'Invalid page or page size' });
+    }
+    const result = source ? await listApprovalObjectRecords(req.tenantId!, source, currentPage, pageSize, ownerIds) : await listRecords(req.tenantId!, objectName, {
       page: page ? Number(page) : 1,
       limit: limit ? Number(limit) : 20,
       search: search as string,
@@ -236,7 +263,7 @@ router.get('/:objectName', async (req: AuthRequest, res: Response) => {
 router.get('/:objectName/:id', async (req: AuthRequest, res: Response) => {
   try {
     const { objectName, id } = req.params;
-    const { allowed } = await checkObjectPermission(req, objectName, 'read');
+    const { allowed, permissions: objectPermissions } = await checkObjectPermission(req, objectName, 'read');
     if (!allowed) {
       return res.status(403).json({ success: false, error: 'Insufficient permissions to read this object' });
     }
@@ -246,8 +273,17 @@ router.get('/:objectName/:id', async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ success: false, error: 'Object not found' });
     }
 
-    let record = await getRecord(req.tenantId!, objectName, id);
-    if (!record) {
+    const source = approvalSource(object);
+    if (source && !(await canReadApprovalSource(req, source))) {
+      return res.status(403).json({ success: false, error: 'Approval review permission is required' });
+    }
+    const ownerIds = req.user?.isSuperAdmin || !objectPermissions || objectPermissions.viewAll || objectPermissions.modifyAll
+      ? undefined
+      : [req.user!.id];
+    let record = source
+      ? await getApprovalObjectRecord(req.tenantId!, source, id, ownerIds)
+      : await getRecord(req.tenantId!, objectName, id);
+    if (!record && !source) {
       record = await getRecordByNumber(req.tenantId!, objectName, id);
     }
     if (!record) {
@@ -290,6 +326,7 @@ router.post('/:objectName', async (req: AuthRequest, res: Response) => {
     if (!object) {
       return res.status(404).json({ success: false, error: 'Object not found' });
     }
+    if (approvalSource(object)) return res.status(405).json({ success: false, error: 'Linked approval records are read-only' });
 
     const fieldPerms = await getUserFieldPermissions(req.tenantId!, req.user!.id, object.id);
     const filteredData = await filterFieldsByPermission(req.body, fieldPerms, 'write');
@@ -317,6 +354,7 @@ router.put('/:objectName/:id', async (req: AuthRequest, res: Response) => {
     if (!object) {
       return res.status(404).json({ success: false, error: 'Object not found' });
     }
+    if (approvalSource(object)) return res.status(405).json({ success: false, error: 'Linked approval records are read-only' });
 
     const existingRecord = await getRecord(req.tenantId!, objectName, id) || await getRecordByNumber(req.tenantId!, objectName, id);
     if (existingRecord && !(await canAccessOwnedRecord(req, objectName, existingRecord.ownerId, 'update'))) {
@@ -349,6 +387,10 @@ router.delete('/:objectName/:id', async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ success: false, error: 'Insufficient permissions to delete this object' });
     }
 
+    const object = await getObjectDefinition(req.tenantId!, objectName);
+    if (!object) return res.status(404).json({ success: false, error: 'Object not found' });
+    if (approvalSource(object)) return res.status(405).json({ success: false, error: 'Linked approval records are read-only' });
+
     const existingRecord = await getRecord(req.tenantId!, objectName, id) || await getRecordByNumber(req.tenantId!, objectName, id);
     if (existingRecord && !(await canAccessOwnedRecord(req, objectName, existingRecord.ownerId, 'delete'))) {
       return res.status(403).json({ success: false, error: 'You do not have access to delete this record' });
@@ -373,6 +415,10 @@ router.post('/:objectName/bulk', async (req: AuthRequest, res: Response) => {
     if (!allowed) {
       return res.status(403).json({ success: false, error: 'Insufficient permissions to create records' });
     }
+
+    const object = await getObjectDefinition(req.tenantId!, objectName);
+    if (!object) return res.status(404).json({ success: false, error: 'Object not found' });
+    if (approvalSource(object)) return res.status(405).json({ success: false, error: 'Linked approval records are read-only' });
 
     const { records } = req.body;
     if (!Array.isArray(records)) {

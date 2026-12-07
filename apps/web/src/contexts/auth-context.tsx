@@ -6,6 +6,8 @@ import { setTenantTimezone } from "@/lib/date-format";
 import {
   authApi,
   ApiResponse,
+  bootstrapSession,
+  broadcastAuthSessionEvent,
   clearSessionToken,
   getSessionLastActivity,
   getSessionToken,
@@ -15,9 +17,12 @@ import {
   impersonationMeta,
   recordSessionActivity,
   redirectToLoginAfterSessionExpiry,
+  redirectToLoginAfterLogout,
   refreshSessionToken,
+  restoreSuperadminSession,
   SESSION_IDLE_TIMEOUT_MS,
   leadApi,
+  subscribeToAuthSessionEvents,
 } from "@/lib/api";
 
 export interface LeadStatusOption {
@@ -88,11 +93,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = React.useState(true);
   const [sessionIdleTimeoutMs, setSessionIdleTimeoutMs] = React.useState(SESSION_IDLE_TIMEOUT_MS);
   const authRetryTimer = React.useRef<number | null>(null);
-  const loadUserRef = React.useRef<() => Promise<void>>(async () => undefined);
+  const loadUserRef = React.useRef<(sessionChanged?: boolean) => Promise<void>>(async () => undefined);
 
-  const loadUser = React.useCallback(async () => {
+  const clearAuthState = React.useCallback(() => {
+    setUser(null);
+    setProfile(null);
+    setRoles([]);
+    setPermissions({});
+    setEffectivePermissions([]);
+    setEffectivePermissionsByModule({});
+    setHasFullAccess(false);
+    setIsSuperAdmin(false);
+    setIsAdmin(false);
+    setTenant(null);
+    setTenantTimezone(null);
+    setLeadStatuses([]);
+  }, []);
+
+  const loadUser = React.useCallback(async (sessionChanged = false) => {
     let retrying = false;
     try {
+      if (!getSessionToken()) await bootstrapSession();
+      if (sessionChanged) recordSessionActivity();
       const res = await authApi.me();
       if (res.data.success && res.data.data) {
         const data = res.data.data;
@@ -125,12 +147,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const status = typeof error === 'object' && error && 'response' in error
         ? (error as { response?: { status?: number } }).response?.status
         : undefined;
-      if (getSessionToken() && (status === undefined || status === 409 || status === 429 || status >= 500)) {
+      if ((!getSessionToken() && (status === 409 || status === 429 || (status !== undefined && status >= 500))) ||
+          (getSessionToken() && (status === undefined || status === 409 || status === 429 || (status !== undefined && status >= 500)))) {
         retrying = true;
         if (authRetryTimer.current !== null) window.clearTimeout(authRetryTimer.current);
         authRetryTimer.current = window.setTimeout(() => {
           authRetryTimer.current = null;
-          void loadUserRef.current();
+          void loadUserRef.current(sessionChanged);
         }, 5_000);
       }
     } finally {
@@ -142,6 +165,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     loadUser();
   }, [loadUser]);
+
+  React.useEffect(() => subscribeToAuthSessionEvents((type) => {
+    clearSessionToken();
+    clearAuthState();
+    if (type === "logout") {
+      redirectToLoginAfterLogout();
+      return;
+    }
+    setIsLoading(true);
+    void loadUserRef.current(true);
+  }), [clearAuthState]);
 
   React.useEffect(() => () => {
     if (authRetryTimer.current !== null) window.clearTimeout(authRetryTimer.current);
@@ -200,7 +234,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           void impersonationApi.exit().catch(() => undefined).finally(finish);
           return;
         }
-        void authApi.logout().catch(() => undefined).finally(finish);
+        void authApi.logout().then(() => {
+          broadcastAuthSessionEvent("logout");
+          finish();
+        }).catch((error) => {
+          console.error("Idle session logout failed:", error);
+          idleTimer = setTimeout(endSessionIfIdle, 5_000);
+        });
         return;
       }
       idleTimer = setTimeout(endSessionIfIdle, remaining);
@@ -409,33 +449,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         hasModulePermission,
         refresh: loadUser,
         logout: async () => {
-          try {
-            await authApi.logout();
-          } catch (e) {
-            // ignore
-          } finally {
-            clearSessionToken();
-            setUser(null);
-            setProfile(null);
-            setRoles([]);
-            setPermissions({});
-            setEffectivePermissions([]);
-            setEffectivePermissionsByModule({});
-            setHasFullAccess(false);
-            setIsSuperAdmin(false);
-            setIsAdmin(false);
-            setTenant(null);
-            setTenantTimezone(null);
-            setLeadStatuses([]);
-            window.location.href = "/login";
-          }
+          await authApi.logout();
+          broadcastAuthSessionEvent("logout");
+          clearSessionToken();
+          clearAuthState();
+          window.location.href = "/login";
         },
         stopImpersonating: async () => {
-          try {
-            await authApi.stopImpersonation();
-          } finally {
-            window.location.href = "/home";
-          }
+          await authApi.stopImpersonation();
+          restoreSuperadminSession();
+          broadcastAuthSessionEvent("session-changed");
+          window.location.href = "/home";
         },
       }}
     >

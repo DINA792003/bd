@@ -68,6 +68,12 @@ describe('Header admin home refresh', () => {
     profileApiMock.list.mockResolvedValue({ data: [] });
   });
 
+  it('displays the stored company logo in the header', () => {
+    authState.isSuperAdmin = true;
+    const { getByRole } = render(<Header onMenuClick={() => undefined} />);
+    expect(getByRole('img', { name: 'Company logo' })).toHaveAttribute('src', '/dreamcode-logo.png');
+  });
+
   it('loads profiles on mount and refreshes them when the dropdown opens', async () => {
     const { rerender, getByRole } = render(<Header onMenuClick={() => undefined} />);
 

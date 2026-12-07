@@ -180,6 +180,7 @@ describe('effective field permissions', () => {
       phone: null,
       avatar: null,
       isActive: true,
+      workMode: true,
       filesAllottedToCrm: 0,
       isSuperAdmin: false,
       profileId: 'profile-1',

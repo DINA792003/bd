@@ -10,6 +10,7 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'session-gate-test-secret';
 const state = vi.hoisted(() => ({
   endedAt: null as Date | null,
   endReason: null as string | null,
+  sessionExists: true,
   lookups: 0,
   failUserLookup: false,
 }));
@@ -34,7 +35,7 @@ vi.mock('@dct-crm/db', () => ({
     userSession: {
       findUnique: async () => {
         state.lookups += 1;
-        return { endedAt: state.endedAt, endReason: state.endReason };
+        return state.sessionExists ? { endedAt: state.endedAt, endReason: state.endReason } : null;
       },
     },
     tenant: { findUnique: async () => ({ id: 'tenant-1' }) },
@@ -57,6 +58,7 @@ describe('authenticate session gate', () => {
     resetPresenceGuards();
     state.endedAt = null;
     state.endReason = null;
+    state.sessionExists = true;
     state.lookups = 0;
     state.failUserLookup = false;
   });
@@ -66,7 +68,7 @@ describe('authenticate session gate', () => {
     servers.splice(0, servers.length);
   });
 
-  it('rejects an ended session on the next request and caches a live session', async () => {
+  it('rejects ended and missing sessions and checks live sessions on each request', async () => {
     const app = express();
     app.get('/ping', authenticate, (_req, res) => res.json({ ok: true }));
     const port = listen(app);
@@ -84,7 +86,7 @@ describe('authenticate session gate', () => {
     expect(open.status).toBe(200);
     const cached = await fetch(`http://127.0.0.1:${port}/ping`, { headers });
     expect(cached.status).toBe(200);
-    expect(state.lookups).toBe(1);
+    expect(state.lookups).toBe(2);
 
     state.endedAt = new Date();
     state.endReason = 'ADMIN_FORCED';
@@ -92,6 +94,31 @@ describe('authenticate session gate', () => {
     const ended = await fetch(`http://127.0.0.1:${port}/ping`, { headers });
     expect(ended.status).toBe(401);
     expect(await ended.json()).toMatchObject({ error: 'Session ended' });
+
+    state.endedAt = null;
+    state.endReason = null;
+    state.sessionExists = false;
+    const missing = await fetch(`http://127.0.0.1:${port}/ping`, { headers });
+    expect(missing.status).toBe(401);
+  });
+
+  it('requires browser requests to use the profile session cookie matching the access token', async () => {
+    const app = express();
+    app.get('/ping', authenticate, (_req, res) => res.json({ ok: true }));
+    const port = listen(app);
+    const token = generateToken({
+      id: 'user-1',
+      email: 'admin@example.test',
+      tenantId: 'tenant-1',
+      isSuperAdmin: false,
+      sessionId: 'browser-secret',
+    });
+
+    const response = await fetch(`http://127.0.0.1:${port}/ping`, {
+      headers: { Authorization: `Bearer ${token}`, 'x-session-auth': 'required' },
+    });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: 'SESSION_MISMATCH' });
   });
 
   it('returns a dependency error instead of misclassifying database failures as authentication failures', async () => {

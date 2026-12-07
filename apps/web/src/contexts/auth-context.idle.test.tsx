@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   heartbeat: vi.fn(),
   logout: vi.fn(),
   redirect: vi.fn(),
+  clearToken: vi.fn(),
+  authSessionHandler: null as ((type: "logout" | "session-changed") => void) | null,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -19,7 +21,15 @@ vi.mock("@/lib/api", () => ({
     heartbeat: (...args: unknown[]) => state.heartbeat(...args),
     logout: (...args: unknown[]) => state.logout(...args),
   },
-  clearSessionToken: vi.fn(),
+  bootstrapSession: vi.fn(async () => true),
+  broadcastAuthSessionEvent: vi.fn(),
+  subscribeToAuthSessionEvents: (handler: (type: "logout" | "session-changed") => void) => {
+    state.authSessionHandler = handler;
+    return () => {
+      state.authSessionHandler = null;
+    };
+  },
+  clearSessionToken: () => state.clearToken(),
   getSessionLastActivity: () => state.lastActivity,
   getSessionToken: () => "session-token",
   getSessionTokenExpiry: () => Date.now() + 60 * 60 * 1000,
@@ -29,6 +39,7 @@ vi.mock("@/lib/api", () => ({
     state.lastActivity = timestamp ?? Date.now();
   }),
   redirectToLoginAfterSessionExpiry: () => state.redirect(),
+  redirectToLoginAfterLogout: () => state.redirect(),
   refreshSessionToken: vi.fn(),
   leadApi: { statuses: vi.fn(async () => ({ data: { data: [] } })) },
 }));
@@ -43,6 +54,10 @@ describe("session idle timeout", () => {
     vi.setSystemTime(new Date("2026-11-18T08:00:00.000Z"));
     state.idleTimeoutSeconds = 600;
     state.lastActivity = Date.now();
+    state.authSessionHandler = null;
+    state.me.mockClear();
+    state.clearToken.mockClear();
+    state.redirect.mockClear();
     state.me.mockResolvedValue({
       data: {
         success: true,
@@ -123,6 +138,60 @@ describe("session idle timeout", () => {
       await Promise.resolve();
     });
     expect(state.logout).toHaveBeenCalledTimes(1);
+    expect(state.redirect).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it("reloads the authenticated user when another tab changes the profile session", async () => {
+    const view = render(<AuthProvider><div>CRM</div></AuthProvider>);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(state.me).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      state.authSessionHandler?.("session-changed");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(state.me).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
+  it("does not immediately log out after another tab switches the browser session", async () => {
+    const view = render(<AuthProvider><div>CRM</div></AuthProvider>);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    state.clearToken.mockImplementation(() => { state.lastActivity = 0; });
+
+    await act(async () => {
+      state.authSessionHandler?.("session-changed");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(state.lastActivity).toBe(Date.now());
+    expect(state.logout).not.toHaveBeenCalled();
+    view.unmount();
+    state.clearToken.mockReset();
+  });
+
+  it("clears local authentication and redirects when another tab logs out", async () => {
+    const view = render(<AuthProvider><div>CRM</div></AuthProvider>);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      state.authSessionHandler?.("logout");
+    });
+
+    expect(state.clearToken).toHaveBeenCalledTimes(1);
     expect(state.redirect).toHaveBeenCalledTimes(1);
     view.unmount();
   });

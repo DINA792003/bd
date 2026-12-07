@@ -55,6 +55,7 @@ describe('ensureUserObject', () => {
 
     expect(objects.map((object) => object.name)).toEqual(['User']);
     expect(fields.filter((field) => field.name === 'phone')).toEqual([{ name: 'phone', required: true }]);
+    expect(fields.filter((field) => field.name === 'workMode')).toEqual([{ name: 'workMode', required: false }]);
     expect(fields.some((field) => field.name === 'passwordHash')).toBe(false);
     expect(layouts).toBe(1);
     expect(audits).toHaveLength(1);

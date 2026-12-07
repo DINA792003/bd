@@ -192,7 +192,7 @@ GRE supports both generated public links and public forms. A user opens a tokeni
 | Refund request | `PENDING_APPROVAL` | MIS can approve/reject after balance verification; approval does not itself cancel the booking. |
 | Booking cancellation | Request `PENDING` | MIS/Admin review approves/rejects. Approval cancels booking, releases unit and may return lead ownership if configured. |
 
-Receipt validation includes positive finite amount, dates, payer name, supported payment mode, required transaction ID and optional nonnegative installment index. A tenant-unique transaction ID and remaining quotation/installment balance are checked. Receipt totals cannot exceed relevant balances. Finance approval also updates lead `totalLandAmount` subject to configured/quotation limits.
+Receipt validation includes positive finite amount, dates, payer name, supported payment mode, optional transaction ID and optional nonnegative installment index. If provided, the transaction ID must be unique within the tenant. Remaining quotation/installment balance is checked. Receipt totals cannot exceed relevant balances. Finance approval also updates lead `totalLandAmount` subject to configured/quotation limits.
 
 Refunds require an eligible `BOOKED` or `CONFIRMED` booking, CRM receipt permission, a positive amount and an idempotency request key. Available refund balance is based on approved/issued payments minus pending and approved refunds. MIS approval checks confirmed paid amount again to prevent overspend. Bank details in the separate booking-refund model are encrypted. The source distinguishes refund requests from booking cancellation.
 
@@ -222,9 +222,17 @@ Follow-ups and Tasks have list/detail/create/edit workflows; Calendar provides t
 
 Follow-up actions can complete, reopen, reschedule and track previous disposition. Missed state is maintained automatically by the API job. Activity reminders and due dates are stored; a general outbound email/SMS reminder delivery service was not established by the reviewed source.
 
+Follow-up detail editing uses the profile's assigned Object Manager layout and field permissions. Editable custom values are saved separately from native fields. Custom lookup, relationship, and formula fields are currently read-only in this editor.
+
 ### 4.4 Site Visits
 
 The Site Visit module handles calendar/list filters, schedule, assignee, completion, revisit, reschedule, cancellation and missed state. Completion captures feedback, rating, location and optional visit-specific fields; it can update lead stage and invoke Sales handoff assignment. Access is tenant- and record-aware.
+
+The detail editor follows the assigned Site Visit layout and field permissions. Admins may edit permitted details on historical visits; status, schedule, and linked records remain protected by their workflow actions. Custom lookup, relationship, and formula fields are read-only in this editor.
+
+The native Site Visit Status picklist shows Scheduled, Completed, Cancelled, Missed and Rescheduled. Rescheduled is a workflow-derived display status, not a separate stored status. Administrators can edit the field label, description, help text, visibility, choice labels and ordering in Object Manager; workflow values and record status remain protected.
+
+Site Visit custom fields can be configured in Object Manager with a value source: visit notes, type, cancellation reason/date, linked Lead number, name, phone, company, source or email, or creator profile. Linked Lead values require Lead object, record, and field read access; the Lead name requires access to both name fields. Only notes can be edited through a mapping, subject to both fields' permissions; other mapped values are read-only. Existing independent field values are preserved and remain read-only while the mapping is active.
 
 ### 4.5 Projects, Units and layouts
 
@@ -283,6 +291,8 @@ Setup Data Operations supports CSV import, update and export in dedicated screen
 ### 4.13 Object Manager, fields, layouts and list views
 
 Tenant admins can configure object definitions and fields, picklist values, page layouts, profile/layout assignments, navigation and report visibility. Runtime custom records store JSON data attached to object metadata. Fields carry required/unique/search/sort/filter/visible/editable flags, type, defaults, validation ranges, lookup references, precision/scale and validationRules.
+
+For a new picklist option, the value is generated from the full label until the administrator edits the value manually. Changing an existing option's label does not change its stored value.
 
 Record forms/lists use object/field metadata. Layout assignment can depend on object, profile and record type. Saved list views store module filters and shareable/personal preferences, pins and recents.
 

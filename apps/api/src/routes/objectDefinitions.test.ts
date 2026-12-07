@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   isAdmin: false,
   getObjectDefinitions: vi.fn(),
   getObjectDefinition: vi.fn(),
+  getUserFieldPermissions: vi.fn(),
+  resolveAssignedLayout: vi.fn(),
 }));
 
 vi.mock('@dct-crm/db', () => ({ prisma: {} }));
@@ -16,7 +18,7 @@ vi.mock('@dct-crm/db', () => ({ prisma: {} }));
 vi.mock('../middleware/auth', () => ({
   authenticate: (req: Request, _res: ExpressResponse, next: NextFunction) => {
     Object.assign(req, {
-      user: { id: 'user-1', tenantId: 'tenant-1', isSuperAdmin: state.isSuperAdmin, isAdmin: state.isAdmin },
+      user: { id: 'user-1', tenantId: 'tenant-1', profileId: 'profile-1', isSuperAdmin: state.isSuperAdmin, isAdmin: state.isAdmin },
       tenantId: 'tenant-1',
     });
     next();
@@ -30,7 +32,12 @@ vi.mock('../middleware/permissions', () => ({
 vi.mock('../services/metadata', () => ({
   getObjectDefinitions: state.getObjectDefinitions,
   getObjectDefinition: state.getObjectDefinition,
+  getUserFieldPermissions: state.getUserFieldPermissions,
   invalidateCache: vi.fn(),
+}));
+
+vi.mock('../services/layoutAccess', () => ({
+  resolveAssignedLayout: state.resolveAssignedLayout,
 }));
 
 
@@ -55,6 +62,8 @@ beforeEach(() => {
     { name: 'CompaniesAPI', pluralLabel: 'Companies API' },
   ]);
   state.getObjectDefinition.mockResolvedValue({ name: 'Company' });
+  state.getUserFieldPermissions.mockResolvedValue([]);
+  state.resolveAssignedLayout.mockResolvedValue(null);
 });
 
 afterEach(async () => {
@@ -106,5 +115,33 @@ describe('object definition visibility', () => {
 
     expect(response.status).toBe(404);
     expect(state.getObjectDefinition).not.toHaveBeenCalled();
+  });
+
+  it('returns the profile-assigned layout and only readable field metadata for a record page', async () => {
+    const assignedLayout = {
+      id: 'lead-sales-layout',
+      name: 'Lead Sales Layout',
+      sections: [{ name: 'Lead Details', fields: ['firstName', 'privateField'] }],
+    };
+    state.getObjectDefinition.mockResolvedValue({
+      id: 'lead-object',
+      name: 'Lead',
+      fields: [
+        { id: 'first-name', name: 'firstName', editable: true },
+        { id: 'private-field', name: 'privateField', editable: true },
+      ],
+    });
+    state.getUserFieldPermissions.mockResolvedValue([
+      { fieldName: 'privateField', canRead: false, canEdit: false },
+    ]);
+    state.resolveAssignedLayout.mockResolvedValue(assignedLayout);
+
+    const response = await request('/api/objects/Lead');
+    const body = await response.json() as { data: { assignedLayout: typeof assignedLayout; fields: { name: string }[] } };
+
+    expect(response.status).toBe(200);
+    expect(state.resolveAssignedLayout).toHaveBeenCalledWith('tenant-1', 'profile-1', 'Lead');
+    expect(body.data.assignedLayout).toEqual(assignedLayout);
+    expect(body.data.fields.map((field) => field.name)).toEqual(['firstName']);
   });
 });

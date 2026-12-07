@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { getUpstreamFailureStatus } from '@/lib/upstream-error';
+import { getUpstreamFailureCode, getUpstreamFailureStatus } from '@/lib/upstream-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,6 +34,8 @@ async function proxyRequest(
   if (sessionAuthHeader) {
     headers['x-session-auth'] = sessionAuthHeader;
   }
+  const originHeader = request.headers.get('origin');
+  if (originHeader) headers.origin = originHeader;
 
   const contentType = request.headers.get('content-type');
   if (contentType) {
@@ -97,14 +99,15 @@ async function proxyRequest(
     });
   }
 
-  const setCookieHeader = response.headers.get('set-cookie');
-  if (setCookieHeader) {
-    res.headers.set('set-cookie', setCookieHeader);
-  }
+  const upstreamHeaders = response.headers as Headers & { getSetCookie?: () => string[] };
+  const setCookies = upstreamHeaders.getSetCookie?.() || [response.headers.get('set-cookie')].filter((value): value is string => Boolean(value));
+  for (const cookie of setCookies) res.headers.append('set-cookie', cookie);
   const requestId = response.headers.get('x-request-id');
   if (requestId) {
     res.headers.set('x-request-id', requestId);
   }
+  const retryAfter = response.headers.get('retry-after');
+  if (retryAfter) res.headers.set('retry-after', retryAfter);
 
   if (responseDataContentType) {
     res.headers.set('content-type', responseDataContentType);
@@ -125,7 +128,8 @@ async function proxyRequest(
 function proxyFailure(error: unknown, method: string, request: NextRequest) {
   const status = getUpstreamFailureStatus(error);
   const requestId = randomUUID();
-  const message = status === 504 ? 'Backend service timed out' : 'Unable to connect to backend service';
+  const errorCode = getUpstreamFailureCode(error);
+  const message = `${status === 504 ? 'Backend service timed out' : 'Unable to connect to backend service'}${errorCode ? ` (${errorCode})` : ''}`;
   const errorName = typeof error === 'object' && error !== null && 'name' in error
     && typeof error.name === 'string'
     ? error.name
@@ -133,6 +137,8 @@ function proxyFailure(error: unknown, method: string, request: NextRequest) {
   console.error(`Proxy ${method} request failed`, {
     requestId,
     errorName,
+    errorCode,
+    errorMessage: error instanceof Error ? error.message : String(error),
   });
   return NextResponse.json(
     {
@@ -141,7 +147,7 @@ function proxyFailure(error: unknown, method: string, request: NextRequest) {
       code: status === 504 ? 'BACKEND_TIMEOUT' : 'BACKEND_UNAVAILABLE',
       message,
       error: message,
-      details: [],
+      details: errorCode ? [{ upstreamErrorCode: errorCode }] : [],
       timestamp: new Date().toISOString(),
       path: request.nextUrl.pathname,
       requestId,

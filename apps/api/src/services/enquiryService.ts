@@ -28,6 +28,8 @@ export interface CreateEnquiryInput {
   secondaryEmail?: string | null;
   tertiaryEmail?: string | null;
   originalSubmissionId?: string | null;
+  submissionIdAlreadyChecked?: boolean;
+  reservedEnquiryNumber?: string;
   medium?: string | null;
   description?: string | null;
   channelPartner?: string | null;
@@ -61,6 +63,25 @@ async function nextEnquiryNumber(db: Db, tenantId: string): Promise<string> {
   return `ENQ-${String(sequence.nextValue).padStart(6, '0')}`;
 }
 
+export async function reserveEnquiryNumbers(tenantId: string, count: number): Promise<string[]> {
+  if (count < 1) return [];
+  const latest = await prisma.enquiry.findFirst({
+    where: { tenantId },
+    orderBy: { enquiryNumber: 'desc' },
+    select: { enquiryNumber: true },
+  });
+  const latestNumber = Number(latest?.enquiryNumber.match(/^ENQ-(\d+)$/)?.[1] || 100000);
+  const sequence = await prisma.sequence.upsert({
+    where: { tenantId_type: { tenantId, type: 'ENQUIRY' } },
+    update: { nextValue: { increment: count } },
+    create: { tenantId, type: 'ENQUIRY', nextValue: Math.max(100000, latestNumber) + count },
+  });
+  const firstValue = sequence.nextValue - count + 1;
+  return Array.from({ length: count }, (_, index) =>
+    `ENQ-${String(firstValue + index).padStart(6, '0')}`,
+  );
+}
+
 export async function createEnquiryInTransactionWithStatus(
   db: Prisma.TransactionClient,
   input: CreateEnquiryInput,
@@ -76,7 +97,7 @@ export async function createEnquiryInTransactionWithStatus(
   const normalizedEmails = [input.email, input.secondaryEmail, input.tertiaryEmail]
     .map((email) => normalizeLeadEmail(email))
     .filter((email): email is string => Boolean(email));
-  const existingSubmission = input.originalSubmissionId
+  const existingSubmission = input.originalSubmissionId && !input.submissionIdAlreadyChecked
     ? await db.enquiry.findFirst({
         where: {
           tenantId: input.tenantId,
@@ -135,7 +156,7 @@ export async function createEnquiryInTransactionWithStatus(
     });
     return { enquiry, created: false };
   }
-  const enquiryNumber = await nextEnquiryNumber(db, input.tenantId);
+  const enquiryNumber = input.reservedEnquiryNumber ?? await nextEnquiryNumber(db, input.tenantId);
   const enquiry = await db.enquiry.create({
     data: {
       enquiryNumber,

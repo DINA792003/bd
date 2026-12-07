@@ -1,6 +1,7 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LEAD_STATUS_DEFINITIONS } from "@dct-crm/shared";
 
 Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
   configurable: true,
@@ -137,7 +138,15 @@ beforeEach(() => {
   testState.leadUpdatePermission = true;
   testState.effectivePermissions = [];
   testState.layout = { sections: [] };
-  testState.fieldList = [];
+  testState.fieldList = [{
+    name: "status",
+    fieldType: "picklist",
+    picklistValues: LEAD_STATUS_DEFINITIONS.map((status) => ({
+      value: status.value,
+      label: status.defaultLabel,
+      isActive: true,
+    })),
+  }];
   testState.projectList.mockResolvedValue([
     { id: "project-1", name: "North Tower", isActive: true },
   ]);

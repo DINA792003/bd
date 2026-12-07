@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, ChevronLeft, Copy, Download, FileSpreadsheet, HelpCircle, Search, Upload, XCircle } from "lucide-react";
 import { useAuth } from "@/contexts/auth-context";
 import { dataAdministrationApi, objectDefinitionApi } from "@/lib/api";
-import { buildImportRowOutcomes, summarizeImportResult, type ImportFeedback } from "@/lib/data-import-result";
+import { buildImportRowOutcomes, getImportErrorMessage, summarizeImportResult, type ImportFeedback } from "@/lib/data-import-result";
 import {
   buildMappedImportRows,
   getImportMappingIssue,
@@ -29,6 +29,15 @@ function validImportLimit(value: string, maximum: number): number | null {
   return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= maximum ? parsed : null;
 }
 
+function importRetryDelay(retryAfter: unknown): number {
+  const seconds = Number(retryAfter);
+  const retryDate = typeof retryAfter === "string" ? Date.parse(retryAfter) - Date.now() : NaN;
+  const delay = retryAfter != null && Number.isFinite(seconds)
+    ? seconds * 1000
+    : Number.isFinite(retryDate) ? retryDate : 2500;
+  return Math.max(2500, Math.min(delay, 2_147_483_647));
+}
+
 export default function DataOperationPage({ mode }: { mode: "import" | "update" | "export" }) {
   const { hasEffectivePermission, hasFullAccess, isAdmin, isSuperAdmin } = useAuth();
   const { toast } = useToast();
@@ -40,6 +49,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   const [objectName, setObjectName] = useState("");
   const [selectedFields, setSelectedFields] = useState<string[]>([]);
   const [csv, setCsv] = useState("");
+  const [importFileName, setImportFileName] = useState("");
   const [parsedCsv, setParsedCsv] = useState<{ rows: string[][]; error: string }>({ rows: [], error: "" });
   const [hasHeaderRow, setHasHeaderRow] = useState(true);
   const hasHeaderRowRef = useRef(true);
@@ -52,9 +62,15 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     id: string;
     status: string;
     totalRows: number;
+    batchSize: number;
+    threads: number;
+    processedCount: number;
+    processingCount: number;
+    queuedCount: number;
     createdCount: number;
     linkedCount: number;
     failedCount: number;
+    skippedCount?: number;
   } | null>(null);
   const [bookedBucketImportSummary, setBookedBucketImportSummary] = useState<{
     leadCount: number;
@@ -64,7 +80,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   } | null>(null);
   const [importRows, setImportRows] = useState<{
     index: number;
-    status: "queued" | "processing" | "success" | "failed" | "cancelled";
+    status: "queued" | "processing" | "success" | "skipped" | "failed" | "cancelled";
     error?: string;
     warning?: string;
     safeToRetry?: boolean;
@@ -79,33 +95,42 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     assignmentGroup?: string;
   }[]>([]);
   const [resultHeaders, setResultHeaders] = useState<string[]>([]);
-  const [resultTab, setResultTab] = useState<"success" | "failed">("success");
+  const [resultTab, setResultTab] = useState<"success" | "skipped" | "failed" | "cancelled">("success");
   const [resultPage, setResultPage] = useState(0);
   const [resultPageInput, setResultPageInput] = useState("1");
   const [resultFilter, setResultFilter] = useState("");
   const [previewPage, setPreviewPage] = useState(0);
   const [previewPageInput, setPreviewPageInput] = useState("1");
   const [previewFilter, setPreviewFilter] = useState("");
-  const [visibleStatuses, setVisibleStatuses] = useState({ queued: true, processing: true, success: true, failed: true, cancelled: true });
+  const [visibleStatuses, setVisibleStatuses] = useState({ queued: true, processing: true, success: true, skipped: true, failed: true, cancelled: true });
   const [parsingCsv, setParsingCsv] = useState(false);
   const [leadImportProfiles, setLeadImportProfiles] = useState<Array<{ status: string; userType: string; profileNames: string[] }>>([]);
   const [bookedBucketProfileStatus, setBookedBucketProfileStatus] = useState<{ isActive: boolean; ownerCount: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [useBackgroundLeadImport, setUseBackgroundLeadImport] = useState(false);
   const cancelQueuedRef = useRef(false);
-  const lastRunRef = useRef<{ objectName: string; action: "insert" | "update" } | null>(null);
+  const lastRunRef = useRef<{ objectName: string; action: "insert" | "update"; idempotencyKey: string } | null>(null);
   const [metadataLoading, setMetadataLoading] = useState(true);
   const [fieldsLoading, setFieldsLoading] = useState(false);
   const [apiType, setApiType] = useState("standard");
   const [action, setAction] = useState<"insert" | "update">(isUpdateMode ? "update" : "insert");
   const [batchSizeInput, setBatchSizeInput] = useState("200");
-  const [threadsInput, setThreadsInput] = useState("6");
+  const [threadsInput, setThreadsInput] = useState("2");
   const batchSize = validImportLimit(batchSizeInput, 1000);
-  const threads = validImportLimit(threadsInput, 10);
+  const threads = validImportLimit(threadsInput, 4);
+  const automaticBackgroundLeadImport = mode === "import"
+    && action === "insert"
+    && objectName.trim().toLowerCase() === "lead"
+    && Math.max(0, parsedCsv.rows.length - (hasHeaderRow ? 1 : 0)) > 5_000;
+  const useLeadImportJobs = action === "insert"
+    && objectName.trim().toLowerCase() === "lead"
+    && (useBackgroundLeadImport || automaticBackgroundLeadImport);
   const [customHeaders, setCustomHeaders] = useState("");
   const [objectOpen, setObjectOpen] = useState(false);
   const [fieldReferenceOpen, setFieldReferenceOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const mappingErrorPrefix = React.useId();
   const csvColumns = useMemo(() => getCsvColumns(parsedCsv.rows, hasHeaderRow), [hasHeaderRow, parsedCsv.rows]);
   const csvDataRows = hasHeaderRow ? parsedCsv.rows.slice(1) : parsedCsv.rows;
   const mappedFields = [...new Set(Object.values(columnMappings).filter((value) => value && !value.startsWith("_")))];
@@ -122,11 +147,24 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   const statusCounts = useMemo(() => importRows.reduce((counts, row) => {
     counts[row.status] += 1;
     return counts;
-  }, { queued: 0, processing: 0, success: 0, failed: 0, cancelled: 0 }), [importRows]);
+  }, { queued: 0, processing: 0, success: 0, skipped: 0, failed: 0, cancelled: 0 }), [importRows]);
   const validObject = objects.some((object) => object.name.toLowerCase() === objectName.trim().toLowerCase());
   const isCustomObject = objects.some((object) => object.name.toLowerCase() === objectName.trim().toLowerCase() && object.objectType === "custom");
   const hasClears = action === "update" && (isCustomObject || objectName.trim().toLowerCase() === "lead") && Object.entries(columnMappings).some(([column, field]) =>
     field && field !== "id" && !field.startsWith("_") && csvDataRows.some((row) => row[Number(column)] === ""));
+  const activeImportJobIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!importJobSummary?.id) return;
+    activeImportJobIdRef.current = ["QUEUED", "RUNNING"].includes(importJobSummary.status) ? importJobSummary.id : null;
+  }, [importJobSummary?.id, importJobSummary?.status]);
+  useEffect(() => {
+    const stopImportOnUnload = () => {
+      const jobId = activeImportJobIdRef.current;
+      if (jobId) dataAdministrationApi.cancelLeadImportJobOnUnload(jobId);
+    };
+    window.addEventListener("pagehide", stopImportOnUnload);
+    return () => window.removeEventListener("pagehide", stopImportOnUnload);
+  }, []);
   useEffect(() => setConfirmClears(false), [csv, columnMappings, objectName, action, hasHeaderRow]);
   const parseCsvInput = (content: string) => {
     const requestId = ++parseRequestRef.current;
@@ -289,8 +327,8 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   }, [isAdmin, isSuperAdmin, mode, objectName, toast]);
 
   const runImport = async (retry = false) => {
-    if (batchSize === null || threads === null) {
-      toast({ title: "Invalid import settings", description: "Enter a batch size from 1 to 1000 and threads from 1 to 10.", variant: "destructive" });
+    if (action === "insert" && (batchSize === null || threads === null)) {
+      toast({ title: "Invalid import settings", description: "Enter a batch size from 1 to 1000 and threads from 1 to 4.", variant: "destructive" });
       return;
     }
     if (csvError) {
@@ -341,6 +379,13 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
       toast({ title: "Cannot retry", description: "Select the original object and action before retrying.", variant: "destructive" });
       return;
     }
+    const importIdempotencyKey = retry
+      ? lastRunRef.current?.idempotencyKey
+      : globalThis.crypto.randomUUID();
+    if (!importIdempotencyKey) {
+      toast({ title: "Cannot retry", description: "The original import key is unavailable. Start a new import.", variant: "destructive" });
+      return;
+    }
     const selectedIndexes = retry
       ? importRows.filter((row) => row.status === "failed" && row.safeToRetry).map((row) => row.index)
       : submittedRows.map((_, index) => index);
@@ -354,7 +399,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
       setImportFeedback(null);
       setImportJobSummary(null);
       setBookedBucketImportSummary(null);
-      lastRunRef.current = { objectName, action };
+      lastRunRef.current = { objectName, action, idempotencyKey: importIdempotencyKey };
       setImportRows(retry
         ? (current) => current.map((row) => selectedSet.has(row.index)
           ? { ...row, status: "queued", error: undefined, safeToRetry: false }
@@ -373,15 +418,24 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
         return name.toLowerCase().startsWith("x-") ? [[name, line.slice(separator + 1).trim()]] : [];
       }));
       const dataRows = mappedRows.slice(1);
-      const batches = Array.from({ length: Math.ceil(selectedIndexes.length / batchSize) }, (_, index) => ({
-        indexes: selectedIndexes.slice(index * batchSize, (index + 1) * batchSize),
+      const asyncLeadImport = useLeadImportJobs;
+      const requestBatchSize = batchSize ?? 1;
+      const requestThreads = threads ?? 1;
+      const LEAD_UPLOAD_CHUNK_ROWS = 5000;
+      const batches = asyncLeadImport
+        ? Array.from({ length: Math.max(1, Math.ceil(selectedIndexes.length / LEAD_UPLOAD_CHUNK_ROWS)) }, (_, index) => ({
+            indexes: selectedIndexes.slice(index * LEAD_UPLOAD_CHUNK_ROWS, (index + 1) * LEAD_UPLOAD_CHUNK_ROWS),
+          }))
+        : Array.from({ length: Math.ceil(selectedIndexes.length / requestBatchSize) }, (_, index) => ({
+        indexes: selectedIndexes.slice(index * requestBatchSize, (index + 1) * requestBatchSize),
       }));
       const batchResults = new Array<{
         payload: any;
         error?: string;
       }>(batches.length);
       let nextBatch = 0;
-      const workerCount = action === "insert" && ["unit", "user"].includes(objectName.trim().toLowerCase()) ? 1 : threads;
+      let jobStatusUnavailable = false;
+      const workerCount = asyncLeadImport || (action === "insert" && ["unit", "user"].includes(objectName.trim().toLowerCase())) ? 1 : requestThreads;
       const workers = Array.from({ length: Math.min(workerCount, batches.length) }, async () => {
         while (true) {
           if (cancelQueuedRef.current) return;
@@ -389,25 +443,212 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
           nextBatch += 1;
           if (batchIndex >= batches.length) return;
           const batch = batches[batchIndex];
-          const batchIndexes = new Set(batch.indexes);
-          setImportRows((current) => current.map((row) =>
-            batchIndexes.has(row.index)
-              ? { ...row, status: "processing" }
-              : row,
-          ));
+          if (!asyncLeadImport) {
+            const batchIndexes = new Set(batch.indexes);
+            setImportRows((current) => current.map((row) =>
+              batchIndexes.has(row.index)
+                ? { ...row, status: "processing" }
+                : row,
+            ));
+          }
+          let acceptedJobId: string | undefined;
           try {
             const batchCsv = serializeCsv([mappedRows[0], ...batch.indexes.map((index) => dataRows[index])]);
-            const response = action === "update"
-              ? await dataAdministrationApi.update(objectName, {
+            const isLeadInsert = action === "insert" && objectName.trim().toLowerCase() === "lead";
+            const rowKeys = isLeadInsert
+              ? batch.indexes.map((index) => `${importIdempotencyKey}:${index + (submittedHasHeaderRow ? 2 : 1)}`)
+              : undefined;
+            const batchHeaders = isLeadInsert
+              ? { ...requestHeaders, "Idempotency-Key": `${importIdempotencyKey}:batch:${batchIndex}` }
+              : requestHeaders;
+            const submitBatch = () => action === "update"
+              ? dataAdministrationApi.update(objectName, {
                   fields: mappedFields,
                   csv: batchCsv,
-                }, requestHeaders)
-              : await dataAdministrationApi.import(objectName, mappedFields, batchCsv, requestHeaders);
-            batchResults[batchIndex] = { payload: response.data };
+                }, batchHeaders)
+              : asyncLeadImport
+                ? dataAdministrationApi.import(
+                    objectName,
+                    mappedFields,
+                    batchCsv,
+                    batchHeaders,
+                    true,
+                    importFileName || undefined,
+                    rowKeys,
+                    { batchSize: requestBatchSize, threads: requestThreads },
+                  )
+                : importFileName
+                  ? rowKeys
+                    ? dataAdministrationApi.import(objectName, mappedFields, batchCsv, batchHeaders, false, importFileName, rowKeys)
+                    : dataAdministrationApi.import(objectName, mappedFields, batchCsv, batchHeaders, false, importFileName)
+                  : rowKeys
+                    ? dataAdministrationApi.import(objectName, mappedFields, batchCsv, batchHeaders, false, undefined, rowKeys)
+                    : dataAdministrationApi.import(objectName, mappedFields, batchCsv, batchHeaders);
+            let response;
+            while (true) {
+              try {
+                response = await submitBatch();
+                setImportFeedback((current) => current?.title === "Waiting to submit import" ? null : current);
+                break;
+              } catch (error: any) {
+                if (!isLeadInsert || error?.response?.status !== 429) throw error;
+                setImportFeedback({
+                  kind: "partial",
+                  title: "Waiting to submit import",
+                  description: "The server is busy. This import will retry automatically; keep this page open and do not submit the file again.",
+                });
+                await new Promise((resolve) => setTimeout(resolve, importRetryDelay(error.response.headers?.["retry-after"])));
+              }
+            }
+            let payload: any = response.data;
+            if (asyncLeadImport) {
+              const acceptedJob = payload.data?.job;
+              if (!acceptedJob?.id) throw new Error("The Lead import job was not created.");
+              acceptedJobId = acceptedJob.id;
+              activeImportJobIdRef.current = acceptedJob.id;
+              const acceptedRowResults = Array.isArray(payload.data?.rowResults) ? payload.data.rowResults : [];
+              const applyJobRows = (rowResults: Array<Record<string, any>>, processingIndexes: number[]) => {
+                const outcomes = new Map<number, Record<string, any>>();
+                for (const result of rowResults) {
+                  if (typeof result.index === "number") {
+                    const rowIndex = batch.indexes[result.index];
+                    if (rowIndex !== undefined) outcomes.set(rowIndex, result);
+                  }
+                }
+                const processingRows = new Set(processingIndexes.flatMap((index) => {
+                  const rowIndex = batch.indexes[index];
+                  return rowIndex === undefined ? [] : [rowIndex];
+                }));
+                setImportRows((current) => current.map((row) => {
+                  const outcome = outcomes.get(row.index);
+                  if (outcome) return { ...row, ...outcome, index: row.index };
+                  if (processingRows.has(row.index)) return { ...row, status: "processing" };
+                  if (row.status === "processing") return { ...row, status: "queued" };
+                  return row;
+                }));
+              };
+              applyJobRows(acceptedRowResults, []);
+              setImportJobSummary({
+                ...acceptedJob,
+                batchSize: acceptedJob.batchSize ?? requestBatchSize,
+                threads: acceptedJob.threads ?? requestThreads,
+                processedCount: acceptedJob.processedCount || acceptedRowResults.length,
+                processingCount: 0,
+                queuedCount: Math.max(0, acceptedJob.totalRows - (acceptedJob.processedCount || acceptedRowResults.length)),
+                createdCount: acceptedJob.createdCount ?? 0,
+                linkedCount: acceptedJob.linkedCount ?? 0,
+                failedCount: acceptedJob.failedCount ?? 0,
+                skippedCount: acceptedJob.skippedCount || 0,
+              });
+              let job = acceptedJob;
+              const queuedAt = Date.now();
+              let workerWarningShown = false;
+              let progressCursor: string | undefined;
+              let initialStatusRead = true;
+              while (job.status === "QUEUED" || job.status === "RUNNING" || job.status === "CANCELLING") {
+                if (!initialStatusRead) await new Promise((resolve) => setTimeout(resolve, 2500));
+                initialStatusRead = false;
+                let statusResponse;
+                try {
+                  statusResponse = await dataAdministrationApi.leadImportJob(acceptedJob.id, progressCursor);
+                } catch (error: any) {
+                  if (error?.response?.status !== 429) throw error;
+                  setImportFeedback({
+                    kind: "partial",
+                    title: "Import status temporarily unavailable",
+                    description: "The job is saved. Status checks are rate limited and will retry; do not upload the file again.",
+                  });
+                  const delay = importRetryDelay(error.response.headers?.["retry-after"]);
+                  await new Promise((resolve) => setTimeout(resolve, delay));
+                  initialStatusRead = true;
+                  continue;
+                }
+                const statusData = statusResponse.data.data;
+                if (!statusData?.job) throw new Error("The Lead import job status could not be loaded.");
+                if (typeof statusData.cursor === "string") progressCursor = statusData.cursor;
+                job = statusData.job;
+                if (job.status !== "QUEUED") {
+                  setImportFeedback((current) =>
+                    current?.title === "Waiting for a worker slot" || current?.title === "Import status temporarily unavailable" ? null : current,
+                  );
+                } else {
+                  setImportFeedback((current) =>
+                    current?.title === "Import status temporarily unavailable" ? null : current,
+                  );
+                }
+                setImportJobSummary({
+                  ...job,
+                  batchSize: job.batchSize ?? requestBatchSize,
+                  threads: job.threads ?? requestThreads,
+                  processedCount: statusData.progress?.processed ?? job.processedCount ?? 0,
+                  processingCount: statusData.progress?.processing ?? 0,
+                  queuedCount: statusData.progress?.queued ?? 0,
+                  createdCount: job.createdCount ?? 0,
+                  linkedCount: job.linkedCount ?? 0,
+                  failedCount: job.failedCount ?? 0,
+                  skippedCount: statusData.progress?.skipped ?? job.skippedCount ?? 0,
+                });
+                const rowResults = Array.isArray(statusData.rowResults) ? statusData.rowResults : [];
+                applyJobRows(rowResults, Array.isArray(statusData.processingRows) ? statusData.processingRows : []);
+                if (!workerWarningShown && job.status === "QUEUED"
+                  && (statusData.hasActiveWorkerBatch === true || Date.now() - queuedAt >= 30_000)) {
+                  workerWarningShown = true;
+                  const workerWarning = statusData.hasActiveWorkerBatch === true
+                    ? "The worker is active on another Lead import. This job is saved and waiting for a worker slot; do not upload the same file again."
+                    : "No Lead import batch has been active for this tenant in the last five minutes. This job is saved; verify the worker if the queue does not advance, and do not upload the same file again.";
+                  setImportFeedback({
+                    kind: "partial",
+                    title: statusData.hasActiveWorkerBatch === true ? "Waiting for a worker slot" : "Import still queued",
+                    description: workerWarning,
+                  });
+                }
+                if (job.status !== "QUEUED" && job.status !== "RUNNING" && job.status !== "CANCELLING") {
+                  payload = {
+                    ...payload,
+                    success: job.failedCount === 0 && job.status !== "CANCELLED",
+                    data: {
+                      ...payload.data,
+                      count: job.createdCount,
+                      linkedEnquiries: job.linkedCount,
+                      errors: rowResults.filter((row: { status?: string }) => row.status === "failed"),
+                      rowResults,
+                      summary: statusData.summary,
+                      job,
+                    },
+                  };
+                }
+              }
+            }
+            batchResults[batchIndex] = { payload };
           } catch (error: any) {
-            const message = error?.response?.data?.error || error.message || "The import request failed.";
+            const message = getImportErrorMessage(error);
+            if (acceptedJobId) {
+              jobStatusUnavailable = true;
+              const outcome: ImportFeedback = {
+                kind: "partial",
+                title: "Import status unavailable",
+                description: `Job ${acceptedJobId} was saved and may still be running. Do not upload the file again. ${message}`,
+              };
+              setImportFeedback(outcome);
+              toast({ title: outcome.title, description: outcome.description, variant: "default" });
+              return;
+            }
+            const responseData = error?.response?.data;
+            const retrySafe = (action === "insert" && objectName.trim().toLowerCase() === "lead")
+              || responseData?.notProcessed === true;
+            const rowResults = batch.indexes.map((_, index) => ({
+              index,
+              status: "failed" as const,
+              error: message,
+              ...(retrySafe ? { safeToRetry: true } : {}),
+            }));
             batchResults[batchIndex] = {
-              payload: { ...error?.response?.data, success: false, error: message },
+              payload: {
+                ...responseData,
+                success: false,
+                error: message,
+                data: { ...responseData?.data, rowResults: responseData?.data?.rowResults || rowResults },
+              },
               error: message,
             };
           }
@@ -421,13 +662,28 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
         }
       });
       await Promise.all(workers);
+      if (jobStatusUnavailable) return;
       const allRowResults = batchResults.flatMap((result, batchIndex) =>
         buildImportRowOutcomes(batches[batchIndex].indexes.length, result.payload)
           .map((row) => ({ ...row, index: batches[batchIndex].indexes[row.index] })),
       );
       const allErrors = allRowResults.filter((row) => row.status === "failed")
         .map((row) => ({ index: row.index, error: row.error }));
-      const success = allRowResults.some((row) => row.status === "success");
+      const success = allRowResults.length > 0 && !allRowResults.some((row) => row.status === "failed" || row.status === "cancelled");
+      const leadImportSummary = objectName.trim().toLowerCase() === "lead" && action === "insert"
+        ? {
+            total: allRowResults.length,
+            imported: allRowResults.filter((row) => row.status === "success").length,
+            skipped: allRowResults.filter((row) => row.status === "skipped").length,
+            cancelled: allRowResults.filter((row) => row.status === "cancelled").length,
+            failed: allRowResults
+              .filter((row) => row.status === "failed")
+              .map((row) => ({
+                row: row.index + (submittedHasHeaderRow ? 2 : 1),
+                error: row.error || "The row could not be imported.",
+              })),
+          }
+        : undefined;
       const result = {
         success,
         data: {
@@ -437,9 +693,13 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
           linkedEnquiries: batchResults.reduce((sum, batch) => sum + (batch.payload?.data?.linkedEnquiries || 0), 0),
           errors: allErrors,
           rowResults: allRowResults,
+          ...(leadImportSummary ? { summary: leadImportSummary } : {}),
         },
       };
-      const outcome = summarizeImportResult(objectName, result, action === "update" ? "update" : "import");
+      const requestError = batchResults.find((batch) => batch?.error)?.error;
+      const outcome = requestError
+        ? { kind: "error" as const, title: "Import failed", description: requestError }
+        : summarizeImportResult(objectName, result, action === "update" ? "update" : "import");
       const cancelledCount = cancelQueuedRef.current
         ? batches.slice(nextBatch).reduce((sum, batch) => sum + batch.indexes.length, 0)
         : 0;
@@ -451,10 +711,13 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
           }
         : outcome;
       setImportFeedback(finalOutcome);
-      setImportJobSummary(batchResults.length === 1 ? batchResults[0].payload?.data?.job || null : null);
+      const completedJob = batchResults.length === 1 ? batchResults[0].payload?.data?.job : null;
+      setImportJobSummary(completedJob
+        ? { ...completedJob, skippedCount: batchResults[0].payload?.data?.summary?.skipped }
+        : null);
       setBookedBucketImportSummary(batchResults.find((batch) => batch?.payload?.data?.assignmentSummary?.bookedBucket)?.payload.data.assignmentSummary.bookedBucket || null);
       setResultHeaders(submittedHeaders);
-      setResultTab(allErrors.length ? "failed" : "success");
+      setResultTab(allErrors.length ? "failed" : leadImportSummary?.cancelled ? "cancelled" : leadImportSummary?.skipped ? "skipped" : "success");
       setResultPage(0);
       setResultFilter("");
       toast({
@@ -463,7 +726,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
         variant: finalOutcome.kind === "success" ? "success" : finalOutcome.kind === "error" ? "destructive" : "default",
       });
     } catch (error: any) {
-      const description = error?.response?.data?.error || error.message || "The import request failed.";
+      const description = getImportErrorMessage(error);
       const responseData = error?.response?.data || { success: false, error: description };
       setImportJobSummary(responseData.data?.job || null);
       setBookedBucketImportSummary(responseData.data?.assignmentSummary?.bookedBucket || null);
@@ -489,7 +752,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   const activeSelectedFields = mappedFields;
   const missingRequiredFields = (action === "update" ? requiredFields.filter((field) => field.name === "id") : requiredFields)
     .filter((field) => !activeSelectedFields.includes(field.name));
-  const missingRequiredLabels = missingRequiredFields.map((field) => `${field.label} (${field.name})`);
+  const missingRequiredLabels = missingRequiredFields.map((field) => field.label);
 
   const runExport = async () => {
     try {
@@ -539,7 +802,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
     const insertSupported = ["lead", "project", "unit", "user", "activity", "followup", "sitevisit", "task", "calldetail"].includes(objectName.trim().toLowerCase()) || objects.some((object) =>
       object.name.toLowerCase() === objectName.trim().toLowerCase() && object.objectType === "custom",
     );
-    const importDisabled = loading || parsingCsv || metadataLoading || fieldsLoading || batchSize === null || threads === null || !validObject || !csv || !mappedFields.length || (action === "insert" && !insertSupported) || (action === "update" && (!updateSupported || missingRequiredFields.length > 0)) || (hasClears && !confirmClears) || invalidMappingCount > 0 || Boolean(csvError);
+    const importDisabled = loading || parsingCsv || metadataLoading || fieldsLoading || (action === "insert" && (batchSize === null || threads === null)) || !validObject || !csv || !mappedFields.length || (action === "insert" && !insertSupported) || (action === "update" && (!updateSupported || missingRequiredFields.length > 0)) || (hasClears && !confirmClears) || invalidMappingCount > 0 || Boolean(csvError);
     const copyRows = () => [
       [...previewHeaders, "__Status", "__Id", "__Action", "__Errors"],
       ...csvDataRows.map((row, index) => {
@@ -554,21 +817,11 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
       }),
     ];
 
-    return <div className="-mx-4 -mt-4 min-h-[calc(100vh-3.5rem)] bg-[#d8a5b3] text-slate-800">
-      <div className="flex min-h-14 items-center justify-between bg-[#132a5c] px-5 py-2 text-white">
-        <div className="flex items-center gap-3">
-          <a href="/home" className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-3 text-xs font-semibold text-[#132a5c] hover:bg-blue-50">
-            <span aria-hidden="true">⌂</span> DCT CRM
-          </a>
-          <div className="text-sm font-semibold">{isUpdateMode ? "Data Update" : "Data Import"}</div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={() => setHelpOpen(true)} aria-label="Open data import help" className="grid h-8 w-8 place-items-center rounded-full bg-white/10 hover:bg-white/20"><HelpCircle className="h-4 w-4" /></button>
-          <span className="grid h-8 w-8 place-items-center rounded-full bg-white text-xs font-semibold text-[#132a5c]">DC</span>
-        </div>
-      </div>
-
+    return <div className="min-h-[calc(100vh-3.5rem)] rounded-xl bg-[#eef8ff] text-slate-800">
       <div className="space-y-3 p-3 sm:p-4">
+        {importJobSummary && loading && <div role="status" aria-live="polite" className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-900">
+          Lead import · {(importJobSummary.processedCount ?? 0).toLocaleString()} / {(importJobSummary.totalRows ?? 0).toLocaleString()} processed · {(importJobSummary.processingCount ?? 0).toLocaleString()} processing · {((importJobSummary.createdCount ?? 0) + (importJobSummary.linkedCount ?? 0)).toLocaleString()} succeeded · {(importJobSummary.skippedCount ?? 0).toLocaleString()} skipped · {(importJobSummary.failedCount ?? 0).toLocaleString()} failed
+        </div>}
         {action === "update" && objectName.trim().toLowerCase() === "lead" && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           Lead updates require an explicitly mapped Enquiry Original Submission ID and configured Lead Source. Blank cells preserve existing values; contact details are never used as match keys.
         </div>}
@@ -583,7 +836,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
           <div className="min-w-0">
             <p className="font-semibold">{importFeedback.title}</p>
             <p className="mt-0.5 text-xs">{importFeedback.description}</p>
-            {importJobSummary && <p className="mt-1 text-[11px]">Job {importJobSummary.id} · {importJobSummary.status} · {importJobSummary.createdCount} created · {importJobSummary.failedCount} failed</p>}
+            {importJobSummary && <p className="mt-1 text-[11px]">Job {importJobSummary.id} · {importJobSummary.status} · {importJobSummary.createdCount} created · {importJobSummary.skippedCount ?? 0} duplicates skipped · {importJobSummary.failedCount} failed</p>}
             {bookedBucketImportSummary && bookedBucketImportSummary.leadCount > 0 && (
               <p className={`mt-1 flex items-start gap-1 text-[11px] ${bookedBucketImportSummary.warning ? "font-medium text-amber-800" : ""}`}>
                 {bookedBucketImportSummary.warning && <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
@@ -626,7 +879,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
               }}><Download className="mr-1 h-3.5 w-3.5" />Download {resultTab} CSV</Button>
             </div>
             <div role="tablist" aria-label="Import result status" className="mt-3 flex gap-2">
-              {(["success", "failed"] as const).map((status) => {
+              {(["success", "skipped", "failed", "cancelled"] as const).map((status) => {
                 const count = importRows.filter((row) => row.status === status).length;
                 return <button
                   key={status}
@@ -636,10 +889,11 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                   onClick={() => { setResultTab(status); setResultPage(0); setResultFilter(""); }}
                   className={`rounded-full px-3 py-1.5 text-xs font-medium ${
                     resultTab === status
-                      ? status === "success" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
+                      ? status === "success" ? "bg-emerald-100 text-emerald-800"
+                        : status === "skipped" ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800"
                       : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                   }`}
-                >{status === "success" ? "Successful" : "Failed"} ({count})</button>;
+                >{status === "success" ? "Successful" : status === "skipped" ? "Skipped" : status === "cancelled" ? "Cancelled" : "Failed"} ({count})</button>;
               })}
             </div>
           </div>
@@ -654,7 +908,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                 <th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">Assigned owner</th>
                 <th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">Assignment group</th>
                 <th className="border-b border-r border-slate-200 px-3 py-2 font-semibold">Status</th>
-                <th className="border-b border-slate-200 px-3 py-2 font-semibold">{resultTab === "failed" ? "Failure reason" : "Warning"}</th>
+                <th className="border-b border-slate-200 px-3 py-2 font-semibold">{resultTab === "failed" ? "Failure reason" : resultTab === "skipped" ? "Skip reason" : resultTab === "cancelled" ? "Cancellation reason" : "Warning"}</th>
               </tr></thead>
               <tbody>{pagedResultRows.map((row) => <tr key={row.index} className="even:bg-slate-50/70">
                 <td className="border-b border-r border-slate-100 px-3 py-2 text-slate-600">{row.sourceRowNumber}</td>
@@ -665,14 +919,19 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                 <td className="border-b border-r border-slate-100 px-3 py-2 text-slate-600">{row.assignedOwner || "—"}</td>
                 <td className="border-b border-r border-slate-100 px-3 py-2 text-slate-600">{row.assignmentGroup || getRoutingPreview(row.values).assignment}</td>
                 <td className="border-b border-r border-slate-100 px-3 py-2">
-                  <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${row.status === "success" ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}>
-                    {row.status === "success" ? "Successful" : "Failed"}
+                  <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${
+                    row.status === "success" ? "bg-emerald-50 text-emerald-700"
+                      : row.status === "skipped" ? "bg-amber-50 text-amber-700" : "bg-rose-50 text-rose-700"
+                  }`}>
+                    {row.status === "success" ? "Successful" : row.status === "skipped" ? "Skipped" : row.status === "cancelled" ? "Cancelled" : "Failed"}
                   </span>
                 </td>
-                <td className={`max-w-96 whitespace-normal border-b border-slate-100 px-3 py-2 ${resultTab === "failed" ? "text-rose-700" : "text-amber-700"}`}>{resultTab === "failed" ? row.error || "The row could not be imported." : row.warning || "—"}</td>
+                <td className={`max-w-96 whitespace-normal border-b border-slate-100 px-3 py-2 ${
+                  resultTab === "failed" ? "text-rose-700" : "text-amber-700"
+                }`}>{resultTab === "failed" ? row.error || "The row could not be imported." : resultTab === "skipped" ? row.error || "Duplicate row skipped." : resultTab === "cancelled" ? row.error || "Cancelled before processing." : row.warning || "—"}</td>
               </tr>)}</tbody>
             </table>
-          </div> : <p className="px-4 py-8 text-center text-xs text-slate-500">{resultTab === "success" ? "No rows were imported successfully." : "No rows failed."}</p>}
+          </div> : <p className="px-4 py-8 text-center text-xs text-slate-500">{resultTab === "success" ? "No rows were imported successfully." : resultTab === "skipped" ? "No duplicate rows were skipped." : resultTab === "cancelled" ? "No rows were cancelled." : "No rows failed."}</p>}
           {visibleResultRows.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-2 text-xs text-slate-500">
             <span>Showing {resultPage * IMPORT_PAGE_SIZE + 1}–{Math.min((resultPage + 1) * IMPORT_PAGE_SIZE, visibleResultRows.length)} of {visibleResultRows.length} rows</span>
             <div className="flex flex-wrap items-center gap-1">
@@ -692,9 +951,12 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
         </section>}
         <div className="grid gap-3 xl:grid-cols-2">
           <section className="relative rounded-2xl bg-white p-4 shadow-sm">
-            <div className="mb-4">
-              <h2 className="text-sm font-semibold text-slate-700">{isUpdateMode ? "Configure Update" : "Configure Import"}</h2>
-              <p className="mt-1 text-xs text-slate-500">{isUpdateMode ? "Choose the CRM object and upload a CSV that updates existing records." : "Choose the CRM object and provide your CSV data."}</p>
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-700">{isUpdateMode ? "Configure Update" : "Configure Import"}</h2>
+                <p className="mt-1 text-xs text-slate-500">{isUpdateMode ? "Choose the CRM object and upload a CSV that updates existing records." : "Choose the CRM object and provide your CSV data."}</p>
+              </div>
+              <button type="button" onClick={() => setHelpOpen(true)} aria-label="Open data import help" className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-blue-700 hover:bg-blue-50"><HelpCircle className="h-4 w-4" /></button>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
@@ -724,13 +986,18 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
               </div>
               {objectName && !validObject && <p className="text-xs text-rose-600">Unknown object</p>}
             </div>
-            <div className="mt-3 grid grid-cols-[minmax(0,1fr)_110px_90px] gap-3">
+            <div className="mt-3 grid gap-3 grid-cols-[minmax(0,1fr)_110px_90px]">
               <div className="space-y-1.5">
                 <label htmlFor="data-csv" className="text-xs font-medium text-slate-600">Data</label>
                 <Input id="data-csv" type="file" disabled={loading} accept=".csv,.tsv,text/csv,text/tab-separated-values" className="h-9 rounded-md text-xs file:mr-2 file:rounded-md file:border-0 file:bg-blue-50 file:px-2 file:py-1 file:text-xs file:text-blue-700" onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = "";
                   if (!file) return;
+                  setImportFileName(file.name);
+                  if (!/\.(csv|tsv)$/i.test(file.name)) {
+                    setCsvError("Unsupported file type. Choose a .csv or .tsv file.");
+                    return;
+                  }
                   if (file.size > MAX_IMPORT_BYTES) {
                     setCsvError("CSV files are limited to 25 MB.");
                     return;
@@ -745,10 +1012,24 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="threads" className="text-xs font-medium text-slate-600">Threads</label>
-                <input id="threads" type="number" min={1} max={10} step={1} value={threadsInput} onChange={(event) => setThreadsInput(event.target.value)} disabled={loading} aria-invalid={threads === null} aria-describedby={threads === null ? "threads-error" : undefined} className="h-9 w-full rounded-md border border-slate-300 px-3 text-sm" />
-                {threads === null && <p id="threads-error" className="text-xs text-rose-700">Enter a whole number from 1 to 10.</p>}
+                <input id="threads" type="number" min={1} max={4} step={1} value={threadsInput} onChange={(event) => setThreadsInput(event.target.value)} disabled={loading} aria-invalid={threads === null} aria-describedby={threads === null ? "threads-error" : undefined} className="h-9 w-full rounded-md border border-slate-300 px-3 text-sm" />
+                {threads === null && <p id="threads-error" className="text-xs text-rose-700">Enter a whole number from 1 to 4.</p>}
               </div>
             </div>
+            {useLeadImportJobs && <p className="mt-2 rounded-md bg-blue-50 px-3 py-2 text-xs text-blue-800">
+              Durable Lead jobs commit {batchSize ?? 0} rows per transaction and run up to {threads ?? 0} batches concurrently. Cancel Queued stops unstarted batches; in-progress batches finish.
+            </p>}
+            {action === "insert" && objectName.trim().toLowerCase() === "lead" && <label className="mt-3 flex items-start gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={useBackgroundLeadImport || automaticBackgroundLeadImport}
+                disabled={loading || automaticBackgroundLeadImport}
+                onChange={(event) => setUseBackgroundLeadImport(event.target.checked)}
+              />
+              <span>{automaticBackgroundLeadImport
+                ? "Large Lead imports automatically run as durable background jobs."
+                : "Run this Lead import as a durable background job. Requires the Lead import worker to be running."}</span>
+            </label>}
             <div className="mt-4 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <label htmlFor="data-csv-paste" className="text-xs font-medium text-slate-600">Paste CSV data</label>
@@ -768,6 +1049,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
             </div>
               <textarea id="data-csv-paste" value={csv} disabled={loading} onChange={(event) => {
                 const value = event.target.value;
+                setImportFileName("");
                 if (new Blob([value]).size > MAX_IMPORT_BYTES) {
                   parseRequestRef.current += 1;
                   setParsingCsv(false);
@@ -775,7 +1057,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                   return;
                 }
                 parseCsvInput(value);
-              }} placeholder={"Paste CSV with field API names in the first row\nfirstName,lastName,phone"} className="min-h-24 w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs leading-5 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+              }} placeholder={"Paste CSV with column headers in the first row\nFirst Name,Last Name,Phone"} className="min-h-24 w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs leading-5 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100" />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                 <span>{parsingCsv ? "Parsing CSV without blocking the page..." : csv ? `${csvDataRows.length} data row${csvDataRows.length === 1 ? "" : "s"} detected` : "Map your CSV columns to CRM API fields below."}</span>
                 {csv && <button type="button" disabled={loading} onClick={() => { parseRequestRef.current += 1; setParsingCsv(false); setCsv(""); setParsedCsv({ rows: [], error: "" }); setCsvError(""); setPreviewPage(0); setImportRows([]); setImportFeedback(null); }} className="font-medium text-blue-700 hover:underline">Clear data</button>}
@@ -793,8 +1075,9 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
               }} onChange={(event) => setCustomHeaders(event.target.value)} placeholder="Press ↓ for suggestions" className="min-h-16 w-full resize-y rounded-md border border-slate-300 px-3 py-2 font-mono text-xs placeholder:font-sans" />
             </div>
           </section>
-          <section className="rounded-2xl bg-white p-4 shadow-sm">
-            <div className="mb-3 flex items-start justify-between gap-3">
+          <div className="relative min-w-0">
+          <section className="flex flex-col rounded-2xl bg-white p-4 shadow-sm xl:absolute xl:inset-0">
+            <div className="mb-3 flex shrink-0 items-start justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-700">Field Mapping</h2>
                 <p className="mt-1 text-xs text-slate-500">{objectName ? "Map each CSV column to the CRM API field that should receive its data." : "Select an object to view its available fields."}</p>
@@ -805,7 +1088,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
               : fields.length === 0 ? <div className="grid min-h-40 place-items-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 text-center text-xs text-slate-500">{metadataLoading || fieldsLoading ? "Loading fields..." : "No importable fields are available."}</div>
                 : csvColumns.length === 0
                   ? <div className="grid min-h-40 place-items-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 text-center text-xs text-slate-500">Upload or paste CSV data to map its columns to CRM fields.</div>
-                  : <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                  : <div role="region" aria-label="CSV field mappings" tabIndex={0} className="max-h-[32rem] min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 xl:max-h-none">
                     {csvColumns.map((column, index) => {
                       const mappedField = columnMappings[index] || "";
                       const sample = csvDataRows[0]?.[index];
@@ -816,15 +1099,15 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
                           <p className="truncate text-xs font-medium text-slate-700">{column}</p>
                           <p className="truncate text-[10px] text-slate-500">{sample || (hasHeaderRow ? "CSV header" : `Column ${index + 1}`)}</p>
                         </div>
-                        <div className="relative min-w-0">
-                          <select aria-label={`Map ${column} to CRM field`} disabled={loading} value={skipped ? "" : mappedField} onChange={(event) => setColumnMappings((current) => ({ ...current, [index]: event.target.value }))} className={`h-9 w-full min-w-0 rounded-md border bg-white px-2 pr-20 text-xs focus:outline-none focus:ring-2 ${issue ? "border-rose-500 focus:border-rose-500 focus:ring-rose-100" : "border-slate-300 focus:border-blue-500 focus:ring-blue-100"}`}>
-                            <option value="">{skipped ? `_${column}` : column}</option>
+                        <div className="min-w-0">
+                          <select aria-label={`Map ${column} to CRM field`} aria-invalid={Boolean(issue)} aria-describedby={issue ? `${mappingErrorPrefix}-${index}` : undefined} disabled={loading} value={skipped ? "" : mappedField} onChange={(event) => setColumnMappings((current) => ({ ...current, [index]: event.target.value }))} className={`h-9 w-full min-w-0 rounded-md border bg-white px-2 pr-8 text-xs focus:outline-none focus:ring-2 ${issue ? "border-rose-500 focus:border-rose-500 focus:ring-rose-100" : "border-slate-300 focus:border-blue-500 focus:ring-blue-100"}`}>
+                            <option value="">{skipped ? "Skipped" : "Select CRM field"}</option>
                             {fields.map((field) => {
                               const usedElsewhere = Object.entries(columnMappings).some(([mappedIndex, name]) => Number(mappedIndex) !== index && name === field.name);
-                              return <option key={field.name} value={field.name} disabled={usedElsewhere}>{field.name}</option>;
+                              return <option key={field.name} value={field.name} disabled={usedElsewhere}>{field.label}</option>;
                             })}
                           </select>
-                          {issue && <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-medium text-rose-600">{issue}</span>}
+                          {issue && <p id={`${mappingErrorPrefix}-${index}`} className="mt-1 text-[10px] font-medium text-rose-600">{issue}</p>}
                         </div>
                         <button type="button" disabled={loading} onClick={() => setColumnMappings((current) => ({ ...current, [index]: skipped ? "" : `_${column}` }))} className={`rounded-full border px-3 py-1 text-[11px] font-medium ${skipped ? "border-slate-300 text-slate-500" : "border-blue-500 text-blue-700"}`}>{skipped ? "Unskip" : "Skip"}</button>
                       </div>;
@@ -841,6 +1124,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
             </label>}
             <button type="button" onClick={() => setFieldReferenceOpen(true)} aria-label="Open field reference" className="absolute -right-3 top-1/2 grid h-9 w-7 -translate-y-1/2 place-items-center rounded-l-full bg-white text-slate-500 shadow"><ChevronLeft className="h-4 w-4" /></button>
           </section>
+          </div>
         </div>
 
         <section className="flex flex-col gap-3 rounded-2xl bg-white p-3 shadow-sm">
@@ -848,13 +1132,31 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
             <Button onClick={() => void runImport()} disabled={importDisabled} className="h-9 rounded-full bg-blue-600 px-5 text-xs hover:bg-blue-700">
               <Upload className="h-4 w-4" />{loading ? "Processing..." : `Run ${action === "update" ? "Update" : "Insert"}`}
             </Button>
-            <Button type="button" variant="outline" size="sm" disabled={!loading || cancelling || statusCounts.queued === 0} onClick={() => {
-              cancelQueuedRef.current = true;
+            <Button type="button" variant="outline" size="sm" disabled={!loading || cancelling || statusCounts.queued === 0 || (useLeadImportJobs && (!importJobSummary?.id || !["QUEUED", "RUNNING"].includes(importJobSummary.status)))} onClick={async () => {
+              if (!useLeadImportJobs) {
+                cancelQueuedRef.current = true;
+                setCancelling(true);
+                setImportRows((current) => current.map((row) => row.status === "queued"
+                  ? { ...row, status: "cancelled", error: "Cancelled before submission." }
+                  : row));
+                return;
+              }
+              if (!importJobSummary?.id) return;
               setCancelling(true);
-              setImportRows((current) => current.map((row) => row.status === "queued"
-                ? { ...row, status: "cancelled", error: "Cancelled before submission." }
-                : row));
-            }} className="rounded-full text-xs">{cancelling ? "Cancelling..." : "Cancel Queued"}</Button>
+              try {
+                const response = await dataAdministrationApi.cancelLeadImportJob(importJobSummary.id);
+                const status = response.data.data?.status;
+                if (typeof status !== "string") throw new Error("Invalid cancellation response.");
+                setImportJobSummary((current) => current ? { ...current, status } : current);
+                toast(status === "CANCELLING" || status === "CANCELLED"
+                  ? { title: "Cancellation requested", description: "Unstarted batches were cancelled. Batches already in progress will finish." }
+                  : { title: "Import already finished", description: "No queued batches were cancelled." });
+              } catch (error: any) {
+                toast({ title: "Unable to cancel queued rows", description: error?.response?.data?.error || error?.message || "Try again.", variant: "destructive" });
+              } finally {
+                setCancelling(false);
+              }
+            }} className="rounded-full text-xs">{cancelling || importJobSummary?.status === "CANCELLING" ? "Cancelling..." : "Cancel Queued"}</Button>
             <Button type="button" variant="outline" size="sm" disabled={importDisabled || !importRows.some((row) => row.status === "failed" && row.safeToRetry) || lastRunRef.current?.objectName !== objectName || lastRunRef.current?.action !== action} onClick={() => void runImport(true)} className="rounded-full text-xs">Retry Failed</Button>
             <Button type="button" variant="outline" size="sm" disabled={!csvDataRows.length} onClick={() => void navigator.clipboard.writeText(serializeTsv(copyRows()))} className="rounded-full text-xs"><Copy className="h-3.5 w-3.5" />Copy (Excel format)</Button>
             <Button type="button" variant="outline" size="sm" disabled={!csvDataRows.length} onClick={() => void navigator.clipboard.writeText(serializeCsv(copyRows()))} className="rounded-full text-xs"><Copy className="h-3.5 w-3.5" />Copy (CSV)</Button>
@@ -919,7 +1221,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
         {fieldReferenceOpen && <aside className="fixed inset-y-0 right-0 z-50 w-full max-w-sm border-l bg-white shadow-2xl">
           <div className="flex items-center justify-between border-b px-4 py-3"><h2 className="font-semibold">Field Reference</h2><button type="button" aria-label="Close field reference" onClick={() => setFieldReferenceOpen(false)} className="text-xl leading-none">×</button></div>
           <div className="h-[calc(100%-53px)] overflow-auto p-3">
-            {!objectName ? <p className="text-sm text-slate-500">Choose an object first.</p> : fields.map((field) => <div key={field.name} className="border-b py-2"><p className="font-mono text-xs font-semibold text-blue-700">{field.name}</p><p className="text-xs text-slate-600">{field.label} · {field.fieldType || "text"} · {field.required ? "Required" : "Optional"}</p></div>)}
+            {!objectName ? <p className="text-sm text-slate-500">Choose an object first.</p> : fields.map((field) => <div key={field.name} className="border-b py-2"><p className="font-semibold text-blue-700">{field.label}</p><p className="text-xs text-slate-600">{field.fieldType || "text"} · {field.required ? "Required" : "Optional"}</p></div>)}
           </div>
         </aside>}
         {helpOpen && <div className="fixed inset-0 z-50 bg-slate-950/40" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) setHelpOpen(false); }}>
@@ -936,7 +1238,7 @@ export default function DataOperationPage({ mode }: { mode: "import" | "update" 
   return <div className="max-w-2xl space-y-5 rounded-lg border bg-card p-6">
     <div><h2 className="font-medium">Export data</h2><p className="mt-1 text-sm text-muted-foreground">Select an object and fields to download as CSV.</p></div>
     <div className="space-y-2"><label htmlFor="data-object" className="text-sm font-medium">Object</label><select id="data-object" value={objectName} onChange={(event) => setObjectName(event.target.value)} disabled={metadataLoading} className="h-9 w-full rounded-md border bg-background px-3 text-sm"><option value="">Select an object</option>{objects.map((object) => <option key={object.name} value={object.name}>{object.label} ({object.name})</option>)}</select></div>
-    <fieldset className="space-y-3"><legend className="text-sm font-medium">Fields</legend>{!objectName ? <p className="text-sm text-muted-foreground">Select an object first.</p> : fields.length === 0 ? <p className="text-sm text-muted-foreground">No fields available.</p> : <><div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Required fields</p><div className="grid gap-2 sm:grid-cols-2">{fields.filter((field) => field.required).map((field) => <label key={field.name} className="flex items-center gap-2 text-sm"><input type="checkbox" checked disabled />{field.label} <span className="text-muted-foreground">({field.name})</span><span className="text-xs font-medium text-amber-700">Required</span></label>)}</div>{requiredFields.length === 0 && <p className="text-sm text-muted-foreground">No required fields configured.</p>}</div><div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Optional fields</p><div className="grid gap-2 sm:grid-cols-2">{fields.filter((field) => !field.required).map((field) => <label key={field.name} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selectedFields.includes(field.name)} onChange={(event) => setSelectedFields((current) => event.target.checked ? [...current, field.name] : current.filter((name) => name !== field.name))} />{field.label} <span className="text-muted-foreground">({field.name})</span></label>)}</div></div></>}</fieldset>
+    <fieldset className="space-y-3"><legend className="text-sm font-medium">Fields</legend>{!objectName ? <p className="text-sm text-muted-foreground">Select an object first.</p> : fields.length === 0 ? <p className="text-sm text-muted-foreground">No fields available.</p> : <><div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Required fields</p><div className="grid gap-2 sm:grid-cols-2">{fields.filter((field) => field.required).map((field) => <label key={field.name} className="flex items-center gap-2 text-sm"><input type="checkbox" checked disabled />{field.label}<span className="text-xs font-medium text-amber-700">Required</span></label>)}</div>{requiredFields.length === 0 && <p className="text-sm text-muted-foreground">No required fields configured.</p>}</div><div><p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Optional fields</p><div className="grid gap-2 sm:grid-cols-2">{fields.filter((field) => !field.required).map((field) => <label key={field.name} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selectedFields.includes(field.name)} onChange={(event) => setSelectedFields((current) => event.target.checked ? [...current, field.name] : current.filter((name) => name !== field.name))} />{field.label}</label>)}</div></div></>}</fieldset>
     <Button onClick={runExport} disabled={loading || !objectName || selectedFields.length === 0 || missingRequiredFields.length > 0}><Download className="mr-2 h-4 w-4" />{loading ? "Processing..." : "Export CSV"}</Button>
   </div>;
 }

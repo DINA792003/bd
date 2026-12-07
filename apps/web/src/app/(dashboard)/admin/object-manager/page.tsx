@@ -45,7 +45,7 @@ import {
 import { objectManagerApi } from "@/lib/api";
 
 export default function ObjectManagerPage() {
-  const { isSuperAdmin } = useAuth();
+  const { isSuperAdmin, hasPermission, hasEffectivePermission } = useAuth();
   const [objects, setObjects] = React.useState<any[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
   const [showCreateDialog, setShowCreateDialog] = React.useState(false);
@@ -176,7 +176,12 @@ export default function ObjectManagerPage() {
               <div className="flex items-center justify-between">
                 <div className="flex gap-4 text-xs text-muted-foreground">
                   <span>{obj._count?.fields || 0} fields</span>
-                  <span>{obj._count?.records || 0} records</span>
+                  {obj.approvalDataSource ? (
+                    isSuperAdmin || (hasPermission(obj.name, "read")
+                      && hasEffectivePermission(`${obj.approvalDataSource}_APPROVAL_REVIEW`)) ? (
+                        <Link className="hover:text-primary hover:underline" href={`/objects/${encodeURIComponent(obj.name)}`}>Live records</Link>
+                      ) : <span>Live approval data</span>
+                  ) : <span>{obj._count?.records || 0} records</span>}
                 </div>
                 <div className="flex gap-1">
                   <Button

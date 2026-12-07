@@ -15,7 +15,7 @@ export default function ActiveSessionsPage() {
   const [includeOffline, setIncludeOffline] = React.useState(false);
   const { payload, status, reload } = useActiveUsers({ search, includeOffline });
   const live = status === "live";
-  const [idleMinutes, setIdleMinutes] = React.useState("2");
+  const [idleMinutes, setIdleMinutes] = React.useState("30");
   const [heartbeatSeconds, setHeartbeatSeconds] = React.useState("30");
   const [confirm, setConfirm] = React.useState<{ kind: "user" | "session"; id: string; label: string } | null>(null);
 
@@ -25,8 +25,14 @@ export default function ActiveSessionsPage() {
       if (!data) return;
       setIdleMinutes(String(Math.round(data.idleTimeoutSeconds / 60)));
       setHeartbeatSeconds(String(data.heartbeatIntervalSeconds));
-    }).catch(() => undefined);
-  }, []);
+    }).catch((error: any) => {
+      toast({
+        title: "Could not load presence settings",
+        description: error?.response?.data?.error || "Tenant timeout settings are unavailable.",
+        variant: "destructive" as any,
+      });
+    });
+  }, [toast]);
 
   const profiles = payload?.byProfile.map((row) => row.profile) || [];
   const visibleUsers = (payload?.users || []).filter((user) => !profileId || user.profile?.name === profileId);
@@ -148,13 +154,13 @@ export default function ActiveSessionsPage() {
 
       <div className="max-w-xl rounded-md border p-4">
         <h2 className="font-semibold">Offline timeout</h2>
-        <p className="mt-1 text-sm text-muted-foreground">Users are signed out after this long without activity. Heartbeat controls how often active-session status is updated.</p>
+        <p className="mt-1 text-sm text-muted-foreground">This setting applies only to your tenant. Users are signed out after this long without activity. The default is 30 minutes; heartbeat controls how often active-session status is updated.</p>
         <div className="mt-3 flex flex-wrap gap-3">
           <label className="text-sm">Idle timeout (minutes)
-            <Input value={idleMinutes} onChange={(event) => setIdleMinutes(event.target.value)} className="mt-1 w-32" />
+            <Input type="number" min={1} max={60} value={idleMinutes} onChange={(event) => setIdleMinutes(event.target.value)} className="mt-1 w-32" />
           </label>
           <label className="text-sm">Heartbeat (seconds)
-            <Input value={heartbeatSeconds} onChange={(event) => setHeartbeatSeconds(event.target.value)} className="mt-1 w-32" />
+            <Input type="number" min={15} max={120} value={heartbeatSeconds} onChange={(event) => setHeartbeatSeconds(event.target.value)} className="mt-1 w-32" />
           </label>
           <Button className="self-end" onClick={saveSettings}>Save</Button>
         </div>

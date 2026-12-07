@@ -22,7 +22,18 @@ import {
 } from '../services/userPresence';
 import { endImpersonation, impersonationExpirySeconds, loadImpersonation } from '../services/impersonation';
 import { EffectivePermissionService } from '../services/effectivePermissions';
-import { clearRefreshTokenCookie, refreshCookieName, setRefreshTokenCookie } from '../services/sessionTokens';
+import {
+  clearAllRefreshTokenCookies,
+  clearBrowserSessionCookie,
+  clearParentSessionCookie,
+  clearRefreshTokenCookie,
+  getBrowserSessionSecret,
+  getParentSessionSecret,
+  isSameOriginRequest,
+  refreshCookieName,
+  setBrowserSessionCookie,
+  setRefreshTokenCookie,
+} from '../services/sessionTokens';
 
 const router = Router();
 const TRANSIENT_DATABASE_ERROR_CODES = new Set([
@@ -188,9 +199,43 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
       }
     }
 
-    const sessionSecret = newSessionSecret();
-    const refreshToken = newSessionSecret();
-    const refreshTokenExpiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
+    let sessionSecret = getBrowserSessionSecret(req.cookies);
+    if (!sessionSecret) {
+      return res.status(428).json({
+        success: false,
+        code: 'BROWSER_SESSION_REQUIRED',
+        error: 'Initialize this browser session before signing in.',
+      });
+    }
+
+    let existingSession = await prisma.userSession.findUnique({
+      where: { sessionTokenHash: hashSessionSecret(sessionSecret) },
+      select: {
+        userId: true,
+        tenantId: true,
+        endedAt: true,
+        endReason: true,
+        isImpersonation: true,
+        refreshTokenExpiresAt: true,
+      },
+    });
+    if (existingSession?.endedAt && existingSession.endReason !== 'IDLE_TIMEOUT') {
+      sessionSecret = newSessionSecret();
+      existingSession = null;
+    }
+    if (
+      existingSession &&
+      (existingSession.userId !== user.id || existingSession.tenantId !== user.tenantId || existingSession.isImpersonation)
+    ) {
+      return res.status(409).json({
+        success: false,
+        code: 'BROWSER_SESSION_IN_USE',
+        error: 'This browser profile is already signed in. Log out before signing in as another user.',
+      });
+    }
+
+    let refreshToken = existingSession ? undefined : newSessionSecret();
+    let refreshTokenExpiresAt = existingSession?.refreshTokenExpiresAt || new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
     const loginAt = Date.now();
 
     const token = generateToken({
@@ -212,15 +257,65 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
       granularPermissions[perm.module].push(perm.name);
     }
 
-    await openUserSession({
-      userId: user.id,
-      tenantId: user.tenantId,
-      sessionSecret,
-      refreshTokenSecret: refreshToken,
-      refreshTokenExpiresAt,
-      req,
-      isImpersonation: false,
-    });
+    if (!existingSession) {
+      try {
+        await openUserSession({
+          userId: user.id,
+          tenantId: user.tenantId,
+          sessionSecret,
+          refreshTokenSecret: refreshToken,
+          refreshTokenExpiresAt,
+          req,
+          isImpersonation: false,
+        });
+      } catch (error) {
+        if (!(error && typeof error === 'object' && 'code' in error && error.code === 'P2002')) {
+          throw error;
+        }
+        existingSession = await prisma.userSession.findUnique({
+          where: { sessionTokenHash: hashSessionSecret(sessionSecret) },
+          select: {
+            userId: true,
+            tenantId: true,
+            endedAt: true,
+            endReason: true,
+            isImpersonation: true,
+            refreshTokenExpiresAt: true,
+          },
+        });
+        if (
+          !existingSession ||
+          existingSession.userId !== user.id ||
+          existingSession.tenantId !== user.tenantId ||
+          existingSession.isImpersonation ||
+          (existingSession.endedAt && existingSession.endReason !== 'IDLE_TIMEOUT')
+        ) {
+          return res.status(409).json({
+            success: false,
+            code: 'BROWSER_SESSION_IN_USE',
+            error: 'This browser profile is already signed in. Log out before signing in as another user.',
+          });
+        }
+        refreshToken = undefined;
+        refreshTokenExpiresAt = existingSession.refreshTokenExpiresAt || refreshTokenExpiresAt;
+      }
+    }
+    if (existingSession && !refreshToken) {
+      // Signing in again on a profile that already holds this user's session:
+      // issue a fresh refresh token so a stale or lost refresh cookie (for example
+      // a rotation whose response never reached the browser) cannot keep every
+      // new tab stuck on 409 SESSION_REFRESHED.
+      refreshToken = newSessionSecret();
+      refreshTokenExpiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
+      await prisma.userSession.update({
+        where: { sessionTokenHash: hashSessionSecret(sessionSecret) },
+        data: {
+          refreshTokenHash: hashSessionSecret(refreshToken),
+          refreshTokenExpiresAt,
+        },
+      });
+    }
+    setBrowserSessionCookie(res, sessionSecret, refreshTokenExpiresAt);
 
     let companyLifecycleStatus = 'active';
     if (user.tenant) {
@@ -230,7 +325,7 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
       else if (user.tenant.companyExpiryDate && now > user.tenant.companyExpiryDate) companyLifecycleStatus = 'expired';
     }
 
-    setRefreshTokenCookie(res, sessionSecret, refreshToken, refreshTokenExpiresAt);
+    if (refreshToken) setRefreshTokenCookie(res, sessionSecret, refreshToken, refreshTokenExpiresAt);
     res.json({
       success: true,
       data: {
@@ -322,12 +417,24 @@ router.post('/logout', async (req: Request, res: Response) => {
       // An expired or invalid token still clears the browser session.
     }
   }
-  if (decoded) {
+  const browserSessionSecret = getBrowserSessionSecret(req.cookies);
+  const parentSessionSecret = getParentSessionSecret(req.cookies);
+  if (!decoded && (browserSessionSecret || parentSessionSecret) && !isSameOriginRequest(req)) {
+    return res.status(403).json({ success: false, error: 'Logout must originate from this CRM' });
+  }
+  if (decoded || browserSessionSecret || parentSessionSecret) {
     try {
-      if (decoded.sid) await endSessionBySecret(decoded.sid, 'LOGOUT');
-      if (decoded.isImpersonation && decoded.impersonationId) {
+      const sessionSecrets = [...new Set([
+        browserSessionSecret,
+        parentSessionSecret,
+        decoded?.sid,
+      ].filter((secret): secret is string => Boolean(secret)))];
+      for (const secret of sessionSecrets) {
+        await endSessionBySecret(secret, 'LOGOUT');
+      }
+      if (decoded?.isImpersonation && decoded.impersonationId) {
         await endImpersonation(decoded.impersonationId, 'logout');
-      } else if (decoded.isSuperAdmin && decoded.id) {
+      } else if (decoded?.isSuperAdmin && decoded.id) {
         await prisma.impersonationSession.updateMany({
           where: { superadminId: decoded.id, endedAt: null },
           data: { endedAt: new Date(), endReason: 'logout' },
@@ -335,13 +442,14 @@ router.post('/logout', async (req: Request, res: Response) => {
       }
     } catch (error) {
       console.error('Session logout failed:', error instanceof Error ? error.name : 'unknown error');
-      if (decoded.sid) clearRefreshTokenCookie(res, decoded.sid);
-      res.clearCookie('token', { httpOnly: true, expires: new Date(0), path: '/' });
+      res.clearCookie('token', { httpOnly: true, path: '/' });
       return res.status(503).json({ success: false, error: 'Unable to revoke the session right now' });
     }
-    if (decoded.sid) clearRefreshTokenCookie(res, decoded.sid);
   }
-  res.clearCookie('token', { httpOnly: true, expires: new Date(0), path: '/' });
+  clearBrowserSessionCookie(res);
+  clearParentSessionCookie(res);
+  clearAllRefreshTokenCookies(res, req.cookies);
+  res.clearCookie('token', { httpOnly: true, path: '/' });
   res.json({ success: true, message: 'Logged out successfully' });
 });
 
@@ -350,78 +458,157 @@ router.post('/refresh', async (req: Request, res: Response) => {
   const accessToken = authorizationHeader?.startsWith('Bearer ')
     ? authorizationHeader.slice('Bearer '.length)
     : undefined;
-  if (!accessToken || !process.env.JWT_SECRET) {
-    return res.status(401).json({ success: false, error: 'Authentication required' });
+  if (!accessToken && !isSameOriginRequest(req)) {
+    return res.status(403).json({ success: false, error: 'Session bootstrap must originate from this CRM' });
+  }
+  if (!process.env.JWT_SECRET) {
+    return res.status(503).json({ success: false, error: 'Authentication service is not configured' });
   }
 
   let decoded: {
     id: string;
-    email: string;
+    email?: string;
     tenantId: string;
-    isSuperAdmin: boolean;
+    isSuperAdmin?: boolean;
     impersonatedBy?: string;
     loginAt?: number;
     sid?: string;
     isImpersonation?: boolean;
     impersonationId?: string;
     viewOnly?: boolean;
-  };
-  try {
-    decoded = jwt.verify(accessToken, process.env.JWT_SECRET, { ignoreExpiration: true }) as typeof decoded;
-  } catch (error) {
-    return res.status(401).json({ success: false, error: 'Invalid access token' });
+  } | undefined;
+  if (accessToken) {
+    try {
+      decoded = jwt.verify(accessToken, process.env.JWT_SECRET, { ignoreExpiration: true }) as typeof decoded;
+    } catch {
+      return res.status(401).json({ success: false, error: 'Invalid access token' });
+    }
   }
-  if (!decoded.sid || !decoded.id || !decoded.tenantId) {
+  const browserSessionSecret = getBrowserSessionSecret(req.cookies);
+  let sessionSecret = decoded?.sid || browserSessionSecret;
+  if (!sessionSecret && !accessToken) {
+    sessionSecret = newSessionSecret();
+    setBrowserSessionCookie(res, sessionSecret);
+    return res.json({ success: true, data: { authenticated: false } });
+  }
+  if (!sessionSecret || (decoded && (!decoded.id || !decoded.tenantId))) {
     return res.status(401).json({ success: false, error: 'Session cannot be refreshed' });
+  }
+  if (!browserSessionSecret && decoded?.sid) {
+    setBrowserSessionCookie(res, sessionSecret);
+  } else if (browserSessionSecret !== sessionSecret) {
+    return res.status(401).json({ success: false, error: 'Browser session has changed' });
   }
 
   let cookieName: string;
   try {
-    cookieName = refreshCookieName(decoded.sid);
+    cookieName = refreshCookieName(sessionSecret);
   } catch {
     return res.status(401).json({ success: false, error: 'Session cannot be refreshed' });
-  }
-  const refreshToken = req.cookies?.[cookieName];
-  if (typeof refreshToken !== 'string' || !refreshToken) {
-    return res.status(401).json({ success: false, error: 'Refresh token is missing or expired' });
   }
 
   try {
     const now = new Date();
     const session = await prisma.userSession.findUnique({
-      where: { sessionTokenHash: hashSessionSecret(decoded.sid) },
+      where: { sessionTokenHash: hashSessionSecret(sessionSecret) },
       select: {
         id: true,
         userId: true,
         tenantId: true,
+        createdAt: true,
         endedAt: true,
         endReason: true,
         isImpersonation: true,
+        impersonationId: true,
+        impersonatedById: true,
         refreshTokenHash: true,
         refreshTokenExpiresAt: true,
       },
     });
+    if (!session) {
+      if (accessToken) {
+        return res.status(401).json({ success: false, error: 'Session is not active' });
+      }
+      return res.json({ success: true, data: { authenticated: false } });
+    }
+    if (session.endedAt && session.endReason !== 'IDLE_TIMEOUT') {
+      if (accessToken) return res.status(401).json({ success: false, error: 'Session has ended' });
+      clearRefreshTokenCookie(res, sessionSecret);
+      sessionSecret = newSessionSecret();
+      setBrowserSessionCookie(res, sessionSecret);
+      return res.json({ success: true, data: { authenticated: false } });
+    }
+    const refreshToken = req.cookies?.[cookieName];
+    if (typeof refreshToken !== 'string' || !refreshToken) {
+      if (accessToken) {
+        return res.status(401).json({ success: false, error: 'Refresh token is missing or expired' });
+      }
+      await endSessionBySecret(sessionSecret, 'REVOKED');
+      clearRefreshTokenCookie(res, sessionSecret);
+      sessionSecret = newSessionSecret();
+      setBrowserSessionCookie(res, sessionSecret);
+      return res.json({ success: true, data: { authenticated: false } });
+    }
     const currentRefreshHash = hashSessionSecret(refreshToken);
     if (
-      !session ||
-      session.userId !== decoded.id ||
-      session.tenantId !== decoded.tenantId ||
-      session.isImpersonation !== Boolean(decoded.isImpersonation) ||
+      (decoded && (session.userId !== decoded.id || session.tenantId !== decoded.tenantId)) ||
+      (decoded && session.isImpersonation !== Boolean(decoded.isImpersonation)) ||
       session.refreshTokenHash !== currentRefreshHash ||
       !session.refreshTokenExpiresAt ||
-      session.refreshTokenExpiresAt <= now ||
-      (session.endedAt && session.endReason !== 'IDLE_TIMEOUT')
+      session.refreshTokenExpiresAt <= now
     ) {
+      if (!accessToken && session.refreshTokenHash !== currentRefreshHash) {
+        // A rotation in the last few seconds means another tab just refreshed and
+        // this browser will have the new cookie on its next try: ask it to retry.
+        // An older rotation means this cookie is stale for good (the rotated cookie
+        // never reached the browser); fall through and start a fresh browser session
+        // so even an old, never-reloaded tab lands on the login page instead of
+        // retrying forever. Impersonation keeps its expiry on rotation, so its
+        // rotation time is unknown and it keeps the retry answer.
+        const lastRotatedAt = session.refreshTokenExpiresAt
+          ? session.refreshTokenExpiresAt.getTime() - REFRESH_TOKEN_TTL_MS
+          : 0;
+        if (session.isImpersonation || now.getTime() - lastRotatedAt < 30_000) {
+          return res.status(409).json({ success: false, error: 'Session refresh already completed', code: 'SESSION_REFRESHED' });
+        }
+        console.warn(JSON.stringify({ event: 'auth.refresh.stale_cookie_reset', sessionId: session.id }));
+      }
+      if (!accessToken) {
+        await endSessionBySecret(sessionSecret, 'REVOKED');
+        clearRefreshTokenCookie(res, sessionSecret);
+        sessionSecret = newSessionSecret();
+        setBrowserSessionCookie(res, sessionSecret);
+        return res.json({ success: true, data: { authenticated: false } });
+      }
       return res.status(401).json({ success: false, error: 'Refresh token is invalid or expired' });
     }
 
-    const impersonation = decoded.isImpersonation ? await loadImpersonation(decoded) : null;
-    if (decoded.isImpersonation && !impersonation) {
+    const impersonationId = decoded?.impersonationId || session.impersonationId || undefined;
+    const impersonationRecord = session.isImpersonation && impersonationId
+      ? await prisma.impersonationSession.findUnique({
+        where: { id: impersonationId },
+        select: { superadminId: true },
+      })
+      : null;
+    const refreshClaims = {
+      id: decoded?.id || session.userId,
+      email: decoded?.email,
+      tenantId: decoded?.tenantId || session.tenantId,
+      isSuperAdmin: decoded?.isSuperAdmin,
+      impersonatedBy: decoded?.impersonatedBy || session.impersonatedById || impersonationRecord?.superadminId,
+      loginAt: decoded?.loginAt || session.createdAt.getTime(),
+      sid: sessionSecret,
+      isImpersonation: session.isImpersonation,
+      impersonationId,
+      viewOnly: decoded?.viewOnly,
+    };
+    const impersonation = session.isImpersonation ? await loadImpersonation(refreshClaims) : null;
+    if (session.isImpersonation && !impersonation) {
       return res.status(401).json({ success: false, error: 'Impersonation session has ended' });
     }
 
     const user = await prisma.user.findUnique({
-      where: { id: decoded.id },
+      where: { id: session.userId },
       select: {
         id: true,
         email: true,
@@ -446,7 +633,6 @@ router.post('/refresh', async (req: Request, res: Response) => {
       }
     }
 
-    const sessionSecret = decoded.sid;
     const touched = await touchUserSession({
       userId: user.id,
       tenantId: session.tenantId,
@@ -483,15 +669,16 @@ router.post('/refresh', async (req: Request, res: Response) => {
       email: user.email,
       tenantId: user.tenantId,
       isSuperAdmin: impersonation ? false : user.isSuperAdmin,
-      impersonatedBy: decoded.impersonatedBy,
-      loginAt: decoded.loginAt,
+      impersonatedBy: refreshClaims.impersonatedBy,
+      loginAt: refreshClaims.loginAt,
       sessionId: sessionSecret,
       isImpersonation: Boolean(impersonation),
       impersonationId: impersonation?.id,
       viewOnly: impersonation?.viewOnly,
     }, impersonation ? impersonationExpirySeconds(impersonation.hardExpiresAt) : '15m');
     setRefreshTokenCookie(res, sessionSecret, nextRefreshToken, nextRefreshExpiry);
-    return res.json({ success: true, data: { token } });
+    setBrowserSessionCookie(res, sessionSecret, nextRefreshExpiry);
+    return res.json({ success: true, data: { token, authenticated: true } });
   } catch (error) {
     console.error('Session refresh failed:', error instanceof Error ? error.name : 'unknown error');
     return res.status(503).json({ success: false, error: 'Authentication service temporarily unavailable' });
@@ -598,15 +785,53 @@ router.post('/stop-impersonation', authenticate, async (req: AuthRequest, res: R
       return res.status(400).json({ success: false, error: 'You are not impersonating another user' });
     }
 
-    const admin = await prisma.user.findFirst({
-      where: { id: req.user.impersonatedBy, tenantId: req.tenantId!, isActive: true },
-      select: { id: true, email: true, tenantId: true, isSuperAdmin: true },
-    });
-    if (!admin) {
+    const parentSessionSecret = getParentSessionSecret(req.cookies);
+    const parentSession = parentSessionSecret
+      ? await prisma.userSession.findUnique({
+        where: { sessionTokenHash: hashSessionSecret(parentSessionSecret) },
+        select: {
+          userId: true, tenantId: true, endedAt: true, endReason: true,
+          refreshTokenHash: true, refreshTokenExpiresAt: true,
+        },
+      })
+      : null;
+    if (
+      !parentSessionSecret ||
+      parentSession?.userId !== req.user.impersonatedBy ||
+      (parentSession.endedAt && parentSession.endReason !== 'IDLE_TIMEOUT')
+    ) {
       return res.status(401).json({ success: false, error: 'Original administrator session is unavailable' });
     }
 
-    res.json({ success: true, data: { token: generateToken(admin) } });
+    if (parentSession.endedAt) {
+      const refreshToken = req.cookies?.[refreshCookieName(parentSessionSecret)];
+      if (
+        typeof refreshToken !== 'string' ||
+        !refreshToken ||
+        parentSession.refreshTokenHash !== hashSessionSecret(refreshToken) ||
+        !parentSession.refreshTokenExpiresAt ||
+        parentSession.refreshTokenExpiresAt <= new Date()
+      ) {
+        return res.status(401).json({ success: false, error: 'Original administrator session is unavailable' });
+      }
+    }
+
+    const admin = await prisma.user.findFirst({
+      where: { id: req.user.impersonatedBy, tenantId: parentSession.tenantId, isActive: true },
+      select: { id: true, isSuperAdmin: true, profile: { select: { isAdmin: true } } },
+    });
+    if (!admin || (!admin.isSuperAdmin && !admin.profile?.isAdmin)) {
+      return res.status(401).json({ success: false, error: 'Original administrator session is unavailable' });
+    }
+
+    if (req.sessionSecret) {
+      await endSessionBySecret(req.sessionSecret, 'LOGOUT');
+      clearRefreshTokenCookie(res, req.sessionSecret);
+    }
+    if (req.impersonation) await endImpersonation(req.impersonation.id, 'logout');
+    setBrowserSessionCookie(res, parentSessionSecret, parentSession.refreshTokenExpiresAt || undefined);
+    clearParentSessionCookie(res);
+    res.json({ success: true });
   } catch (error) {
     console.error('Stop impersonation error:', error);
     res.status(500).json({ success: false, error: 'Failed to return to administrator' });

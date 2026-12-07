@@ -572,6 +572,18 @@ export const FIELD_TAGGING_REGISTRY: LeadTagMapping[] = [
   },
   {
     object: 'Lead',
+    salesforceField: 'Lead_Pull_Request_Status__c / Lead_Status__c / Pre_sales_user__c / Recovery_User__c / Lead_Assigned__c / Pushed_On__c / Pushed_By__c / Lead_Transfer_Note__c / IsPushed__c / Reassigned_By__c / Re_assigned_date__c / OwnerId',
+    crmField: 'customFields.sf_Lead_Pull_Request_Status__c / sf_Lead_Status__c / sf_Pre_sales_user__c / sf_Recovery_User__c / sf_Lead_Assigned__c / sf_Pushed_On__c / sf_Pushed_By__c / sf_Lead_Transfer_Note__c / sf_IsPushed__c / sf_Reassigned_By__c / sf_Re_assigned_date__c / Lead.ownerId',
+    source: 'Salesforce Lead pull-request approval field update and SLeadTrigger after update',
+    events: ['lead pull request reaches Level 2 Approved'],
+    condition: "Lead_Pull_Request_Status__c changes to 'Level 2 Approved' and Lead_Pull_Requested_By__c is set.",
+    updateBehavior: "Sets the requester as owner and stamps the Salesforce pull fields; Recovery statuses use Recovery_User__c, other statuses use Pre_sales_user__c.",
+    page: 'Lead detail / Lead Information layout',
+    status: 'implemented',
+    sourceRef: 'triggers/SLeadTrigger.trigger:504-555; approvalProcesses/Lead.Pull_Request_Lead_By_Sales.approvalProcess-meta.xml; workflows/Lead.workflow-meta.xml fieldUpdate Level_2_Approval',
+  },
+  {
+    object: 'Lead',
     salesforceField: 'Pre_sales_user__c',
     crmField: 'customFields.sf_Pre_sales_user__c',
     source: 'Previous Lead owner',
@@ -1036,7 +1048,7 @@ export const FIELD_TAGGING_REGISTRY: LeadTagMapping[] = [
     crmField: 'FollowUp.isSystemCancelled',
     source: 'Status change resets it; the 10-minute Awaited path sets it',
     events: ['follow-up status changed', '10 minutes after due'],
-    condition: 'Any status change -> false. Still Scheduled 10 minutes after the due time -> true (with awaitedFollowUp = true and the Awaited comment).',
+    condition: 'Any status change -> false. At 10 minutes overdue, the Awaited rule sets it to true, then the CRM Missed status change resets it to false.',
     updateBehavior: 'Overwritten on each event (salesforceFollowUpRules.followUpStatusChangeData / markAwaitedFollowUps).',
     page: 'Follow-up detail',
     status: 'implemented',
@@ -1048,8 +1060,8 @@ export const FIELD_TAGGING_REGISTRY: LeadTagMapping[] = [
     crmField: 'FollowUp.awaitedFollowUp / FollowUp.comments',
     source: "true / 'As follow up due is past 10 Minutes, it's marked as Awaited'",
     events: ['10 minutes after due'],
-    condition: 'Follow-up created as Scheduled with a Lead and due date, and still Scheduled 10 minutes after the due time. Status stays Scheduled (no automatic MISSED).',
-    updateBehavior: 'Set once (markAwaitedFollowUps, run every minute).',
+    condition: 'Follow-up with a Lead is still Scheduled 10 minutes after the due time. The CRM then marks overdue Scheduled follow-ups Missed.',
+    updateBehavior: 'Set once (markAwaitedFollowUps, run every minute); the separate CRM overdue rule changes status to Missed.',
     page: 'Follow-up detail',
     status: 'implemented',
     sourceRef: "flows/Follow_Up_Notification1.flow-meta.xml scheduled path X10_mins_After -> element 'Update_cancelled'",
@@ -1223,12 +1235,12 @@ export const FIELD_TAGGING_REGISTRY: LeadTagMapping[] = [
   {
     object: 'User',
     salesforceField: 'Availability__c',
-    crmField: 'RRQueueMember.isAvailable (all memberships of the user)',
+    crmField: 'User.workMode and RRQueueMember.isAvailable (all memberships of the user)',
     source: 'false',
-    events: ['scheduled daily 15:00 / 18:00 / 18:30 / 23:45 (Pre Sales by shift)', 'scheduled daily 20:00 (CRM users, any shift)', 'availability changed on any queue membership'],
+    events: ['scheduled daily 15:00 / 18:00 / 18:30 / 23:45 (Pre Sales by shift)', 'scheduled daily 20:00 (CRM users, any shift)', 'WorkMode changed on the user or any queue membership'],
     condition: "User active, currently available, profile Pre Sales with the matching Shift_Time__c (RRQueueMember.shiftTime), or profile CRM user for the 20:00 Flow. A manual change on one membership is copied to the user's other memberships.",
     updateBehavior: 'Switched off once per day per Flow in the tenant timezone (salesforceUserRules.runShiftEndAvailability); one switch per user (setUserRRAvailabilityInTransaction).',
-    page: 'Round Robin queue member',
+    page: 'User and Round Robin queue member',
     status: 'implemented',
     sourceRef: 'flows/Availability_off_at_12_PM, Pre_Sales_Availability_Off_at_3_PM, Pre_Sales_Availability_Off_at_6_30_PM, Pre_Sales_Availability_at_11_45_PM, CRM_User_Availability_OFF (Update_*_Users_Availability_Off); classes/RoundRobinHandler.cls:244',
   },
@@ -1249,12 +1261,12 @@ export const FIELD_TAGGING_REGISTRY: LeadTagMapping[] = [
     salesforceField: 'LastAssignmentTime1__c',
     crmField: 'RRQueueMember.lastAssignedTimeUser (all memberships of the user)',
     source: 'Current time in milliseconds',
-    events: ['lead assigned by round robin'],
-    condition: 'Any lead round-robin assignment (all user types except CRM post-sales).',
+    events: ['lead assigned by round robin', 'lead moved to Recovery / marked Lost (Recovery round robin)', 'channel partner lead assigned'],
+    condition: 'Any lead round-robin assignment (all user types except CRM post-sales). Salesforce stamps it in assignLead and in GeneralLeadAssignment (used for Recovery and Channel Partner); the CRM assigns those leads from the project queue (General RoundRobin queue choice not adopted) and stamps the same value.',
     updateBehavior: "Overwritten on every lead assignment; used to order members (Round_Robin_Member__c.Last_Assigned_time_user__c formula).",
     page: 'Round Robin queue member',
     status: 'implemented',
-    sourceRef: 'classes/RoundRobinHandler.cls:403-406; objects/Round_Robin_Member__c/fields/Last_Assigned_time_user__c',
+    sourceRef: 'classes/RoundRobinHandler.cls:52,78 (GeneralLeadAssignment), 403-406 (assignLead); objects/Round_Robin_Member__c/fields/Last_Assigned_time_user__c',
   },
 ];
 
@@ -1468,20 +1480,26 @@ export async function tagLeadEnquiryAttribution(
     isLeadCreation?: boolean;
     isReEngaged?: boolean;
     isReOpened?: boolean;
+    preloaded?: { leadCustomFields: PrismaTypes.JsonValue | null; projectName: string | null };
   },
 ): Promise<void> {
-  const [lead, project] = await Promise.all([
-    tx.lead.findFirst({
-      where: { id: params.leadId, tenantId: params.tenantId },
-      select: { id: true, customFields: true },
-    }),
-    params.projectId
-      ? tx.project.findFirst({
-          where: { id: params.projectId, tenantId: params.tenantId },
-          select: { name: true },
-        })
-      : Promise.resolve(null),
-  ]);
+  const [lead, project] = params.preloaded
+    ? [
+      { id: params.leadId, customFields: params.preloaded.leadCustomFields },
+      params.projectId ? { name: params.preloaded.projectName ?? undefined } : null,
+    ]
+    : await Promise.all([
+      tx.lead.findFirst({
+        where: { id: params.leadId, tenantId: params.tenantId },
+        select: { id: true, customFields: true },
+      }),
+      params.projectId
+        ? tx.project.findFirst({
+            where: { id: params.projectId, tenantId: params.tenantId },
+            select: { name: true },
+          })
+        : Promise.resolve(null),
+    ]);
   if (!lead) return;
   const customFields = buildLeadEnquiryAttributionUpdates(lead.customFields, {
     ...params,

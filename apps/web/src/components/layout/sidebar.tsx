@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -8,28 +9,25 @@ import {
   CRM_HIDDEN_SIDEBAR_OBJECT_NAMES,
   CRM_SIDEBAR_ITEMS,
   CRM_SIDEBAR_OBJECT_NAMES,
-  isFinanceApprovalProfile,
-  isMISApprovalProfile,
-  RECEIPT_APPROVAL_REVIEWER_USER_IDS,
 } from "@dct-crm/shared";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/contexts/auth-context";
-import { fetchAuthenticatedImage, objectDefinitionApi } from "@/lib/api";
+import { objectDefinitionApi } from "@/lib/api";
 import {
   LayoutDashboard,
-  Users,
-  BookOpenCheck,
-  Contact,
+  Home,
+  UserPlus,
+  CalendarCheck,
   Building2,
   MapPin,
   FolderKanban,
   Building,
   BarChart3,
   Settings,
-  ChevronRight,
-  Clock3,
-  FileCheck2,
+  Clock,
+  ShieldCheck,
+  IndianRupee,
   Database,
   X,
 } from "lucide-react";
@@ -45,11 +43,24 @@ interface NavigationObject {
   name: string;
   pluralLabel: string;
   isAvailableInNavigation: boolean;
+  approvalDataSource?: string | null;
 }
 
 interface SidebarProps {
   isOpen: boolean;
   onClose: () => void;
+}
+
+function AppLauncherIcon() {
+  return (
+    <span className="box-border flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border-[1.5px] border-solid border-white bg-transparent">
+      <svg width="19" height="19" viewBox="0 0 19 19" aria-hidden="true">
+        {Array.from({ length: 9 }, (_, index) => (
+          <rect key={index} x={(index % 3) * 7} y={Math.floor(index / 3) * 7} width="5" height="5" rx="1.8" fill="#ffffff" />
+        ))}
+      </svg>
+    </span>
+  );
 }
 
 export function getNavigationByProfile(
@@ -60,11 +71,31 @@ export function getNavigationByProfile(
   isAdmin: boolean,
   sidebarAccess?: string[] | null,
   navigationObjects: NavigationObject[] = [],
-  userId?: string,
 ): NavItem[] {
   void roles;
 
-  const nav: NavItem[] = [{ title: "Home", href: "/home", icon: LayoutDashboard }];
+  const nav: NavItem[] = [{ title: "Home", href: "/home", icon: Home }];
+  const builtInObjectNames = new Set<string>(CRM_SIDEBAR_OBJECT_NAMES);
+  const hiddenObjectNames = new Set<string>(CRM_HIDDEN_SIDEBAR_OBJECT_NAMES.map((name) => name.toLowerCase()));
+  const addNavigationObjects = () => {
+    for (const object of navigationObjects) {
+      if (
+        !object.isAvailableInNavigation
+        || builtInObjectNames.has(object.name)
+        || hiddenObjectNames.has(object.name.toLowerCase())
+        || (object.name.toLowerCase() === "mis" && object.approvalDataSource === "MIS")
+        || (object.name.toLowerCase() === "finance" && object.approvalDataSource === "FINANCE")
+      ) continue;
+      const permissionName = `${object.name.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()}_READ`;
+      if (!isSuperAdmin && !hasEffectivePermission(permissionName)) continue;
+      nav.push({
+        title: object.pluralLabel,
+        href: `/objects/${encodeURIComponent(object.name)}`,
+        icon: Database,
+        sidebarId: `object:${object.name}`,
+      });
+    }
+  };
   if (isSuperAdmin) {
     nav.push(
       { title: "Companies", href: "/admin/companies", icon: Building2 },
@@ -76,31 +107,33 @@ export function getNavigationByProfile(
       { title: "Report Builder", href: "/platform-reporting/reports/new", icon: BarChart3 },
       { title: "Object Explorer", href: "/platform-reporting/objects", icon: Database },
       { title: "Tenant Analytics", href: "/platform-reporting/tenants", icon: Building2 },
-      { title: "MIS Approval", href: "/mis-approvals", icon: FileCheck2 },
-      { title: "Finance Approval", href: "/finance-approvals", icon: FileCheck2 },
+      { title: "MIS Approval", href: "/mis-approvals", icon: ShieldCheck },
+      { title: "Finance Approval", href: "/finance-approvals", icon: IndianRupee },
     );
+    addNavigationObjects();
     return nav;
   }
 
   const normalizedProfileName = profileName?.trim() || "";
   const isCrmProfile = /^crm(?:\s|$)/i.test(normalizedProfileName);
-  const isFinanceProfile = isFinanceApprovalProfile(normalizedProfileName);
+  const canReviewMis = hasEffectivePermission("MIS_APPROVAL_REVIEW");
+  const canReviewCancellations = hasEffectivePermission("MIS_CANCELLATION_REVIEW");
+  const canReviewFinance = hasEffectivePermission("FINANCE_APPROVAL_REVIEW");
 
   if (!isCrmProfile && hasEffectivePermission("LEAD_READ")) {
-    nav.push({ title: "Leads", href: "/leads", icon: Contact });
+    nav.push({ title: "Leads", href: "/leads", icon: UserPlus });
   }
   if (isCrmProfile || isSuperAdmin || isAdmin) {
-    nav.push({ title: "Booking Details", href: "/bookings", icon: BookOpenCheck });
+    nav.push({ title: "Booking Details", href: "/bookings", icon: CalendarCheck });
   }
   if (hasEffectivePermission("SITE_VISIT_READ")) {
     nav.push({ title: "Site Visits", href: "/site-visits", icon: MapPin });
   }
-  const isMISProfile = isMISApprovalProfile(normalizedProfileName);
-  if (userId === RECEIPT_APPROVAL_REVIEWER_USER_IDS.mis || isMISProfile || isSuperAdmin || isAdmin) {
-    nav.push({ title: "MIS Approval", href: "/mis-approvals", icon: FileCheck2 });
+  if (canReviewMis || canReviewCancellations) {
+    nav.push({ title: "MIS Approval", href: "/mis-approvals", icon: ShieldCheck });
   }
-  if (isFinanceProfile || isSuperAdmin || isAdmin) {
-    nav.push({ title: "Finance Approval", href: "/finance-approvals", icon: FileCheck2 });
+  if (canReviewFinance) {
+    nav.push({ title: "Finance Approval", href: "/finance-approvals", icon: IndianRupee });
   }
   if (profileName?.toLowerCase() !== "sales" && hasEffectivePermission("PROJECT_READ")) {
     nav.push({ title: "Projects", href: "/projects", icon: FolderKanban });
@@ -117,34 +150,18 @@ export function getNavigationByProfile(
     nav.push({ title: "Reports", href: "/reports", icon: BarChart3 });
   }
   if (hasEffectivePermission("FOLLOW_UP_READ")) {
-    nav.push({ title: "Follow-ups", href: "/follow-ups", icon: Clock3 });
+    nav.push({ title: "Follow-ups", href: "/follow-ups", icon: Clock });
   }
 
   if (isSuperAdmin || isAdmin) {
     nav.push({ title: "Setup", href: "/setup", icon: Settings });
   }
 
-  const builtInObjectNames = new Set<string>(CRM_SIDEBAR_OBJECT_NAMES);
-  const hiddenObjectNames = new Set<string>(CRM_HIDDEN_SIDEBAR_OBJECT_NAMES.map((name) => name.toLowerCase()));
-  for (const object of navigationObjects) {
-    if (
-      !object.isAvailableInNavigation
-      || builtInObjectNames.has(object.name)
-      || hiddenObjectNames.has(object.name.toLowerCase())
-    ) continue;
-    const permissionName = `${object.name.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()}_READ`;
-    if (!hasEffectivePermission(permissionName)) continue;
-    nav.push({
-      title: object.pluralLabel,
-      href: `/objects/${encodeURIComponent(object.name)}`,
-      icon: Database,
-      sidebarId: `object:${object.name}`,
-    });
-  }
+  addNavigationObjects();
 
   const pinnedApprovalSidebarIds = new Set<string>();
-  if (isAdmin || isMISProfile || userId === RECEIPT_APPROVAL_REVIEWER_USER_IDS.mis) pinnedApprovalSidebarIds.add("mis-approvals");
-  if (isAdmin || isFinanceProfile) pinnedApprovalSidebarIds.add("finance-approvals");
+  if (canReviewMis || canReviewCancellations) pinnedApprovalSidebarIds.add("mis-approvals");
+  if (canReviewFinance) pinnedApprovalSidebarIds.add("finance-approvals");
   if (!sidebarAccess) return nav;
   const allowedItems = new Set(sidebarAccess);
   return nav.filter((item) => {
@@ -158,11 +175,21 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const view = searchParams.get("view");
-  const { user, profile, roles, hasEffectivePermission, isSuperAdmin, isAdmin, tenant } = useAuth();
-  const logoFile = (tenant as any)?.logo as string | undefined;
-  const [logoUrl, setLogoUrl] = React.useState<string>();
+  const { profile, roles, hasEffectivePermission, isSuperAdmin, isAdmin, tenant } = useAuth();
   const [desktopExpanded, setDesktopExpanded] = React.useState(false);
   const [navigationObjects, setNavigationObjects] = React.useState<NavigationObject[]>([]);
+  const [tooltip, setTooltip] = React.useState<{ title: string; left: number; top: number } | null>(null);
+  const tooltipId = React.useId();
+
+  React.useEffect(() => {
+    const hideTooltip = () => setTooltip(null);
+    window.addEventListener("resize", hideTooltip);
+    window.addEventListener("scroll", hideTooltip, true);
+    return () => {
+      window.removeEventListener("resize", hideTooltip);
+      window.removeEventListener("scroll", hideTooltip, true);
+    };
+  }, []);
 
   React.useEffect(() => {
     if (!tenant?.id) {
@@ -190,31 +217,6 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
     };
   }, [tenant?.id]);
 
-  React.useEffect(() => {
-    if (!logoFile) {
-      setLogoUrl(undefined);
-      return;
-    }
-
-    let active = true;
-    let objectUrl: string | undefined;
-    void fetchAuthenticatedImage(`/api/proxy/api/super-admin/logos/${logoFile}`)
-      .then((url) => {
-        objectUrl = url;
-        if (active) setLogoUrl(url);
-        else URL.revokeObjectURL(url);
-      })
-      .catch((error) => {
-        console.error("Unable to load tenant logo", error);
-        if (active) setLogoUrl(undefined);
-      });
-
-    return () => {
-      active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [logoFile]);
-
   const navigation = getNavigationByProfile(
     profile?.name,
     roles,
@@ -223,11 +225,12 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
     isAdmin,
     profile?.sidebarAccess,
     navigationObjects,
-    user?.id,
   );
 
   const isActive = (href: string) => {
     const [path, query] = href.split("?");
+    if (path === "/mis-approvals" && /^\/objects\/mis(?:\/|$)/i.test(pathname)) return true;
+    if (path === "/finance-approvals" && /^\/objects\/finance(?:\/|$)/i.test(pathname)) return true;
     const matchesPath = path === "/platform-reporting"
       ? pathname === path
       : path === "/platform-reporting/reports"
@@ -239,8 +242,54 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   };
 
   const handleNavigationClick = () => {
+    setTooltip(null);
     setDesktopExpanded(false);
     onClose();
+  };
+
+  const companyName = isSuperAdmin ? "CRM" : tenant?.name || "CRM";
+  const setupItem = navigation.find((item) => item.href === "/setup");
+  const mainNavigation = navigation.filter((item) => item.href !== "/setup");
+
+  const showTooltip = (item: NavItem, element: HTMLElement) => {
+    if (desktopExpanded || !window.matchMedia("(min-width: 1024px)").matches) return;
+    const rect = element.getBoundingClientRect();
+    setTooltip({ title: item.title, left: rect.right + 8, top: Math.max(20, Math.min(window.innerHeight - 20, rect.top + rect.height / 2)) });
+  };
+
+  const renderNavigationItem = (item: NavItem) => {
+    const active = isActive(item.href);
+    return (
+      <li key={item.href}>
+        <Link
+          href={item.href}
+          onClick={handleNavigationClick}
+          onMouseEnter={(event) => showTooltip(item, event.currentTarget)}
+          onMouseLeave={(event) => {
+            if (document.activeElement !== event.currentTarget) setTooltip(null);
+          }}
+          onFocus={(event) => showTooltip(item, event.currentTarget)}
+          onBlur={() => setTooltip(null)}
+          aria-label={item.title}
+          aria-describedby={tooltip?.title === item.title ? tooltipId : undefined}
+          aria-current={active ? "page" : undefined}
+          className={cn(
+            "flex h-12 w-full min-w-0 items-center gap-3 rounded-xl px-2 text-sm font-medium text-white transition-[background-color,transform,box-shadow] duration-[180ms] motion-safe:hover:translate-x-0.5 motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white lg:w-12 lg:justify-center lg:group-data-[expanded=true]/sidebar:w-full lg:group-data-[expanded=true]/sidebar:justify-start",
+            active
+              ? "bg-white/[0.22] font-bold shadow-[inset_0_0_0_1px_rgba(255,255,255,.5)] hover:bg-white/[0.22]"
+              : "hover:bg-white/[0.14]",
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className="box-border flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border-[1.5px] border-solid border-white bg-transparent text-white"
+          >
+            <item.icon className="h-[18px] w-[18px]" />
+          </span>
+          <span className="min-w-0 flex-1 truncate lg:hidden lg:group-data-[expanded=true]/sidebar:block">{item.title}</span>
+        </Link>
+      </li>
+    );
   };
 
   return (
@@ -254,63 +303,56 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
       <aside
         data-dashboard-sidebar
         data-expanded={desktopExpanded}
-        onMouseEnter={() => setDesktopExpanded(true)}
-        onMouseLeave={() => setDesktopExpanded(false)}
-        onFocusCapture={() => setDesktopExpanded(true)}
-        onBlurCapture={(event: React.FocusEvent<HTMLElement>) => {
-          const nextFocusedElement = event.relatedTarget;
-          if (!(nextFocusedElement instanceof Node) || !event.currentTarget.contains(nextFocusedElement)) {
-            setDesktopExpanded(false);
-          }
-        }}
         className={cn(
-          `group/sidebar fixed inset-y-0 left-0 z-50 w-64 max-w-[min(16rem,85vw)] overflow-hidden border-r border-white/10 bg-[linear-gradient(180deg,#278db8_0%,#1479a8_55%,#075d91_100%)] text-white shadow-xl transition-[width,transform] duration-300 ease-in-out ${desktopExpanded ? "lg:w-60" : "lg:w-14"} lg:translate-x-0`,
+          `group/sidebar fixed inset-y-0 left-0 z-50 flex w-[248px] max-w-[85vw] flex-col overflow-hidden bg-[linear-gradient(180deg,#4a8db6_0%,#3a78a5_45%,#285c8d_100%)] p-3 text-white shadow-xl transition-[width,transform] duration-300 ease-in-out motion-reduce:transition-none ${desktopExpanded ? "lg:w-[248px]" : "lg:w-[72px]"} lg:translate-x-0`,
           isOpen ? "translate-x-0" : "-translate-x-full"
         )}
       >
-        <div className="relative z-10 flex h-16 items-center justify-center border-b border-white/15 px-2 lg:group-data-[expanded=true]/sidebar:justify-between lg:group-data-[expanded=true]/sidebar:px-4">
-          <Link href="/home" onClick={handleNavigationClick} aria-label={isSuperAdmin ? "CRM home" : `${tenant?.name || "CRM"} home`} className="flex min-w-0 items-center gap-2">
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={tenant?.name || "CRM"}
-                className="h-7 w-7 rounded object-cover"
-              />
-            ) : (
-              <div className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 shadow-sm">
-                <span className="text-xs font-bold text-white">DCT</span>
-              </div>
-            )}
-            <span className="hidden min-w-0 truncate text-sm font-semibold text-white lg:group-data-[expanded=true]/sidebar:block">{isSuperAdmin ? "CRM" : tenant?.name || "CRM"}</span>
+        <div className="relative z-10 flex h-12 shrink-0 items-center justify-between lg:justify-center lg:group-data-[expanded=true]/sidebar:justify-between">
+          <Link href="/home" onClick={handleNavigationClick} aria-label={`${companyName} home`} className="flex min-w-0 items-center gap-3 px-2 lg:hidden">
+            <AppLauncherIcon />
+            <span className="min-w-0 truncate text-sm font-semibold text-white">{companyName}</span>
           </Link>
-          <Button variant="ghost" size="icon" onClick={onClose} className="text-white hover:bg-white/15 hover:text-white lg:hidden">
+          <div className="hidden min-w-0 items-center gap-1 lg:flex">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                setTooltip(null);
+                setDesktopExpanded((expanded) => !expanded);
+              }}
+              aria-label={desktopExpanded ? "Close navigation list" : "Open navigation list"}
+              aria-expanded={desktopExpanded}
+              aria-controls="dashboard-navigation"
+              title={desktopExpanded ? "Close navigation" : "Open navigation"}
+              className="h-12 w-12 shrink-0 text-white hover:bg-white/15 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              <AppLauncherIcon />
+            </Button>
+            <Link href="/home" onClick={handleNavigationClick} aria-label={`${companyName} home`} className="hidden min-w-0 truncate text-sm font-semibold text-white lg:group-data-[expanded=true]/sidebar:block">
+              {companyName}
+            </Link>
+          </div>
+          <Button variant="ghost" size="icon" onClick={() => setDesktopExpanded(false)} aria-label="Collapse sidebar" className="hidden shrink-0 text-white hover:bg-white/15 hover:text-white lg:group-data-[expanded=true]/sidebar:inline-flex">
+            <X className="h-4 w-4" />
+          </Button>
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close navigation menu" className="text-white hover:bg-white/15 hover:text-white lg:hidden">
             <X className="h-4 w-4" />
           </Button>
         </div>
-        <ScrollArea className="relative z-10 h-[calc(100vh-4rem)] py-3">
-          <nav className="space-y-0.5 px-1 lg:px-0.5 lg:group-data-[expanded=true]/sidebar:px-2">
-            {navigation.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={handleNavigationClick}
-                aria-label={item.title}
-                title={item.title}
-                className={cn(
-                  "flex min-w-0 items-center justify-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-white/90 transition-colors hover:bg-white/15 hover:text-white lg:justify-center lg:px-0 lg:group-data-[expanded=true]/sidebar:justify-start lg:group-data-[expanded=true]/sidebar:px-2.5",
-                  isActive(item.href)
-                    ? "bg-white/20 text-white shadow-sm ring-1 ring-inset ring-white/10"
-                    : ""
-                )}
-              >
-                <item.icon className="h-4 w-4 shrink-0" />
-                <span className="min-w-0 flex-1 truncate lg:hidden lg:group-data-[expanded=true]/sidebar:block">{item.title}</span>
-                {isActive(item.href) && <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 lg:group-data-[expanded=true]/sidebar:block" />}
-              </Link>
-            ))}
-          </nav>
-        </ScrollArea>
+        <nav id="dashboard-navigation" aria-label="Main navigation" className="relative z-10 mt-0.5 flex min-h-0 flex-1 flex-col">
+          <ScrollArea className="-mx-1 min-h-0 flex-1">
+            <ul className="space-y-0.5 px-1 py-1">{mainNavigation.map(renderNavigationItem)}</ul>
+          </ScrollArea>
+          {setupItem && <ul className="-mx-1 px-1 pt-0.5">{renderNavigationItem(setupItem)}</ul>}
+        </nav>
       </aside>
+      {tooltip && !desktopExpanded && createPortal(
+        <div id={tooltipId} role="tooltip" className="pointer-events-none fixed z-[100] max-w-[calc(100vw-6rem)] -translate-y-1/2 rounded-md bg-[#10273f] px-2 py-1 text-xs text-white shadow-lg" style={{ left: tooltip.left, top: tooltip.top }}>
+          {tooltip.title}
+        </div>,
+        document.body,
+      )}
     </>
   );
 }

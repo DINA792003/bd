@@ -251,13 +251,13 @@ export default function NewLeadPage() {
         statusId: "1",
       };
       const response = await leadApi.create(payload);
-      const responseData: { success: boolean; error?: string; action?: string } = response.data;
+      const responseData: { success: boolean; error?: string; action?: string; warning?: string } = response.data;
       if (!responseData.success) {
         throw new Error(responseData.error || "Failed to create lead.");
       }
       toast({
-        title: "Success",
-        description: responseData.action === "NEW_LEAD" ? "Lead created successfully." : "Lead already exists.",
+        title: responseData.warning ? "Assignment pending" : "Success",
+        description: responseData.warning || (responseData.action === "NEW_LEAD" ? "Lead created successfully." : "Lead already exists."),
       });
       router.push("/leads");
     } catch (reason: any) {
